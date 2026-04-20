@@ -1,0 +1,147 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // ===============================================================
+    // Assumed Data Model
+    // ===============================================================
+    //
+    // Collection: users
+    // Fields: email (string), role (string: super-admin|library-admin|student), libraryId (string?)
+    //
+    // Collection: libraries
+    // Fields: name (string), address (string), totalSeats (number), isActive (bool), ownerUid (string)
+    //
+    // Collection: students
+    // Fields: libraryId (string), name (string), phone (string), seatNumber (number), expiryDate (timestamp), status (string)
+    //
+    // Collection: attendance
+    // Fields: studentId (string), libraryId (string), timestamp (timestamp), type (string)
+    //
+    // Collection: payments
+    // Fields: studentId (string), libraryId (string), amount (number), date (timestamp), status (string)
+    //
+    // Collection: inquiries
+    // Fields: libraryId (string), name (string), phone (string), source (string)
+    //
+    // Collection: invoices
+    // Fields: libraryId (string), billingMonth (string), activeStudentCount (number), finalAmount (number), status (string)
+    //
+    // ===============================================================
+
+    // Helper Functions
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function getUserData() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
+    }
+
+    function isSuperAdmin() {
+      return isAuthenticated() && 
+        (request.auth.token.email == "ankit111pandey@gmail.com" && request.auth.token.email_verified == true || 
+         getUserData().role == 'super-admin');
+    }
+
+    function isLibraryAdmin(libraryId) {
+      let userData = getUserData();
+      return isAuthenticated() && userData.role == 'library-admin' && userData.libraryId == libraryId;
+    }
+
+    function isOwnStudent(studentId) {
+      return isAuthenticated() && request.auth.uid == studentId;
+    }
+
+    // Rules for Users
+    match /users/{userId} {
+      allow read: if isAuthenticated() && (request.auth.uid == userId || isSuperAdmin() || (exists(/databases/$(database)/documents/users/$(request.auth.uid)) && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'library-admin'));
+      allow create: if isAuthenticated() && (request.auth.uid == userId || isSuperAdmin() || (exists(/databases/$(database)/documents/users/$(request.auth.uid)) && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'library-admin' && request.resource.data.role == 'student'));
+      allow update: if isAuthenticated() && (request.auth.uid == userId || isSuperAdmin() || (exists(/databases/$(database)/documents/users/$(request.auth.uid)) && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'library-admin' && resource.data.role == 'student'));
+      allow delete: if isSuperAdmin() || (isAuthenticated() && exists(/databases/$(database)/documents/users/$(request.auth.uid)) && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'library-admin' && resource.data.role == 'student');
+    }
+
+    // Rules for Libraries
+    match /libraries/{libraryId} {
+      allow read: if isAuthenticated();
+      allow create: if isSuperAdmin();
+      allow update: if isSuperAdmin() || (isAuthenticated() && resource.data.ownerUid == request.auth.uid);
+      allow delete: if isSuperAdmin();
+    }
+
+    // Rules for Students
+    match /students/{studentId} {
+      allow read: if isAuthenticated() && (isOwnStudent(studentId) || isSuperAdmin() || (resource != null && isLibraryAdmin(resource.data.libraryId)));
+      allow create: if isAuthenticated() && (isSuperAdmin() || isLibraryAdmin(request.resource.data.libraryId));
+      allow update: if isAuthenticated() && (isOwnStudent(studentId) || isSuperAdmin() || (resource != null && isLibraryAdmin(resource.data.libraryId)));
+      allow delete: if isSuperAdmin() || (isAuthenticated() && resource != null && isLibraryAdmin(resource.data.libraryId));
+    }
+
+    // Rules for Attendance
+    match /attendance/{recordId} {
+      allow read: if isAuthenticated() && (isOwnStudent(resource.data.studentId) || isSuperAdmin() || isLibraryAdmin(resource.data.libraryId));
+      allow create: if isAuthenticated(); // QR scan might be done by student or admin
+      allow update, delete: if isSuperAdmin() || (isAuthenticated() && isLibraryAdmin(resource.data.libraryId));
+    }
+
+    match /attendance_logs/{logId} {
+      allow read: if isAuthenticated() && (isOwnStudent(resource.data.studentId) || isSuperAdmin() || isLibraryAdmin(resource.data.libraryId));
+      allow create: if isAuthenticated(); 
+      allow update, delete: if isSuperAdmin() || (isAuthenticated() && isLibraryAdmin(resource.data.libraryId));
+    }
+
+    // Rules for Bills
+    match /bills/{billId} {
+      allow read: if isAuthenticated() && (request.auth.uid == resource.data.studentUid || isSuperAdmin() || isLibraryAdmin(resource.data.libraryId));
+      allow create: if isAuthenticated() && (isSuperAdmin() || isLibraryAdmin(request.resource.data.libraryId));
+      allow update, delete: if isAuthenticated() && (request.auth.uid == resource.data.studentUid || isSuperAdmin() || isLibraryAdmin(resource.data.libraryId));
+    }
+
+    // Rules for Payments
+    match /payments/{paymentId} {
+      allow read: if isAuthenticated() && (isOwnStudent(resource.data.studentId) || isSuperAdmin() || isLibraryAdmin(resource.data.libraryId));
+      allow create, update, delete: if isSuperAdmin() || (isAuthenticated() && isLibraryAdmin(request.resource.data.libraryId));
+    }
+
+    // Rules for Inquiries
+    match /inquiries/{inquiryId} {
+      allow read: if isAuthenticated() && (isLibraryAdmin(resource.data.libraryId) || isSuperAdmin());
+      allow create: if true; // Public can submit inquiries
+      allow update, delete: if isSuperAdmin() || (isAuthenticated() && isLibraryAdmin(resource.data.libraryId));
+    }
+
+    // Rules for Notifications
+    match /notifications/{docId} {
+      allow read: if isAuthenticated() && (request.auth.uid == resource.data.user_uid);
+      allow create: if isAuthenticated();
+      allow update, delete: if isAuthenticated() && (request.auth.uid == resource.data.user_uid || isSuperAdmin());
+    }
+
+    // Rules for Invoices
+    match /invoices/{invoiceId} {
+      allow read: if isAuthenticated() && (isLibraryAdmin(resource.data.libraryId) || isSuperAdmin());
+      allow create, delete: if isSuperAdmin();
+      allow update: if isSuperAdmin() || (
+        isLibraryAdmin(resource.data.libraryId) && 
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'paidAt']) &&
+        request.resource.data.status == 'paid'
+      );
+    }
+
+    // Rules for Platform Config
+    match /platform_config/{docId} {
+      allow read: if isAuthenticated();
+      allow write: if isSuperAdmin();
+    }
+
+    // Rules for admin_requests
+    match /admin_requests/{docId} {
+      allow read, update, delete: if isSuperAdmin();
+      allow create: if isAuthenticated() && request.auth.uid == request.resource.data.uid;
+    }
+
+    // Rules for Connection Test
+    match /_connection_test_/{docId} {
+      allow read: if isAuthenticated();
+    }
+  }
+}

@@ -1,0 +1,706 @@
+/**
+ * @license
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import React, { useState, useEffect } from 'react';
+import { BrowserRouter, Routes, Route, Navigate, useNavigate, useLocation } from 'react-router-dom';
+import { auth, db } from './lib/firebase';
+import { onAuthStateChanged, signInWithPopup, GoogleAuthProvider, signOut, signInWithEmailAndPassword, createUserWithEmailAndPassword, sendPasswordResetEmail } from 'firebase/auth';
+import { doc, getDoc, setDoc, updateDoc, getDocs, query, where, orderBy, onSnapshot, collection, addDoc, serverTimestamp } from 'firebase/firestore';
+import { UserProfile, UserRole } from './types';
+import { Button } from './components/ui/button';
+import { Card, CardContent, CardHeader, CardTitle, CardDescription } from './components/ui/card';
+import { Input } from './components/ui/input';
+import { Label } from './components/ui/label';
+import { Toaster } from './components/ui/sonner';
+import { toast } from 'sonner';
+import { LibraryAdminDashboard } from './components/LibraryAdminDashboard';
+import { SuperAdminDashboard } from './components/SuperAdminDashboard';
+import { StudentDashboard } from './components/StudentDashboard';
+import { PublicInquiryForm } from './components/PublicInquiryForm';
+import { Loader2, LogOut, Library as LibraryIcon, LayoutDashboard, Users, Armchair, CreditCard, CalendarCheck, Settings, Mail, Lock, User, HelpCircle, CheckCircle2, Clock, Menu, Bell, X } from 'lucide-react';
+
+function ProtectedRoute({ user, role, children }: { user: UserProfile | null, role?: UserRole | 'any', children: React.ReactNode }) {
+  if (!user) {
+    const p = window.location.pathname;
+    if (p.startsWith('/super-admin')) return <Navigate to="/super-admin/login" replace />;
+    if (p.startsWith('/admin')) return <Navigate to="/admin/login" replace />;
+    return <Navigate to="/student/login" replace />;
+  }
+  
+  if (role && role !== 'any' && user.role !== role && user.role !== 'super-admin') {
+    signOut(auth);
+    toast.error("You are not authorized for this area.");
+    return <Navigate to="/" replace />;
+  }
+  
+  return <>{children}</>;
+}
+
+function LoginPage({ type }: { type: 'admin' | 'student' }) {
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
+  const [isResetDialogOpen, setIsResetDialogOpen] = useState(false);
+  const [resetEmail, setResetEmail] = useState('');
+  const navigate = useNavigate();
+
+  const handleGoogleLogin = async () => {
+    try {
+      const provider = new GoogleAuthProvider();
+      await signInWithPopup(auth, provider);
+      toast.success('Logged in successfully');
+      // Redirection handled by App.tsx useEffect
+    } catch (error) {
+      console.error(error);
+      toast.error('Login failed');
+    }
+  };
+
+  const handleEmailLogin = async (e: React.FormEvent) => {
+    e.preventDefault();
+    try {
+      await signInWithEmailAndPassword(auth, email, password);
+      toast.success('Logged in successfully');
+      // Redirection handled by App.tsx useEffect
+    } catch (error: any) {
+      toast.error(error.message || 'Login failed');
+    }
+  };
+
+  const handleForgotPassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!resetEmail) {
+      toast.error('Please enter your email to reset password');
+      return;
+    }
+    try {
+      await sendPasswordResetEmail(auth, resetEmail);
+      toast.success('Password reset email sent! Check your inbox.');
+      setIsResetDialogOpen(false);
+    } catch (error: any) {
+      toast.error(error.message || 'Failed to send reset email');
+    }
+  };
+
+  const handleDemoMode = () => {
+    if (type === 'admin') {
+      toast.info('Entering Demo Mode as Admin...');
+      const demoUser: UserProfile = {
+        uid: 'demo-admin-uid',
+        email: 'demo@libstack.com',
+        role: 'library-admin',
+        name: 'Demo Admin User',
+        approvalStatus: 'approved'
+      };
+      window.dispatchEvent(new CustomEvent('demo-login', { detail: demoUser }));
+    } else {
+      toast.info('Entering Demo Mode as Student...');
+      const demoStudent: UserProfile = {
+        uid: 'demo-student-uid',
+        email: 'student@demo.com',
+        role: 'student',
+        name: 'Demo Student',
+        approvalStatus: 'approved',
+        libraryId: 'demo-library-uid'
+      };
+      window.dispatchEvent(new CustomEvent('demo-login', { detail: demoStudent }));
+    }
+  };
+
+  return (
+    <div className="flex min-h-screen flex-col items-center justify-center bg-slate-50 p-4">
+      <div className="mb-8 flex flex-col items-center text-center">
+        <div className="mb-4 rounded-2xl bg-primary p-4 text-white shadow-xl">
+          <LibraryIcon size={48} />
+        </div>
+        <h1 className="text-4xl font-bold tracking-tight text-slate-900">LibStack SaaS</h1>
+        <p className="mt-2 text-slate-600">
+          {type === 'admin' ? 'Library Administration Portal' : 'Student Access Portal'}
+        </p>
+      </div>
+      
+      <Card className="w-full max-w-md border-none shadow-2xl overflow-hidden">
+        <CardHeader className="text-center bg-white pb-8">
+          <CardTitle className="text-2xl font-bold">Welcome Back</CardTitle>
+          <CardDescription>Sign in to your {type} account</CardDescription>
+        </CardHeader>
+        <CardContent className="p-8 pt-0">
+          <div className="mb-6 rounded-xl bg-blue-50 p-4 text-sm text-blue-800 border border-blue-100">
+            <p className="font-semibold mb-1">How to access your account:</p>
+            <p>Please enter your credentials below, or <strong>Sign in with Google</strong> using your registered email address.</p>
+          </div>
+          <form onSubmit={handleEmailLogin} className="space-y-4">
+            <div className="space-y-2">
+              <Label htmlFor="email">Email Address</Label>
+              <Input id="email" type="email" placeholder="name@example.com" className="rounded-xl h-11" value={email} onChange={e => setEmail(e.target.value)} required />
+            </div>
+            <div className="space-y-2">
+              <div className="flex items-center justify-between">
+                <Label htmlFor="password">Password</Label>
+                <Button type="button" variant="link" onClick={() => setIsResetDialogOpen(true)} className="px-0 h-auto font-normal text-xs">
+                  Forgot password?
+                </Button>
+              </div>
+              <Input id="password" type="password" placeholder="••••••••" className="rounded-xl h-11" value={password} onChange={e => setPassword(e.target.value)} required />
+            </div>
+            <Button type="submit" className="w-full h-11 rounded-xl font-bold border-none bg-primary text-white shadow-lg shadow-primary/20">Sign In</Button>
+          </form>
+
+          <div className="relative my-6">
+            <div className="absolute inset-0 flex items-center"><span className="w-full border-t border-slate-200" /></div>
+            <div className="relative flex justify-center text-xs uppercase"><span className="bg-white px-2 text-slate-500 font-bold">Or</span></div>
+          </div>
+
+          <Button onClick={handleGoogleLogin} variant="outline" className="w-full h-11 rounded-xl font-bold mb-2 shadow-sm border-slate-200">
+            Continue with Google
+          </Button>
+
+          <Button onClick={handleDemoMode} variant="ghost" className="w-full h-11 rounded-xl font-bold text-slate-500 hover:text-slate-900 hover:bg-slate-100">
+            {type === 'admin' ? 'Try Admin Demo' : 'Try Student Demo'}
+          </Button>
+
+          {type === 'admin' && (
+            <div className="mt-6 text-center text-sm">
+              <p className="text-slate-500">Not registered yet?</p>
+              <Button variant="link" onClick={() => navigate('/admin/register')} className="font-bold text-primary p-0">
+                Register your Library
+              </Button>
+            </div>
+          )}
+        </CardContent>
+      </Card>
+
+      {/* Forgot Password Dialog */}
+      {isResetDialogOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-sm">
+          <Card className="w-full max-w-sm rounded-2xl border-none shadow-2xl">
+            <CardHeader className="text-center">
+              <div className="mx-auto mb-2 flex h-12 w-12 items-center justify-center rounded-full bg-blue-100 text-blue-600">
+                <Mail size={24} />
+              </div>
+              <CardTitle>Reset Password</CardTitle>
+              <CardDescription>Enter your email to receive a reset link</CardDescription>
+            </CardHeader>
+            <CardContent>
+              <form onSubmit={handleForgotPassword} className="space-y-4">
+                <div className="space-y-2">
+                  <Input 
+                    type="email" 
+                    placeholder="name@example.com" 
+                    className="rounded-xl" 
+                    value={resetEmail} 
+                    onChange={e => setResetEmail(e.target.value)} 
+                    required 
+                  />
+                </div>
+                <div className="space-y-2 pt-2">
+                  <Button type="submit" className="w-full rounded-xl font-bold">Send Reset Link</Button>
+                  <Button type="button" variant="ghost" onClick={() => setIsResetDialogOpen(false)} className="w-full rounded-xl">Cancel</Button>
+                </div>
+              </form>
+            </CardContent>
+          </Card>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function RegisterPage() {
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
+  const [name, setName] = useState('');
+  const [libName, setLibName] = useState('');
+  const [gst, setGst] = useState('');
+  const [phone, setPhone] = useState('');
+  const navigate = useNavigate();
+
+  const handleRegister = async (e: React.FormEvent) => {
+    e.preventDefault();
+    try {
+      // Create auth user
+      const res = await createUserWithEmailAndPassword(auth, email, password);
+      
+      // Store pending admin profile with extra details
+      const newUser: UserProfile = {
+        uid: res.user.uid,
+        email: email,
+        role: 'library-admin',
+        name: name,
+        approvalStatus: 'pending',
+        registrationDetails: {
+          libraryName: libName,
+          gstNumber: gst,
+          phone: phone,
+          createdAt: new Date().toISOString()
+        }
+      };
+      
+      await setDoc(doc(db, 'users', res.user.uid), newUser);
+      await addDoc(collection(db, 'admin_requests'), {
+        uid: res.user.uid,
+        ...newUser,
+        createdAt: serverTimestamp()
+      });
+      
+      toast.success('Registration request submitted! Please wait for Super Admin approval.');
+      // Keep them signed in so they get cleanly routed to the pending screen.
+      navigate('/');
+    } catch (error: any) {
+      if (error.code === 'auth/email-already-in-use') {
+        const q = query(collection(db, 'users'), where('email', '==', email));
+        const snaps = await getDocs(q);
+        if (!snaps.empty) {
+          const userData = snaps.docs[0].data() as UserProfile;
+          if (userData.role === 'library-admin') {
+            toast.info(`Account exists. Status: ${userData.approvalStatus.toUpperCase()}. Please login.`);
+          } else {
+            toast.error('This email is already associated with a different role.');
+          }
+        } else {
+          toast.info("Account exists but registration incomplete. Please 'Sign in with Google' on the login page.");
+        }
+      } else {
+        toast.error(error.message || 'Registration failed');
+      }
+    }
+  };
+
+  return (
+    <div className="flex min-h-screen flex-col items-center justify-center bg-slate-50 p-4">
+      <Card className="w-full max-w-md border-none shadow-2xl">
+        <CardHeader className="text-center">
+          <CardTitle className="text-2xl font-bold">Library Registration</CardTitle>
+          <CardDescription>Submit your library for approval</CardDescription>
+        </CardHeader>
+        <CardContent className="p-8 pt-0">
+          <form onSubmit={handleRegister} className="space-y-4">
+            <div className="space-y-2">
+              <Label>Library Name</Label>
+              <Input placeholder="City Central Library" value={libName} onChange={e => setLibName(e.target.value)} required className="rounded-xl" />
+            </div>
+            <div className="grid grid-cols-2 gap-4">
+              <div className="space-y-2">
+                <Label>GST Number</Label>
+                <Input placeholder="Optional" value={gst} onChange={e => setGst(e.target.value)} className="rounded-xl" />
+              </div>
+              <div className="space-y-2">
+                <Label>Contact Phone</Label>
+                <Input placeholder="9876543210" value={phone} onChange={e => setPhone(e.target.value)} required className="rounded-xl" />
+              </div>
+            </div>
+            <div className="space-y-2">
+              <Label>Admin Name</Label>
+              <Input placeholder="Your Name" value={name} onChange={e => setName(e.target.value)} required className="rounded-xl" />
+            </div>
+            <div className="space-y-2">
+              <Label>Email</Label>
+              <Input type="email" placeholder="admin@library.com" value={email} onChange={e => setEmail(e.target.value)} required className="rounded-xl" />
+            </div>
+            <div className="space-y-2">
+              <Label>Password</Label>
+              <Input type="password" placeholder="••••••••" value={password} onChange={e => setPassword(e.target.value)} required className="rounded-xl" />
+            </div>
+            <Button type="submit" className="w-full h-11 rounded-xl font-bold mt-4">Submit Request</Button>
+            <Button variant="ghost" onClick={() => navigate('/admin/login')} className="w-full h-11 rounded-xl">Back to Login</Button>
+          </form>
+        </CardContent>
+      </Card>
+    </div>
+  );
+}
+
+function MainApp() {
+  const [user, setUser] = useState<UserProfile | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [activeView, setActiveView] = useState('dashboard');
+  const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
+  const [notifications, setNotifications] = useState<any[]>([]);
+  const [isNotifOpen, setIsNotifOpen] = useState(false);
+  const navigate = useNavigate();
+  const location = useLocation();
+
+  useEffect(() => {
+    if (!user) return;
+    const q = query(collection(db, 'notifications'), where('user_uid', '==', user.uid), orderBy('created_at', 'desc'));
+    const unsub = onSnapshot(q, (snap) => {
+      setNotifications(snap.docs.map(doc => ({ id: doc.id, ...doc.data() })));
+    });
+    return () => unsub();
+  }, [user]);
+
+  const markNotifsRead = async () => {
+    const unread = notifications.filter(n => !n.read);
+    for (const n of unread) {
+      await updateDoc(doc(db, 'notifications', n.id), { read: true });
+    }
+  };
+
+  useEffect(() => {
+    const handleDemoLogin = (e: any) => {
+      setUser(e.detail);
+      setLoading(false);
+    };
+    window.addEventListener('demo-login', handleDemoLogin);
+
+    const unsubscribe = onAuthStateChanged(auth, async (firebaseUser) => {
+      if (firebaseUser) {
+        try {
+          // Add a small delay if it's email auth, to allow RegisterPage to run setDoc.
+          const isGoogleAuth = firebaseUser.providerData.some(p => p.providerId === 'google.com');
+          if (!isGoogleAuth) {
+            await new Promise(resolve => setTimeout(resolve, 500));
+          }
+
+          const userDoc = await getDoc(doc(db, 'users', firebaseUser.uid));
+          if (userDoc.exists()) {
+            const userData = userDoc.data() as UserProfile;
+            setUser({ uid: firebaseUser.uid, ...userData });
+          } else {
+            // Check if Super Admin hardcoding
+            if (firebaseUser.email === 'ankit111pandey@gmail.com') {
+              const newUser: UserProfile = {
+                uid: firebaseUser.uid,
+                email: firebaseUser.email || '',
+                role: 'super-admin',
+                name: firebaseUser.displayName || 'Super Admin',
+                approvalStatus: 'approved'
+              };
+              await setDoc(doc(db, 'users', firebaseUser.uid), newUser);
+              setUser(newUser);
+            } else {
+              // Unknown user scenario: NEVER auto-assign role, MUST be created by Admin.
+              await signOut(auth);
+              setUser(null);
+              toast.error("Access Denied: Account not found. Please contact administration.");
+            }
+          }
+        } catch (error) {
+          console.error("Auth sync error:", error);
+        }
+      } else if (!user?.uid.startsWith('demo')) {
+        setUser(null);
+      }
+      setLoading(false);
+    });
+
+    return () => {
+      unsubscribe();
+      window.removeEventListener('demo-login', handleDemoLogin);
+    };
+  }, []); // Only run once on mount
+
+  useEffect(() => {
+    if (user && user.approvalStatus === 'approved') {
+      if (user.role === 'super-admin' && !location.pathname.startsWith('/admin/dashboard')) {
+        navigate('/admin/dashboard');
+      } else if (user.role === 'library-admin' && !location.pathname.startsWith('/admin/dashboard')) {
+        navigate('/admin/dashboard');
+      } else if (user.role === 'student' && !location.pathname.startsWith('/student/dashboard')) {
+        navigate('/student/dashboard');
+      }
+    }
+  }, [user, location.pathname, navigate]);
+
+  if (loading) {
+    return (
+      <div className="flex h-screen items-center justify-center bg-slate-50">
+        <Loader2 className="h-8 w-8 animate-spin text-primary" />
+      </div>
+    );
+  }
+
+  const handleLogout = async () => {
+    const role = user?.role;
+    await signOut(auth);
+    setUser(null);
+    toast.success('Logged out successfully');
+    if (role === 'library-admin') navigate('/admin/login');
+    else if (role === 'super-admin') navigate('/super-admin/login');
+    else navigate('/student/login');
+  };
+
+  if (!user) {
+    return (
+      <Routes>
+        <Route path="/super-admin/login" element={<LoginPage type="admin" />} />
+        <Route path="/admin/login" element={<LoginPage type="admin" />} />
+        <Route path="/admin/register" element={<RegisterPage />} />
+        <Route path="/student/login" element={<LoginPage type="student" />} />
+        <Route path="/inquiry" element={<PublicInquiryForm />} />
+        <Route path="*" element={<Navigate to="/student/login" replace />} />
+      </Routes>
+    );
+  }
+
+  // BLOCKED STATES
+  if (user.role === 'library-admin' && user.approvalStatus === 'pending') {
+    return (
+      <div className="flex min-h-screen flex-col items-center justify-center bg-slate-50 p-6">
+        <Card className="w-full max-w-md border-none shadow-2xl overflow-hidden bg-orange-50 border border-orange-100">
+          <CardHeader className="text-center pb-4">
+            <div className="mx-auto mb-4 grid h-16 w-16 place-items-center rounded-full bg-orange-100 text-orange-600">
+              <Clock className="w-8 h-8" />
+            </div>
+            <CardTitle className="text-xl font-bold text-orange-900">Registration Under Review</CardTitle>
+          </CardHeader>
+          <CardContent className="text-center px-8 pb-8 space-y-6">
+            <p className="text-slate-700 font-medium">
+              Your registration request has been successfully submitted and is currently pending approval.
+            </p>
+            <p className="text-sm text-slate-500">
+              Please wait for approval from the Super Admin to access your dashboard. We will notify you once your account is active.
+            </p>
+            <div className="pt-4 border-t border-orange-100/50">
+              <Button onClick={handleLogout} variant="outline" className="w-full font-bold">
+                <LogOut className="w-4 h-4 mr-2" /> Sign Out
+              </Button>
+            </div>
+          </CardContent>
+        </Card>
+        <Toaster />
+      </div>
+    );
+  }
+
+  if (user.approvalStatus === 'rejected') {
+    return (
+      <div className="flex min-h-screen flex-col items-center justify-center bg-slate-50 p-6">
+        <Card className="w-full max-w-md border-none shadow-2xl overflow-hidden bg-red-50 border border-red-100">
+          <CardHeader className="text-center pb-4">
+            <div className="mx-auto mb-4 grid h-16 w-16 place-items-center rounded-full bg-red-100 text-red-600">
+              <div className="text-3xl font-bold">❌</div>
+            </div>
+            <CardTitle className="text-xl font-bold text-red-900">Access Denied</CardTitle>
+          </CardHeader>
+          <CardContent className="text-center px-8 pb-8 space-y-6">
+            <p className="text-red-700 font-medium">
+              Your registration request has been rejected by the administrator.
+            </p>
+            <div className="bg-white p-4 rounded-xl text-sm text-slate-700 font-medium space-y-2 border border-red-100">
+              <p>Please contact support for more details:</p>
+              <div className="flex items-center justify-center gap-2">
+                <span className="text-lg">📞</span> Phone: +91-XXXXXXXXXX
+              </div>
+              <div className="flex items-center justify-center gap-2">
+                <span className="text-lg">📧</span> Email: support@libstack.com
+              </div>
+            </div>
+            <div className="pt-4 border-t border-red-100/50">
+              <Button onClick={handleLogout} variant="outline" className="w-full font-bold">
+                <LogOut className="w-4 h-4 mr-2" /> Sign Out
+              </Button>
+            </div>
+          </CardContent>
+        </Card>
+        <Toaster />
+      </div>
+    );
+  }
+
+  return (
+    <div className="flex flex-col min-h-screen bg-slate-50 lg:flex-row">
+      {/* Mobile Header */}
+      <div className="lg:hidden sticky top-0 z-40 flex items-center justify-between bg-white px-4 py-3 shadow-sm border-b">
+        <div className="flex items-center gap-3">
+          <Button variant="ghost" size="icon" onClick={() => setIsMobileMenuOpen(!isMobileMenuOpen)} className="-ml-2">
+            <Menu className="h-6 w-6" />
+          </Button>
+          <div className="flex items-center gap-2">
+            <div className="grid h-7 w-7 place-items-center rounded-lg bg-primary font-bold text-white text-xs">L</div>
+            <span className="text-base font-bold tracking-tight">LibStack</span>
+          </div>
+        </div>
+        <div className="flex items-center gap-2">
+          <Button variant="ghost" size="icon" className="relative" onClick={() => setIsNotifOpen(true)}>
+            <Bell className="h-5 w-5 text-slate-600" />
+            {notifications.some(n => !n.read) && (
+              <span className="absolute top-1.5 right-1.5 h-2.5 w-2.5 rounded-full bg-red-500 border-2 border-white"></span>
+            )}
+          </Button>
+          <Button variant="ghost" size="icon" onClick={handleLogout} className="text-slate-600">
+            <LogOut className="h-5 w-5" />
+          </Button>
+        </div>
+      </div>
+
+      {/* Mobile Drawer Overlay */}
+      {isMobileMenuOpen && (
+        <div className="fixed inset-0 z-50 bg-black/50 lg:hidden" onClick={() => setIsMobileMenuOpen(false)}>
+          <div className="absolute inset-y-0 left-0 w-64 bg-sidebar p-6 text-sidebar-foreground shadow-2xl flex flex-col" onClick={e => e.stopPropagation()}>
+            <div className="flex items-center justify-between mb-8">
+              <div className="flex items-center gap-3">
+                <div className="grid h-8 w-8 place-items-center rounded-lg bg-primary font-bold text-white">L</div>
+                <span className="text-lg font-bold tracking-tight">LibStack</span>
+              </div>
+              <Button variant="ghost" size="icon" onClick={() => setIsMobileMenuOpen(false)} className="text-slate-400">
+                 <X className="h-5 w-5" />
+              </Button>
+            </div>
+            
+            <nav className="flex-1 space-y-2">
+              <div onClick={() => { setActiveView('dashboard'); setIsMobileMenuOpen(false); }} className={`flex cursor-pointer items-center gap-3 rounded-xl px-4 py-3 transition-all ${activeView === 'dashboard' ? 'bg-primary text-white shadow-lg shadow-primary/20' : 'text-sidebar-muted hover:bg-white/5 hover:text-white'}`}>
+                <LayoutDashboard size={20} /><span className="font-medium">Dashboard</span>
+              </div>
+              {user.role === 'library-admin' && (
+                <>
+                  <div onClick={() => { setActiveView('students'); setIsMobileMenuOpen(false); }} className={`flex cursor-pointer items-center gap-3 rounded-xl px-4 py-3 transition-all ${activeView === 'students' ? 'bg-primary text-white shadow-lg shadow-primary/20' : 'text-sidebar-muted hover:bg-white/5 hover:text-white'}`}>
+                    <Users size={20} /><span className="font-medium">Students</span>
+                  </div>
+                  <div onClick={() => { setActiveView('attendance'); setIsMobileMenuOpen(false); }} className={`flex cursor-pointer items-center gap-3 rounded-xl px-4 py-3 transition-all ${activeView === 'attendance' ? 'bg-primary text-white shadow-lg shadow-primary/20' : 'text-sidebar-muted hover:bg-white/5 hover:text-white'}`}>
+                    <CalendarCheck size={20} /><span className="font-medium">Attendance</span>
+                  </div>
+                </>
+              )}
+              {user.role === 'super-admin' && (
+                <>
+                  <div onClick={() => { setActiveView('libraries'); setIsMobileMenuOpen(false); }} className={`flex cursor-pointer items-center gap-3 rounded-xl px-4 py-3 transition-all ${activeView === 'libraries' ? 'bg-primary text-white shadow-lg shadow-primary/20' : 'text-sidebar-muted hover:bg-white/5 hover:text-white'}`}>
+                    <LibraryIcon size={20} /><span className="font-medium">Libraries</span>
+                  </div>
+                  <div onClick={() => { setActiveView('billing'); setIsMobileMenuOpen(false); }} className={`flex cursor-pointer items-center gap-3 rounded-xl px-4 py-3 transition-all ${activeView === 'billing' ? 'bg-primary text-white shadow-lg shadow-primary/20' : 'text-sidebar-muted hover:bg-white/5 hover:text-white'}`}>
+                    <CreditCard size={20} /><span className="font-medium">Global Billing</span>
+                  </div>
+                  <div onClick={() => { setActiveView('settings'); setIsMobileMenuOpen(false); }} className={`flex cursor-pointer items-center gap-3 rounded-xl px-4 py-3 transition-all ${activeView === 'settings' ? 'bg-primary text-white shadow-lg shadow-primary/20' : 'text-sidebar-muted hover:bg-white/5 hover:text-white'}`}>
+                    <Settings size={20} /><span className="font-medium">Settings</span>
+                  </div>
+                </>
+              )}
+            </nav>
+            
+            <div className="mt-auto pt-4 border-t border-white/10">
+              <Button variant="ghost" size="sm" onClick={handleLogout} className="w-full justify-start gap-2 text-slate-400 hover:text-red-400">
+                <LogOut size={16} /> Sign Out
+              </Button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Desktop Sidebar */}
+      <aside className="hidden w-64 flex-col bg-sidebar p-6 text-sidebar-foreground lg:flex fixed inset-y-0 left-0 z-30">
+        <div className="mb-10 flex items-center gap-3">
+          <div className="grid h-8 w-8 place-items-center rounded-lg bg-primary font-bold text-white">L</div>
+          <span className="text-lg font-bold tracking-tight">LibStack SaaS</span>
+        </div>
+
+        <nav className="flex-1 space-y-2">
+          <div onClick={() => setActiveView('dashboard')} className={`flex cursor-pointer items-center gap-3 rounded-xl px-4 py-3 transition-all ${activeView === 'dashboard' ? 'bg-primary text-white shadow-lg shadow-primary/20' : 'text-sidebar-muted hover:bg-white/5 hover:text-white'}`}>
+            <LayoutDashboard size={20} /><span className="font-medium">Dashboard</span>
+          </div>
+          {user.role === 'library-admin' && (
+            <>
+              <div onClick={() => setActiveView('students')} className={`flex cursor-pointer items-center gap-3 rounded-xl px-4 py-3 transition-all ${activeView === 'students' ? 'bg-primary text-white shadow-lg shadow-primary/20' : 'text-sidebar-muted hover:bg-white/5 hover:text-white'}`}>
+                <Users size={20} /><span className="font-medium">Students</span>
+              </div>
+              <div onClick={() => setActiveView('attendance')} className={`flex cursor-pointer items-center gap-3 rounded-xl px-4 py-3 transition-all ${activeView === 'attendance' ? 'bg-primary text-white shadow-lg shadow-primary/20' : 'text-sidebar-muted hover:bg-white/5 hover:text-white'}`}>
+                <CalendarCheck size={20} /><span className="font-medium">Attendance</span>
+              </div>
+            </>
+          )}
+          {user.role === 'super-admin' && (
+            <>
+              <div onClick={() => setActiveView('libraries')} className={`flex cursor-pointer items-center gap-3 rounded-xl px-4 py-3 transition-all ${activeView === 'libraries' ? 'bg-primary text-white shadow-lg shadow-primary/20' : 'text-sidebar-muted hover:bg-white/5 hover:text-white'}`}>
+                <LibraryIcon size={20} /><span className="font-medium">Libraries</span>
+              </div>
+              <div onClick={() => setActiveView('billing')} className={`flex cursor-pointer items-center gap-3 rounded-xl px-4 py-3 transition-all ${activeView === 'billing' ? 'bg-primary text-white shadow-lg shadow-primary/20' : 'text-sidebar-muted hover:bg-white/5 hover:text-white'}`}>
+                <CreditCard size={20} /><span className="font-medium">Global Billing</span>
+              </div>
+              <div onClick={() => setActiveView('settings')} className={`flex cursor-pointer items-center gap-3 rounded-xl px-4 py-3 transition-all ${activeView === 'settings' ? 'bg-primary text-white shadow-lg shadow-primary/20' : 'text-sidebar-muted hover:bg-white/5 hover:text-white'}`}>
+                <Settings size={20} /><span className="font-medium">Settings</span>
+              </div>
+            </>
+          )}
+        </nav>
+
+        <div className="mt-auto pt-4 border-t border-white/10">
+          <div className="mb-4 rounded-xl bg-white/5 p-4">
+            <p className="text-[10px] font-bold uppercase text-slate-500 mb-1">Signed in as</p>
+            <p className="text-xs font-bold truncate">{user.name || user.email}</p>
+            <p className="text-[10px] text-slate-500 capitalize">{user.role}</p>
+          </div>
+          <Button variant="ghost" size="sm" onClick={handleLogout} className="w-full justify-start gap-2 text-slate-400 hover:text-red-400">
+            <LogOut size={16} /> Sign Out
+          </Button>
+        </div>
+      </aside>
+
+      <main className="flex-1 flex flex-col min-w-0 lg:ml-64">
+        {/* Desktop Header */}
+        <header className="hidden lg:flex sticky top-0 z-40 items-center justify-between bg-white px-8 py-4 shadow-sm border-b">
+          <h1 className="text-2xl font-bold tracking-tight text-slate-800 capitalize">{activeView.replace('-', ' ')}</h1>
+          <div className="flex items-center gap-4">
+            <Button variant="outline" className="relative gap-2 rounded-xl" onClick={() => setIsNotifOpen(true)}>
+              <Bell className="h-4 w-4" />
+              Notifications
+              {notifications.some(n => !n.read) && (
+                <span className="absolute -top-1 -right-1 flex h-4 w-4 items-center justify-center rounded-full bg-red-500 text-[10px] font-bold text-white">
+                  {notifications.filter(n => !n.read).length}
+                </span>
+              )}
+            </Button>
+          </div>
+        </header>
+
+        <div className="flex-1 p-4 lg:p-8 bg-slate-50 overflow-y-auto">
+          {user.role === 'super-admin' && <SuperAdminDashboard user={user} activeView={activeView} />}
+          {user.role === 'library-admin' && <LibraryAdminDashboard user={user} activeTab={activeView} onTabChange={setActiveView} />}
+          {user.role === 'student' && <StudentDashboard user={user} />}
+        </div>
+      </main>
+
+      {/* Notifications Panel */}
+      {isNotifOpen && (
+        <div className="fixed inset-0 z-50 flex items-start justify-end bg-black/20 p-4 sm:p-6" onClick={() => setIsNotifOpen(false)}>
+          <div className="w-full max-w-sm rounded-2xl bg-white shadow-2xl overflow-hidden flex flex-col max-h-[90vh]" onClick={e => e.stopPropagation()}>
+            <div className="flex items-center justify-between p-4 border-b">
+              <h3 className="font-bold text-lg flex items-center gap-2">
+                <Bell className="h-5 w-5 text-primary" /> Notifications
+              </h3>
+              <div className="flex items-center gap-2">
+                {notifications.some(n => !n.read) && (
+                  <Button variant="ghost" size="sm" onClick={markNotifsRead} className="text-xs h-8 text-primary">
+                    Mark all read
+                  </Button>
+                )}
+                <Button variant="ghost" size="icon" className="h-8 w-8" onClick={() => setIsNotifOpen(false)}>
+                  <X className="h-4 w-4" />
+                </Button>
+              </div>
+            </div>
+            <div className="overflow-y-auto p-4 space-y-3">
+              {notifications.length === 0 ? (
+                <div className="text-center py-8 text-slate-500">
+                  <Bell className="h-8 w-8 mx-auto mb-2 opacity-20" />
+                  <p>No notifications yet</p>
+                </div>
+              ) : (
+                notifications.map((n) => (
+                  <div key={n.id} className={`p-4 rounded-xl border ${n.read ? 'bg-slate-50 border-slate-100' : 'bg-primary/5 border-primary/20'}`}>
+                    <div className="flex items-start justify-between mb-1">
+                      <h4 className={`font-bold text-sm ${n.read ? 'text-slate-700' : 'text-slate-900'}`}>{n.title}</h4>
+                      {!n.read && <span className="h-2 w-2 rounded-full bg-primary flex-shrink-0 mt-1"></span>}
+                    </div>
+                    <p className={`text-xs ${n.read ? 'text-slate-500' : 'text-slate-700'} mb-2`}>{n.message}</p>
+                    <p className="text-[10px] text-slate-400 font-medium uppercase">
+                      {n.created_at?.toDate ? n.created_at.toDate().toLocaleString() : 'Just now'}
+                    </p>
+                  </div>
+                ))
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+export default function App() {
+  return (
+    <BrowserRouter>
+      <MainApp />
+      <Toaster position="top-center" />
+    </BrowserRouter>
+  );
+}

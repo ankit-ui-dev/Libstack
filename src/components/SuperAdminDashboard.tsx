@@ -1,0 +1,1251 @@
+import React, { useState, useEffect } from 'react';
+import { db } from '../lib/firebase';
+import { collection, onSnapshot, query, doc, updateDoc, setDoc, addDoc, deleteDoc, serverTimestamp, getDocs, where, orderBy } from 'firebase/firestore';
+import { Library, UserProfile, Student, Invoice, AttendanceLog, Bill } from '../types';
+import { Card, CardContent, CardHeader, CardTitle, CardDescription } from './ui/card';
+import { Button } from './ui/button';
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from './ui/table';
+import { Badge } from './ui/badge';
+import { Input } from './ui/input';
+import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger, DialogFooter } from './ui/dialog';
+import { Label } from './ui/label';
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from './ui/select';
+import { toast } from 'sonner';
+import { Users, Building2, IndianRupee, TrendingUp, Plus, Search, Trash2, Edit2, FileText, Download, CheckCircle2, Clock, AlertTriangle, CreditCard } from 'lucide-react';
+import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer } from 'recharts';
+import { format, startOfMonth, subMonths } from 'date-fns';
+import jsPDF from 'jspdf';
+import autoTable from 'jspdf-autotable';
+import { cn, validatePhone, validateGST } from '../lib/utils';
+
+export function SuperAdminDashboard({ user, activeView = 'dashboard' }: { user: UserProfile, activeView?: string }) {
+  const [libraries, setLibraries] = useState<Library[]>([]);
+  const [pendingUsers, setPendingUsers] = useState<UserProfile[]>([]);
+  const [students, setStudents] = useState<Student[]>([]);
+  const [invoices, setInvoices] = useState<Invoice[]>([]);
+  const [attendance, setAttendance] = useState<AttendanceLog[]>([]);
+  const [payments, setPayments] = useState<Bill[]>([]);
+  const [platformConfig, setPlatformConfig] = useState<{ upiId: string, name: string } | null>(null);
+  const [search, setSearch] = useState('');
+  const [isAdding, setIsAdding] = useState(false);
+  const [editingLib, setEditingLib] = useState<Library | null>(null);
+  const [isLoading, setIsLoading] = useState(false);
+  const [newLib, setNewLib] = useState({ name: '', address: '', totalSeats: 50, ownerName: '', ownerPhone: '', gstNumber: '' });
+  const [formErrors, setFormErrors] = useState<Record<string, string>>({});
+  const [isResetDialogOpen, setIsResetDialogOpen] = useState(false);
+  const [resetConfirmationText, setResetConfirmationText] = useState('');
+
+  useEffect(() => {
+    // Platform Config subscription
+    const unsubConfig = onSnapshot(doc(db, 'platform_config', 'main'), (docSnap) => {
+      if (docSnap.exists()) {
+        setPlatformConfig(docSnap.data() as { upiId: string, name: string });
+      }
+    });
+
+    // Libraries subscription
+    const qLibs = query(collection(db, 'libraries'));
+    const unsubLibs = onSnapshot(qLibs, (snapshot) => {
+      setLibraries(snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() } as Library)));
+    });
+
+    const qPending = query(collection(db, 'users'), where('approvalStatus', '==', 'pending'));
+    const unsubPending = onSnapshot(qPending, (snapshot) => {
+      setPendingUsers(snapshot.docs.map(doc => ({ uid: doc.id, ...doc.data() } as UserProfile)));
+    });
+
+    // Global Students subscription (for metrics)
+    const qStudents = query(collection(db, 'students'));
+    const unsubStudents = onSnapshot(qStudents, (snapshot) => {
+      setStudents(snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() } as Student)));
+    });
+
+    // Invoices subscription
+    const qInvoices = query(collection(db, 'invoices'), orderBy('createdAt', 'desc'));
+    const unsubInvoices = onSnapshot(qInvoices, (snapshot) => {
+      setInvoices(snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() } as Invoice)));
+    });
+
+    return () => {
+      unsubConfig();
+      unsubLibs();
+      unsubPending();
+      unsubStudents();
+      unsubInvoices();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (activeView === 'students') {
+      const q = query(collection(db, 'students'));
+      return onSnapshot(q, (snapshot) => {
+        setStudents(snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() } as Student)));
+      });
+    }
+    if (activeView === 'attendance') {
+      const q = query(collection(db, 'attendance_logs'));
+      return onSnapshot(q, (snapshot) => {
+        setAttendance(snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() } as AttendanceLog)));
+      });
+    }
+    if (activeView === 'payments') {
+      const q = query(collection(db, 'bills'));
+      return onSnapshot(q, (snapshot) => {
+        setPayments(snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() } as Bill)));
+      });
+    }
+  }, [activeView]);
+
+  const getLibraryName = (libId: string) => {
+    return libraries.find(l => l.id === libId)?.name || 'Unknown Library';
+  };
+
+  const toggleLibraryStatus = async (libId: string, currentStatus: boolean) => {
+    try {
+      await updateDoc(doc(db, 'libraries', libId), { isActive: !currentStatus });
+      toast.success(`Library ${!currentStatus ? 'activated' : 'deactivated'}`);
+    } catch (error) {
+      toast.error('Failed to update status');
+    }
+  };
+
+  const validateLibForm = (data: any) => {
+    const errors: Record<string, string> = {};
+    if (!data.name.trim()) errors.name = 'Library name is required';
+    if (!data.address.trim()) errors.address = 'Address is required';
+    if (!data.ownerName?.trim()) errors.ownerName = 'Owner name is required';
+    if (data.totalSeats < 1) errors.totalSeats = 'Must have at least 1 seat';
+    if (data.ownerPhone && !validatePhone(data.ownerPhone)) errors.ownerPhone = 'Enter a valid 10-digit phone number';
+    if (data.gstNumber && !validateGST(data.gstNumber)) errors.gstNumber = 'Enter a valid GST number (e.g., 22AAAAA0000A1Z5)';
+    
+    setFormErrors(errors);
+    return Object.keys(errors).length === 0;
+  };
+
+  const handleAddLibrary = async () => {
+    if (!validateLibForm(newLib)) return;
+    try {
+      await addDoc(collection(db, 'libraries'), {
+        ...newLib,
+        isActive: true,
+        ownerUid: user.uid,
+        createdAt: serverTimestamp(),
+      });
+      setIsAdding(false);
+      setNewLib({ name: '', address: '', totalSeats: 50, ownerName: '', ownerPhone: '', gstNumber: '' });
+      setFormErrors({});
+      toast.success('Library added successfully');
+    } catch (error) {
+      toast.error('Failed to add library');
+    }
+  };
+
+  const handleApproveAdmin = async (uid: string, targetUser: UserProfile) => {
+    try {
+      // 1. Approve User
+      await updateDoc(doc(db, 'users', uid), { approvalStatus: 'approved' });
+      
+      // 2. Automatically Create Library
+      const libData = {
+        name: targetUser.registrationDetails?.libraryName || 'New Library',
+        address: '',
+        totalSeats: 50,
+        ownerName: targetUser.name || 'Admin',
+        ownerEmail: targetUser.email,
+        ownerPhone: targetUser.registrationDetails?.phone || '',
+        gstNumber: targetUser.registrationDetails?.gstNumber || '',
+        isActive: true,
+        ownerUid: uid,
+        createdAt: serverTimestamp(),
+      };
+      const libRef = await addDoc(collection(db, 'libraries'), libData);
+
+      // 3. Link Library to User
+      await updateDoc(doc(db, 'users', uid), { libraryId: libRef.id });
+
+      toast.success('Admin approved and linked to a new library successfully.');
+    } catch (error) {
+      console.error(error);
+      toast.error('Failed to approve admin and create library');
+    }
+  };
+
+  const handleResetDatabase = async () => {
+    if (resetConfirmationText.trim().toUpperCase() !== 'DELETE ALL') {
+      toast.error('Action cancelled: Confirmation text did not match.');
+      return;
+    }
+
+    try {
+      setIsResetDialogOpen(false);
+      setResetConfirmationText('');
+      toast.info('Starting full database wipe...', { duration: 5000 });
+      const collectionsToWipe = ['libraries', 'students', 'attendance', 'payments', 'invoices', 'inquiries'];
+      
+      // Delete all documents in standard collections
+      for (const colName of collectionsToWipe) {
+        const q = query(collection(db, colName));
+        const snap = await getDocs(q);
+        const deletePromises = snap.docs.map(docSnap => deleteDoc(doc(db, colName, docSnap.id)));
+        await Promise.all(deletePromises);
+      }
+
+      // Delete all users EXCEPT the current super admin
+      const usersQ = query(collection(db, 'users'));
+      const usersSnap = await getDocs(usersQ);
+      const userDeletePromises = usersSnap.docs.map(docSnap => {
+        if (docSnap.id !== user.uid) { // Keep current super admin logged in
+          return deleteDoc(doc(db, 'users', docSnap.id));
+        }
+        return Promise.resolve();
+      });
+      await Promise.all(userDeletePromises);
+
+      toast.success('Database has been completely wiped!');
+    } catch (error: any) {
+      console.error(error);
+      toast.error('Failed to wipe database: ' + error.message);
+    }
+  };
+
+  const handleRejectAdmin = async (uid: string) => {
+    if (!window.confirm('Are you sure you want to reject this registration?')) return;
+    try {
+      await updateDoc(doc(db, 'users', uid), { approvalStatus: 'rejected' });
+      toast.success('Admin registration rejected');
+    } catch (error) {
+      toast.error('Failed to reject admin');
+    }
+  };
+
+  const handleDeleteLibrary = async (libId: string) => {
+    if (!window.confirm('Are you sure? This action cannot be undone and will remove all associated data.')) return;
+    
+    try {
+      // Clean up related data (In real app, use a cloud function for this)
+      const collections = ['students', 'attendance', 'payments', 'inquiries'];
+      for (const col of collections) {
+        const q = query(collection(db, col), where('libraryId', '==', libId));
+        const snap = await getDocs(q);
+        for (const d of snap.docs) {
+          await deleteDoc(doc(db, col, d.id));
+        }
+      }
+      
+      await deleteDoc(doc(db, 'libraries', libId));
+      toast.success('Library and all associated data deleted');
+    } catch (error) {
+      toast.error('Failed to delete library');
+    }
+  };
+
+  const handleUpdateLibrary = async () => {
+    if (!editingLib) return;
+    
+    // 3. VALIDATE before update
+    if (!validateLibForm(editingLib)) {
+      toast.error('Please fix form errors before updating.');
+      return;
+    }
+    
+    // 6. DEBUG LOGS
+    console.log("Library ID:", editingLib.id);
+    console.log("Payload:", editingLib);
+
+    // 4. START LOADING
+    setIsLoading(true);
+
+    try {
+      const { id, ...data } = editingLib;
+      // 1&2. Correct updateDoc usage
+      await updateDoc(doc(db, 'libraries', id), data);
+      
+      setEditingLib(null);
+      setFormErrors({});
+      toast.success('Library details updated successfully');
+    } catch (error: any) {
+      console.error(error);
+      // 4. ERROR HANDLING
+      toast.error('Failed to update library: ' + error.message);
+    } finally {
+      // 4. STOP LOADING
+      setIsLoading(false);
+    }
+  };
+
+  const generateInvoice = async (library: Library) => {
+    try {
+      const activeCount = students.filter(s => s.libraryId === library.id && s.status === 'active').length;
+      const billingMonth = format(new Date(), 'MMMM yyyy');
+      
+      const costPerStudent = 10;
+      const totalAmount = activeCount * costPerStudent;
+      let discountAmount = 0;
+      
+      if (library.discountValue) {
+        if (library.discountType === 'percent') {
+          discountAmount = (totalAmount * library.discountValue) / 100;
+        } else {
+          discountAmount = library.discountValue;
+        }
+      }
+
+      const finalAmount = Math.max(0, totalAmount - discountAmount);
+      
+      // Check if invoice already exists for this month
+      const q = query(collection(db, 'invoices'), 
+        where('libraryId', '==', library.id), 
+        where('billingMonth', '==', billingMonth)
+      );
+      const snap = await getDocs(q);
+
+      if (!snap.empty) {
+        // Update existing invoice
+        const docRef = snap.docs[0].ref;
+        const existingData = snap.docs[0].data() as Invoice;
+        const newVersion = (existingData.version || 1) + 1;
+        
+        await updateDoc(docRef, {
+            activeStudentCount: activeCount,
+            costPerStudent,
+            totalAmount,
+            discountAmount,
+            finalAmount,
+            status: 'pending', // recalculate required
+            updatedAt: serverTimestamp(),
+            version: newVersion,
+        });
+
+        if (library.ownerUid) {
+          await addDoc(collection(db, 'notifications'), {
+             user_uid: library.ownerUid,
+             title: 'Invoice Updated',
+             message: `Your invoice for ${billingMonth} has been updated. Please review and pay.`,
+             type: 'bill',
+             read: false,
+             created_at: serverTimestamp()
+          });
+        }
+        
+        toast.success(`Invoice updated for ${library.name}`);
+      } else {
+        // Create new invoice
+        await addDoc(collection(db, 'invoices'), {
+          libraryId: library.id,
+          billingMonth,
+          activeStudentCount: activeCount,
+          costPerStudent,
+          totalAmount,
+          discountAmount,
+          finalAmount,
+          version: 1,
+          status: 'pending',
+          createdAt: serverTimestamp()
+        });
+
+        if (library.ownerUid) {
+          await addDoc(collection(db, 'notifications'), {
+             user_uid: library.ownerUid,
+             title: 'New Bill Generated',
+             message: `Platform invoice of ₹${finalAmount} for ${billingMonth} is due.`,
+             type: 'bill',
+             read: false,
+             created_at: serverTimestamp()
+          });
+        }
+  
+        toast.success(`Invoice generated for ${library.name}`);
+      }
+    } catch (error) {
+      console.error('Invoice error:', error);
+      toast.error('Failed to process invoice: ' + (error instanceof Error ? error.message : String(error)));
+    }
+  };
+
+  const downloadInvoicePDF = (invoice: Invoice, library: Library) => {
+    console.log("Generating PDF for:", invoice, library);
+    try {
+      const doc = new jsPDF();
+      
+      // Header
+      doc.setFontSize(22);
+      doc.text('INVOICE', 105, 20, { align: 'center' });
+      
+      doc.setFontSize(10);
+      doc.text(`Invoice ID: ${invoice.id}`, 20, 40);
+      doc.text(`Date: ${format(new Date(), 'dd MMM yyyy')}`, 20, 45);
+      doc.text(`Billing Month: ${invoice.billingMonth}`, 20, 50);
+
+      // Bill To
+      doc.setFontSize(12);
+      doc.setFont('helvetica', 'bold');
+      doc.text('Bill To:', 20, 65);
+      doc.setFont('helvetica', 'normal');
+      doc.text(`${library.name}`, 20, 72);
+      doc.text(`${library.address}`, 20, 79);
+      doc.text(`Owner: ${library.ownerName || 'N/A'}`, 20, 86);
+      doc.text(`Phone: ${library.ownerPhone || 'N/A'}`, 20, 93);
+
+      // Table
+      autoTable(doc, {
+        startY: 110,
+        head: [['Description', 'Quantity', 'Rate', 'Amount']],
+        body: [
+          ['Platform Fee (Active Students)', invoice.activeStudentCount, `₹${invoice.costPerStudent}`, `₹${invoice.totalAmount}`],
+          ['Discount', '-', library.discountType === 'percent' ? `${library.discountValue}%` : `₹${library.discountValue || 0}`, `- ₹${invoice.discountAmount}`],
+        ],
+        theme: 'grid',
+        headStyles: { fillColor: [79, 70, 229] }
+      });
+
+      const finalY = (doc as any).lastAutoTable.finalY + 10;
+
+      // Total
+      doc.setFontSize(14);
+      doc.setFont('helvetica', 'bold');
+      doc.text(`Total Amount Due: ₹${invoice.finalAmount}`, 190, finalY, { align: 'right' });
+
+      // Footer
+      doc.setFontSize(10);
+      doc.setFont('helvetica', 'italic');
+      doc.text('Thank you for your business!', 105, 280, { align: 'center' });
+
+      doc.save(`Invoice_${library.name.replace(/\s+/g, '_')}_${invoice.billingMonth.replace(/\s+/g, '_')}.pdf`);
+      toast.success('Invoice downloaded!');
+    } catch (e: any) {
+      console.error("PDF Download error:", e);
+      toast.error('Failed to generate PDF: ' + e.message);
+    }
+  };
+
+  const filteredLibraries = libraries.filter(l => 
+    l.name.toLowerCase().includes(search.toLowerCase()) || 
+    l.address.toLowerCase().includes(search.toLowerCase())
+  );
+
+  const totalActiveStudents = students.length;
+  const activeLibrariesCount = libraries.filter(l => l.isActive).length;
+  
+  const totalCollectedRevenue = invoices
+    .filter(i => i.status === 'paid')
+    .reduce((acc, curr) => acc + curr.finalAmount, 0);
+
+  const totalPendingRevenue = invoices
+    .filter(i => i.status === 'pending')
+    .reduce((acc, curr) => acc + curr.finalAmount, 0);
+
+  const safeGetDate = (val: any) => {
+    if (!val) return null;
+    if (typeof val.toDate === 'function') return val.toDate();
+    if (typeof val === 'string' || typeof val === 'number') return new Date(val);
+    return null;
+  };
+
+  const studentsThisMonth = students.filter(s => {
+    const date = safeGetDate(s.joiningDate);
+    return date && date >= startOfMonth(new Date());
+  }).length;
+
+  const previousMonthStart = startOfMonth(subMonths(new Date(), 1));
+  const studentsPrevMonth = students.filter(s => {
+    const date = safeGetDate(s.joiningDate);
+    return date && date >= previousMonthStart && date < startOfMonth(new Date());
+  }).length;
+
+  const rawGrowth = studentsPrevMonth === 0 ? (studentsThisMonth > 0 ? 100 : 0) : ((studentsThisMonth - studentsPrevMonth) / studentsPrevMonth) * 100;
+  const studentGrowth = isNaN(rawGrowth) || !isFinite(rawGrowth) ? 0 : rawGrowth;
+
+  const chartData = libraries.map(l => ({
+    name: l.name.substring(0, 10),
+    seats: l.totalSeats,
+  }));
+
+  const toggleInvoiceStatus = async (invoiceId: string, currentStatus: string) => {
+    try {
+      await updateDoc(doc(db, 'invoices', invoiceId), { 
+        status: currentStatus === 'paid' ? 'pending' : 'paid',
+        paidAt: currentStatus === 'paid' ? null : serverTimestamp()
+      });
+      toast.success('Invoice status updated');
+    } catch (error) {
+      toast.error('Failed to update status');
+    }
+  };
+
+  if (activeView === 'billing') {
+    return (
+      <Card className="border-none shadow-xl">
+        <CardHeader className="flex flex-row items-center justify-between">
+          <div>
+            <CardTitle className="text-lg font-bold">Platform Billing Directory</CardTitle>
+            <CardDescription>Manage invoices and revenue from library partners</CardDescription>
+          </div>
+          <div className="flex gap-4">
+            <div className="text-right">
+              <p className="text-xs font-bold text-slate-500 uppercase">Total Collected</p>
+              <p className="text-xl font-extrabold text-success">₹{totalCollectedRevenue.toLocaleString()}</p>
+            </div>
+            <div className="text-right border-l pl-4">
+              <p className="text-xs font-bold text-slate-500 uppercase">Pending Dues</p>
+              <p className="text-xl font-extrabold text-danger">₹{totalPendingRevenue.toLocaleString()}</p>
+            </div>
+          </div>
+        </CardHeader>
+        <CardContent>
+          <Table>
+            <TableHeader>
+              <TableRow className="hover:bg-transparent border-slate-100">
+                <TableHead className="text-xs font-bold uppercase tracking-wider">Library</TableHead>
+                <TableHead className="text-xs font-bold uppercase tracking-wider">Month</TableHead>
+                <TableHead className="text-xs font-bold uppercase tracking-wider">Students</TableHead>
+                <TableHead className="text-xs font-bold uppercase tracking-wider">Final Amount</TableHead>
+                <TableHead className="text-xs font-bold uppercase tracking-wider">Status</TableHead>
+                <TableHead className="text-right text-xs font-bold uppercase tracking-wider">Actions</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {invoices.map(inv => {
+                const lib = libraries.find(l => l.id === inv.libraryId);
+                return (
+                  <TableRow key={inv.id} className="border-slate-100 hover:bg-slate-50/50">
+                    <TableCell className="font-bold">{lib?.name || 'Unknown'}</TableCell>
+                    <TableCell className="font-medium text-slate-600">{inv.billingMonth}</TableCell>
+                    <TableCell>{inv.activeStudentCount}</TableCell>
+                    <TableCell className="font-bold text-primary">₹{inv.finalAmount}</TableCell>
+                    <TableCell>
+                      <Badge 
+                        variant={inv.status === 'paid' ? 'default' : 'destructive'}
+                        className="rounded-full cursor-pointer"
+                        onClick={() => toggleInvoiceStatus(inv.id, inv.status)}
+                      >
+                        <div className="flex items-center">
+                          {inv.status === 'paid' ? <CheckCircle2 className="h-3 w-3 mr-1" /> : <Clock className="h-3 w-3 mr-1" />}
+                          {inv.status}
+                        </div>
+                      </Badge>
+                    </TableCell>
+                    <TableCell className="text-right">
+                      <Button 
+                        size="sm" 
+                        variant="ghost" 
+                        className="rounded-xl h-8 gap-1.5 font-bold"
+                        onClick={() => lib && downloadInvoicePDF(inv, lib)}
+                      >
+                        <Download size={14} /> PDF
+                      </Button>
+                    </TableCell>
+                  </TableRow>
+                );
+              })}
+              {invoices.length === 0 && (
+                <TableRow>
+                  <TableCell colSpan={6} className="text-center py-12 text-slate-400">
+                    No invoices generated yet. Generate one from the Library Ecosystem.
+                  </TableCell>
+                </TableRow>
+              )}
+            </TableBody>
+          </Table>
+        </CardContent>
+      </Card>
+    );
+  }
+
+  if (activeView === 'students') {
+    return (
+      <Card className="border-none shadow-xl">
+        <CardHeader>
+          <CardTitle className="text-lg font-bold">Global People Directory</CardTitle>
+          <CardDescription>All registered members across all libraries</CardDescription>
+        </CardHeader>
+        <CardContent>
+          <Table>
+            <TableHeader>
+              <TableRow>
+                <TableHead>Name</TableHead>
+                <TableHead>Library</TableHead>
+                <TableHead>Phone</TableHead>
+                <TableHead>Status</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {students.map(s => (
+                <TableRow key={s.id}>
+                  <TableCell className="font-bold">{s.name}</TableCell>
+                  <TableCell>{getLibraryName(s.libraryId)}</TableCell>
+                  <TableCell>{s.phone}</TableCell>
+                  <TableCell>
+                    <Badge variant={s.status === 'active' ? 'default' : 'secondary'}>{s.status}</Badge>
+                  </TableCell>
+                </TableRow>
+              ))}
+            </TableBody>
+          </Table>
+        </CardContent>
+      </Card>
+    );
+  }
+
+  if (activeView === 'attendance') {
+    return (
+      <Card className="border-none shadow-xl">
+        <CardHeader>
+          <CardTitle className="text-lg font-bold">Global Attendance Logs</CardTitle>
+          <CardDescription>Real-time check-ins across the ecosystem</CardDescription>
+        </CardHeader>
+        <CardContent>
+          <Table>
+            <TableHeader>
+              <TableRow>
+                <TableHead>Student ID</TableHead>
+                <TableHead>Library</TableHead>
+                <TableHead>Type</TableHead>
+                <TableHead>Time</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {attendance.map(a => (
+                <TableRow key={a.id}>
+                  <TableCell className="font-mono text-xs">{a.studentId}</TableCell>
+                  <TableCell>{getLibraryName(a.libraryId)}</TableCell>
+                  <TableCell>
+                    <Badge variant={a.type === 'check-in' ? 'default' : 'outline'}>{a.type}</Badge>
+                  </TableCell>
+                  <TableCell>{safeGetDate(a.timestamp)?.toLocaleString() || 'N/A'}</TableCell>
+                </TableRow>
+              ))}
+            </TableBody>
+          </Table>
+        </CardContent>
+      </Card>
+    );
+  }
+
+  if (activeView === 'payments') {
+    return (
+      <Card className="border-none shadow-xl">
+        <CardHeader>
+          <CardTitle className="text-lg font-bold">Global Revenue Stream</CardTitle>
+          <CardDescription>Payment history across all tenants</CardDescription>
+        </CardHeader>
+        <CardContent>
+          <Table>
+            <TableHeader>
+              <TableRow>
+                <TableHead>Library</TableHead>
+                <TableHead>Amount</TableHead>
+                <TableHead>Status</TableHead>
+                <TableHead>Date</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {payments.map(p => (
+                <TableRow key={p.id}>
+                  <TableCell>{getLibraryName(p.libraryId)}</TableCell>
+                  <TableCell className="font-bold">₹{p.amount}</TableCell>
+                  <TableCell>
+                    <Badge variant={p.status === 'paid' ? 'default' : 'destructive'}>{p.status}</Badge>
+                  </TableCell>
+                  <TableCell>{safeGetDate(p.date)?.toLocaleDateString() || 'N/A'}</TableCell>
+                </TableRow>
+              ))}
+            </TableBody>
+          </Table>
+        </CardContent>
+      </Card>
+    );
+  }
+
+  if (activeView === 'seats') {
+    return (
+      <div className="flex h-[400px] items-center justify-center rounded-3xl bg-white shadow-xl">
+        <div className="text-center">
+          <div className="mx-auto mb-4 grid h-12 w-12 place-items-center rounded-full bg-slate-100 text-slate-400">
+            <Search size={24} />
+          </div>
+          <h3 className="text-lg font-bold text-slate-900">Global Seats View</h3>
+          <p className="text-slate-500">Detailed global seats management is coming in the next update.</p>
+        </div>
+      </div>
+    );
+  }
+
+  const handleSavePlatformConfig = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const formData = new FormData(e.target as HTMLFormElement);
+    const upiId = formData.get('upiId') as string;
+    const name = formData.get('name') as string;
+    
+    if (!upiId || !name) {
+      toast.error('Both UPI ID and Name are required');
+      return;
+    }
+
+    try {
+      await setDoc(doc(db, 'platform_config', 'main'), {
+        upiId,
+        name,
+        updatedAt: serverTimestamp()
+      });
+      toast.success('Platform payment configuration saved');
+    } catch (error) {
+      toast.error('Failed to save configuration');
+    }
+  };
+
+  if (activeView === 'settings') {
+    return (
+      <div className="max-w-2xl mx-auto space-y-6">
+        <Card className="border-none shadow-xl">
+          <CardHeader>
+            <CardTitle className="text-xl font-bold flex items-center gap-2">
+              <CreditCard className="w-6 h-6 text-primary" /> Platform Payment Config
+            </CardTitle>
+            <CardDescription>
+              Set the UPI ID to receive global bills from libraries.
+            </CardDescription>
+          </CardHeader>
+          <CardContent>
+            <form key={platformConfig ? 'config-loaded' : 'config-loading'} onSubmit={handleSavePlatformConfig} className="space-y-4">
+              <div className="grid gap-2">
+                <Label htmlFor="upiId">Super Admin UPI ID</Label>
+                <Input 
+                  id="upiId" 
+                  name="upiId" 
+                  placeholder="e.g. 9876543210@ybl" 
+                  defaultValue={platformConfig?.upiId}
+                  className="rounded-xl"
+                  required
+                />
+              </div>
+              <div className="grid gap-2">
+                <Label htmlFor="name">Business / Payee Name</Label>
+                <Input 
+                  id="name" 
+                  name="name" 
+                  placeholder="e.g. LibStack Technologies" 
+                  defaultValue={platformConfig?.name}
+                  className="rounded-xl"
+                  required
+                />
+              </div>
+              <Button type="submit" className="rounded-xl font-bold" disabled={isLoading}>
+                Save Configuration
+              </Button>
+            </form>
+          </CardContent>
+        </Card>
+
+        <Card className="border border-red-200 shadow-xl">
+          <CardHeader className="bg-red-50/50 rounded-t-xl border-b border-red-100">
+            <CardTitle className="text-xl font-bold text-red-700 flex items-center gap-2">
+              <AlertTriangle className="w-6 h-6" /> Danger Zone
+            </CardTitle>
+            <CardDescription className="text-red-600/80">
+              Irreversible destructive actions for your platform.
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="p-6">
+            <div className="flex flex-col sm:flex-row gap-6 items-start sm:items-center justify-between">
+              <div>
+                <h4 className="font-bold text-slate-900">Wipe All Data</h4>
+                <p className="text-sm text-slate-500 mt-1 max-w-sm">
+                  Permanently deletes all libraries, students, attendance logs, invoices, and library admins. Your super admin account will remain.
+                </p>
+              </div>
+              <Dialog open={isResetDialogOpen} onOpenChange={setIsResetDialogOpen}>
+                <DialogTrigger render={<Button variant="destructive" className="font-bold rounded-xl whitespace-nowrap">Reset Database</Button>} />
+                <DialogContent>
+                  <DialogHeader>
+                    <DialogTitle className="text-red-600 flex items-center gap-2">
+                      <AlertTriangle className="w-5 h-5" /> Warning: Permanent Data Loss
+                    </DialogTitle>
+                  </DialogHeader>
+                  <div className="space-y-4 py-4">
+                    <p className="text-sm text-slate-700">
+                      This action will permanently delete all data in the system (except Super Admins). This cannot be undone.
+                    </p>
+                    <div className="space-y-2">
+                      <Label htmlFor="reset-confirm" className="text-sm font-semibold">
+                        Type 'DELETE ALL' to confirm:
+                      </Label>
+                      <Input
+                        id="reset-confirm"
+                        value={resetConfirmationText}
+                        onChange={(e) => setResetConfirmationText(e.target.value)}
+                        placeholder="DELETE ALL"
+                        className="rounded-xl"
+                      />
+                    </div>
+                  </div>
+                  <DialogFooter>
+                    <Button variant="outline" onClick={() => setIsResetDialogOpen(false)} className="rounded-xl font-bold">
+                      Cancel
+                    </Button>
+                    <Button 
+                      variant="destructive" 
+                      onClick={handleResetDatabase}
+                      disabled={resetConfirmationText.trim().toUpperCase() !== 'DELETE ALL'}
+                      className="rounded-xl font-bold"
+                    >
+                      Delete Everything
+                    </Button>
+                  </DialogFooter>
+                </DialogContent>
+              </Dialog>
+            </div>
+          </CardContent>
+        </Card>
+      </div>
+    );
+  }
+
+  return (
+    <div className="space-y-8">
+      {pendingUsers.length > 0 && (
+        <Card className="border-none shadow-xl bg-orange-50">
+          <CardHeader>
+            <CardTitle className="text-lg font-bold text-orange-900 flex items-center gap-2">
+              <Clock className="w-5 h-5" /> Pending Admin Approvals ({pendingUsers.length})
+            </CardTitle>
+          </CardHeader>
+          <CardContent>
+            <Table>
+              <TableHeader>
+                <TableRow>
+                  <TableHead>Email</TableHead>
+                  <TableHead>Requested At</TableHead>
+                  <TableHead className="text-right">Action</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {pendingUsers.map(user => (
+                  <TableRow key={user.uid}>
+                    <TableCell className="font-semibold">{user.email}</TableCell>
+                    <TableCell>
+                      {user.registrationDetails?.createdAt
+                        ? (typeof user.registrationDetails.createdAt === 'string'
+                          ? new Date(user.registrationDetails.createdAt).toLocaleDateString()
+                          : user.registrationDetails.createdAt?.toDate?.()?.toLocaleDateString() || 'N/A')
+                        : 'N/A'}
+                    </TableCell>
+                    <TableCell className="text-right space-x-2">
+                       <Button size="sm" onClick={() => handleApproveAdmin(user.uid, user)} className="rounded-xl font-bold bg-success hover:bg-success/90">Approve</Button>
+                       <Button size="sm" variant="destructive" onClick={() => handleRejectAdmin(user.uid)} className="rounded-xl font-bold">Reject</Button>
+                    </TableCell>
+                  </TableRow>
+                ))}
+              </TableBody>
+            </Table>
+          </CardContent>
+        </Card>
+      )}
+
+      <div className="grid gap-6 sm:grid-cols-2 lg:grid-cols-4">
+        <Card className="border-none shadow-xl">
+          <CardHeader className="flex flex-row items-center justify-between pb-2">
+            <CardTitle className="text-xs font-bold uppercase tracking-wider text-slate-500">Active Libraries</CardTitle>
+            <Building2 className="h-4 w-4 text-primary" />
+          </CardHeader>
+          <CardContent>
+            <div className="text-3xl font-extrabold">{activeLibrariesCount}</div>
+            <p className="mt-1 text-xs font-semibold text-success">Total: {libraries.length}</p>
+          </CardContent>
+        </Card>
+        <Card className="border-none shadow-xl">
+          <CardHeader className="flex flex-row items-center justify-between pb-2">
+            <CardTitle className="text-xs font-bold uppercase tracking-wider text-slate-500">Global Active Students</CardTitle>
+            <Users className="h-4 w-4 text-blue-500" />
+          </CardHeader>
+          <CardContent>
+            <div className="text-3xl font-extrabold">{totalActiveStudents.toLocaleString()}</div>
+            <p className="mt-1 text-xs text-slate-400">Across all libraries</p>
+          </CardContent>
+        </Card>
+        <Card className="border-none shadow-xl">
+          <CardHeader className="flex flex-row items-center justify-between pb-2">
+            <CardTitle className="text-xs font-bold uppercase tracking-wider text-slate-500">Total Revenue</CardTitle>
+            <IndianRupee className="h-4 w-4 text-green-500" />
+          </CardHeader>
+          <CardContent>
+            <div className="text-3xl font-extrabold">₹{(totalCollectedRevenue + totalPendingRevenue).toLocaleString()}</div>
+            <p className="mt-1 text-xs text-slate-400">Collected + Pending</p>
+          </CardContent>
+        </Card>
+        <Card className="border-none shadow-xl">
+          <CardHeader className="flex flex-row items-center justify-between pb-2">
+            <CardTitle className="text-xs font-bold uppercase tracking-wider text-slate-500">Student Growth</CardTitle>
+            <TrendingUp className="h-4 w-4 text-orange-500" />
+          </CardHeader>
+          <CardContent>
+            <div className="text-3xl font-extrabold">{studentGrowth > 0 ? '+' : ''}{studentGrowth.toFixed(1)}%</div>
+            <p className="mt-1 text-xs font-semibold text-slate-400">Month over month</p>
+          </CardContent>
+        </Card>
+      </div>
+
+      <div className="grid gap-8 lg:grid-cols-3">
+        <Card className="lg:col-span-2 border-none shadow-xl">
+          <CardHeader className="flex flex-row items-center justify-between">
+            <div>
+              <CardTitle className="text-lg font-bold">Libraries Ecosystem</CardTitle>
+              <CardDescription>Manage and monitor all library tenants</CardDescription>
+            </div>
+            <div className="flex items-center gap-2">
+              <div className="relative">
+                <Search className="absolute left-2.5 top-2.5 h-4 w-4 text-slate-400" />
+                <Input 
+                  placeholder="Search libraries..." 
+                  className="pl-9 w-[200px] h-10 rounded-xl"
+                  value={search}
+                  onChange={(e) => setSearch(e.target.value)}
+                />
+              </div>
+              <Dialog open={isAdding} onOpenChange={setIsAdding}>
+                <DialogTrigger render={<Button size="sm" className="gap-2 rounded-xl h-10 px-4" />}>
+                  <Plus size={16} /> Add Library
+                </DialogTrigger>
+                <DialogContent className="rounded-3xl">
+                  <DialogHeader>
+                    <DialogTitle>Onboard New Library</DialogTitle>
+                  </DialogHeader>
+                  <div className="grid gap-4 py-4">
+                    <div className="grid gap-2">
+                      <Label htmlFor="name" className={formErrors.name ? "text-red-500" : ""}>Library Name</Label>
+                      <Input 
+                        id="name" 
+                        className={cn("rounded-xl", formErrors.name && "border-red-500 focus-visible:ring-red-500")} 
+                        value={newLib.name} 
+                        onChange={e => setNewLib({...newLib, name: e.target.value})} 
+                      />
+                      {formErrors.name && <p className="text-[10px] font-bold text-red-500">{formErrors.name}</p>}
+                    </div>
+                    <div className="grid gap-2">
+                      <Label htmlFor="address" className={formErrors.address ? "text-red-500" : ""}>Address</Label>
+                      <Input 
+                        id="address" 
+                        className={cn("rounded-xl", formErrors.address && "border-red-500 focus-visible:ring-red-500")} 
+                        value={newLib.address} 
+                        onChange={e => setNewLib({...newLib, address: e.target.value})} 
+                      />
+                      {formErrors.address && <p className="text-[10px] font-bold text-red-500">{formErrors.address}</p>}
+                    </div>
+                    <div className="grid grid-cols-2 gap-4">
+                      <div className="grid gap-2">
+                        <Label htmlFor="owner" className={formErrors.ownerName ? "text-red-500" : ""}>Owner Name</Label>
+                        <Input 
+                          id="owner" 
+                          className={cn("rounded-xl", formErrors.ownerName && "border-red-500 focus-visible:ring-red-500")} 
+                          value={newLib.ownerName} 
+                          onChange={e => setNewLib({...newLib, ownerName: e.target.value})} 
+                        />
+                        {formErrors.ownerName && <p className="text-[10px] font-bold text-red-500">{formErrors.ownerName}</p>}
+                      </div>
+                      <div className="grid gap-2">
+                        <Label htmlFor="phone" className={formErrors.ownerPhone ? "text-red-500" : ""}>Owner Phone</Label>
+                        <Input 
+                          id="phone" 
+                          className={cn("rounded-xl", formErrors.ownerPhone && "border-red-500 focus-visible:ring-red-500")} 
+                          value={newLib.ownerPhone} 
+                          onChange={e => setNewLib({...newLib, ownerPhone: e.target.value})} 
+                        />
+                        {formErrors.ownerPhone && <p className="text-[10px] font-bold text-red-500">{formErrors.ownerPhone}</p>}
+                      </div>
+                    </div>
+                    <div className="grid grid-cols-2 gap-4">
+                      <div className="grid gap-2">
+                        <Label htmlFor="seats" className={formErrors.totalSeats ? "text-red-500" : ""}>Total Seats</Label>
+                        <Input 
+                          id="seats" 
+                          type="number" 
+                          className={cn("rounded-xl", formErrors.totalSeats && "border-red-500 focus-visible:ring-red-500")} 
+                          value={newLib.totalSeats.toString()} 
+                          onChange={e => setNewLib({...newLib, totalSeats: parseInt(e.target.value) || 0})} 
+                        />
+                        {formErrors.totalSeats && <p className="text-[10px] font-bold text-red-500">{formErrors.totalSeats}</p>}
+                      </div>
+                      <div className="grid gap-2">
+                        <Label htmlFor="gst" className={formErrors.gstNumber ? "text-red-500" : ""}>GST Number (Optional)</Label>
+                        <Input 
+                          id="gst" 
+                          className={cn("rounded-xl", formErrors.gstNumber && "border-red-500 focus-visible:ring-red-500 text-xs font-mono")} 
+                          placeholder="22AAAAA0000A1Z5"
+                          value={newLib.gstNumber} 
+                          onChange={e => setNewLib({...newLib, gstNumber: e.target.value.toUpperCase()})} 
+                        />
+                        {formErrors.gstNumber && <p className="text-[10px] font-bold text-red-500">{formErrors.gstNumber}</p>}
+                      </div>
+                    </div>
+                  </div>
+                  <DialogFooter>
+                    <Button onClick={handleAddLibrary} className="rounded-xl">Onboard Library</Button>
+                  </DialogFooter>
+                </DialogContent>
+              </Dialog>
+              {editingLib && (
+                <Dialog open={!!editingLib} onOpenChange={(open) => !open && setEditingLib(null)}>
+                  <DialogContent className="rounded-3xl sm:max-w-[500px]">
+                    <DialogHeader>
+                      <DialogTitle>Edit Library Settings</DialogTitle>
+                    </DialogHeader>
+                    <div className="grid gap-4 py-4">
+                      <div className="space-y-4">
+                        <div className="grid gap-2">
+                          <Label className={formErrors.name ? "text-red-500" : ""}>Library Name</Label>
+                          <Input 
+                            value={editingLib.name || ''} 
+                            onChange={e => setEditingLib({...editingLib, name: e.target.value})} 
+                            className={cn("rounded-xl", formErrors.name && "border-red-500 focus-visible:ring-red-500")} 
+                          />
+                          {formErrors.name && <p className="text-[10px] font-bold text-red-500">{formErrors.name}</p>}
+                        </div>
+                        <div className="grid gap-2">
+                          <Label className={formErrors.address ? "text-red-500" : ""}>Address</Label>
+                          <Input 
+                            value={editingLib.address || ''} 
+                            onChange={e => setEditingLib({...editingLib, address: e.target.value})} 
+                            className={cn("rounded-xl", formErrors.address && "border-red-500 focus-visible:ring-red-500")} 
+                          />
+                          {formErrors.address && <p className="text-[10px] font-bold text-red-500">{formErrors.address}</p>}
+                        </div>
+                        <div className="grid gap-2">
+                          <Label className={formErrors.ownerName ? "text-red-500" : ""}>Owner Name</Label>
+                          <Input 
+                            value={editingLib.ownerName || ''} 
+                            onChange={e => setEditingLib({...editingLib, ownerName: e.target.value})} 
+                            className={cn("rounded-xl", formErrors.ownerName && "border-red-500 focus-visible:ring-red-500")} 
+                          />
+                          {formErrors.ownerName && <p className="text-[10px] font-bold text-red-500">{formErrors.ownerName}</p>}
+                        </div>
+                        <div className="grid grid-cols-2 gap-4">
+                          <div className="grid gap-2">
+                            <Label className={formErrors.ownerPhone ? "text-red-500" : ""}>Phone Number</Label>
+                            <Input 
+                              value={editingLib.ownerPhone || ''} 
+                              onChange={e => setEditingLib({...editingLib, ownerPhone: e.target.value})} 
+                              className={cn("rounded-xl", formErrors.ownerPhone && "border-red-500 focus-visible:ring-red-500")} 
+                            />
+                            {formErrors.ownerPhone && <p className="text-[10px] font-bold text-red-500">{formErrors.ownerPhone}</p>}
+                          </div>
+                          <div className="grid gap-2">
+                            <Label>Email</Label>
+                            <Input 
+                              value={editingLib.ownerEmail || ''} 
+                              onChange={e => setEditingLib({...editingLib, ownerEmail: e.target.value})} 
+                              className="rounded-xl" 
+                            />
+                          </div>
+                          <div className="grid gap-2 col-span-2">
+                            <Label className={formErrors.gstNumber ? "text-red-500" : ""}>GST Number</Label>
+                            <Input 
+                              value={editingLib.gstNumber || ''} 
+                              onChange={e => setEditingLib({...editingLib, gstNumber: e.target.value.toUpperCase()})} 
+                              className={cn("rounded-xl", formErrors.gstNumber && "border-red-500 focus-visible:ring-red-500 text-xs font-mono")} 
+                            />
+                            {formErrors.gstNumber && <p className="text-[10px] font-bold text-red-500">{formErrors.gstNumber}</p>}
+                          </div>
+                        </div>
+                        <div className="grid grid-cols-2 gap-4">
+                          <div className="grid gap-2">
+                            <Label className={formErrors.totalSeats ? "text-red-500" : ""}>Total Seats</Label>
+                            <Input 
+                              type="number" 
+                              value={(editingLib.totalSeats || 0).toString()} 
+                              onChange={e => setEditingLib({...editingLib, totalSeats: parseInt(e.target.value) || 0})} 
+                              className={cn("rounded-xl", formErrors.totalSeats && "border-red-500 focus-visible:ring-red-500")} 
+                            />
+                            {formErrors.totalSeats && <p className="text-[10px] font-bold text-red-500">{formErrors.totalSeats}</p>}
+                          </div>
+                          <div className="grid gap-2">
+                            <Label>Extra Seats</Label>
+                            <Input type="number" value={(editingLib.extraSeats || 0).toString()} onChange={e => setEditingLib({...editingLib, extraSeats: parseInt(e.target.value) || 0})} className="rounded-xl" />
+                          </div>
+                        </div>
+                        <div className="bg-slate-50 p-4 rounded-2xl space-y-4 border border-slate-100">
+                          <h4 className="text-sm font-bold text-slate-700 flex items-center justify-between">
+                            Billing & Discount Controls
+                            <Badge variant={editingLib.billingMode === 'free' ? 'secondary' : 'default'} className="rounded-full text-[10px] uppercase">
+                              {editingLib.billingMode === 'free' ? 'Free Mode' : 'Paid Mode'}
+                            </Badge>
+                          </h4>
+                          <div className="grid grid-cols-2 gap-4">
+                            <div className="grid gap-2 col-span-2 sm:col-span-1">
+                              <Label>Billing Mode</Label>
+                              <Select value={editingLib.billingMode || 'paid'} onValueChange={(v: any) => setEditingLib({...editingLib, billingMode: v})}>
+                                <SelectTrigger className="rounded-xl"><SelectValue /></SelectTrigger>
+                                <SelectContent>
+                                  <SelectItem value="paid">Paid (Strict)</SelectItem>
+                                  <SelectItem value="free">Free (No Blocks)</SelectItem>
+                                </SelectContent>
+                              </Select>
+                            </div>
+                            <div className="hidden sm:block"></div>
+                            <div className="grid gap-2">
+                              <Label>Discount Type</Label>
+                              <Select value={editingLib.discountType || 'flat'} onValueChange={(v: any) => setEditingLib({...editingLib, discountType: v})}>
+                                <SelectTrigger className="rounded-xl"><SelectValue /></SelectTrigger>
+                                <SelectContent><SelectItem value="flat">Flat ₹</SelectItem><SelectItem value="percent">Percentage %</SelectItem></SelectContent>
+                              </Select>
+                            </div>
+                            <div className="grid gap-2">
+                              <Label>Value</Label>
+                              <Input type="number" value={(editingLib.discountValue || 0).toString()} onChange={e => setEditingLib({...editingLib, discountValue: parseInt(e.target.value) || 0})} className="rounded-xl" />
+                            </div>
+                          </div>
+                          
+                          {/* Discount Preview */}
+                          <div className="mt-4 bg-white p-3 rounded-xl border border-slate-200">
+                            <p className="text-[10px] font-bold text-slate-500 uppercase tracking-wider mb-2">Live Bill Preview</p>
+                            {(() => {
+                              const activeCount = students.filter(s => s.libraryId === editingLib.id && s.status === 'active').length;
+                              const base = activeCount * 10;
+                              let disc = 0;
+                              if (editingLib.discountValue) {
+                                disc = editingLib.discountType === 'percent' ? (base * editingLib.discountValue) / 100 : editingLib.discountValue;
+                              }
+                              const finalPrice = Math.max(0, base - disc);
+                              return (
+                                <div className="space-y-1 text-sm">
+                                  <div className="flex justify-between text-slate-600">
+                                    <span>Active Students ({activeCount} * ₹10)</span>
+                                    <span>₹{base}</span>
+                                  </div>
+                                  <div className="flex justify-between text-success">
+                                    <span>Discount Applied</span>
+                                    <span>-₹{disc}</span>
+                                  </div>
+                                  <div className="flex justify-between font-bold text-slate-900 border-t pt-1 mt-1">
+                                    <span>Current Month Final</span>
+                                    <span>₹{finalPrice}</span>
+                                  </div>
+                                </div>
+                              );
+                            })()}
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                    <DialogFooter>
+                      <Button 
+                        onClick={handleUpdateLibrary} 
+                        className="rounded-xl w-full"
+                        disabled={isLoading}
+                      >
+                        {isLoading ? (
+                          <div className="h-4 w-4 border-2 border-white border-t-transparent rounded-full animate-spin mr-2" />
+                        ) : null}
+                        {isLoading ? 'Updating...' : 'Update Library'}
+                      </Button>
+                    </DialogFooter>
+                  </DialogContent>
+                </Dialog>
+              )}
+            </div>
+          </CardHeader>
+          <CardContent>
+            <Table>
+              <TableHeader>
+                <TableRow className="hover:bg-transparent border-slate-100">
+                  <TableHead className="text-xs font-bold uppercase tracking-wider">Library Name</TableHead>
+                  <TableHead className="text-xs font-bold uppercase tracking-wider">Director / Owner</TableHead>
+                  <TableHead className="text-xs font-bold uppercase tracking-wider">Seats</TableHead>
+                  <TableHead className="text-xs font-bold uppercase tracking-wider">Status</TableHead>
+                  <TableHead className="text-right text-xs font-bold uppercase tracking-wider">Actions</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {filteredLibraries.map((lib) => (
+                  <TableRow key={lib.id} className="border-slate-100 hover:bg-slate-50/50">
+                    <TableCell>
+                      <div className="font-bold text-slate-900">{lib.name}</div>
+                      <div className="text-xs text-slate-500">{lib.address}</div>
+                    </TableCell>
+                    <TableCell>
+                      <div className="font-medium text-slate-700">{lib.ownerName || 'N/A'}</div>
+                      <div className="text-xs text-slate-500">{lib.ownerEmail || 'No Email'}</div>
+                      <div className="text-xs text-slate-400">{lib.ownerPhone || 'No Phone'}</div>
+                    </TableCell>
+                    <TableCell className="font-medium">{lib.totalSeats}</TableCell>
+                    <TableCell>
+                      <Badge variant={lib.isActive ? 'default' : 'secondary'} className="rounded-full px-3 py-0.5 text-[10px] font-bold uppercase">
+                        {lib.isActive ? 'Active' : 'Disabled'}
+                      </Badge>
+                    </TableCell>
+                    <TableCell className="text-right flex items-center justify-end gap-2">
+                      <Button 
+                        variant="ghost" 
+                        size="sm"
+                        className="rounded-xl h-8 text-primary hover:bg-primary/5"
+                        onClick={() => setEditingLib(lib)}
+                      >
+                        <Edit2 size={14} className="mr-1" /> Edit
+                      </Button>
+                      <Button 
+                        variant="ghost" 
+                        size="sm"
+                        className="rounded-xl h-8 text-slate-500 hover:bg-slate-50"
+                        onClick={() => generateInvoice(lib)}
+                      >
+                        <FileText size={14} className="mr-1" /> Bill
+                      </Button>
+                      <Button 
+                        variant="outline" 
+                        size="sm"
+                        className="rounded-xl h-8 text-[10px] font-bold"
+                        onClick={() => toggleLibraryStatus(lib.id, lib.isActive)}
+                      >
+                        {lib.isActive ? 'Disable' : 'Enable'}
+                      </Button>
+                      <Button 
+                        variant="ghost" 
+                        size="sm"
+                        className="rounded-xl h-8 text-red-500 hover:text-red-600 hover:bg-red-50"
+                        onClick={() => handleDeleteLibrary(lib.id)}
+                      >
+                        <Trash2 size={14} />
+                      </Button>
+                    </TableCell>
+                  </TableRow>
+                ))}
+              </TableBody>
+            </Table>
+          </CardContent>
+        </Card>
+
+        <div className="space-y-6">
+          <Card className="border-none shadow-xl bg-gradient-to-br from-[#4F46E5] to-[#7C3AED] text-white">
+            <CardHeader>
+              <CardTitle className="text-xs font-bold uppercase tracking-wider opacity-80">Projected Monthly Revenue</CardTitle>
+            </CardHeader>
+            <CardContent>
+              <div className="text-4xl font-extrabold">₹{(totalCollectedRevenue + totalPendingRevenue).toLocaleString()}.00</div>
+              <p className="mt-4 text-sm opacity-80 leading-relaxed">
+                Platform fee for {totalActiveStudents} total active members across {activeLibrariesCount} libraries.
+              </p>
+            </CardContent>
+          </Card>
+
+          <Card className="border-none shadow-xl">
+            <CardHeader>
+              <CardTitle className="text-lg font-bold">Capacity Distribution</CardTitle>
+              <CardDescription>Seats per library</CardDescription>
+            </CardHeader>
+            <CardContent className="h-[200px] min-h-[200px]">
+              <ResponsiveContainer width="100%" height="100%">
+                <BarChart data={chartData}>
+                  <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#f1f5f9" />
+                  <XAxis dataKey="name" fontSize={10} axisLine={false} tickLine={false} />
+                  <YAxis fontSize={10} axisLine={false} tickLine={false} />
+                  <Tooltip 
+                    contentStyle={{ borderRadius: '12px', border: 'none', boxShadow: '0 10px 15px -3px rgba(0, 0, 0, 0.1)' }}
+                  />
+                  <Bar dataKey="seats" fill="#4F46E5" radius={[4, 4, 0, 0]} />
+                </BarChart>
+              </ResponsiveContainer>
+            </CardContent>
+          </Card>
+        </div>
+      </div>
+    </div>
+  );
+}

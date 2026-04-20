@@ -1,0 +1,92 @@
+{
+  "entities": {
+    "Library": {
+      "title": "Library",
+      "description": "A library tenant in the SaaS system.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "description": "Name of the library" },
+        "address": { "type": "string", "description": "Physical address" },
+        "totalSeats": { "type": "number", "description": "Total capacity" },
+        "isActive": { "type": "boolean", "description": "Whether the library is active" },
+        "ownerUid": { "type": "string", "description": "UID of the library admin" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["name", "totalSeats", "ownerUid"]
+    },
+    "Student": {
+      "title": "Student",
+      "description": "A registered student in a library.",
+      "type": "object",
+      "properties": {
+        "libraryId": { "type": "string", "description": "Reference to the library" },
+        "name": { "type": "string", "description": "Full name" },
+        "phone": { "type": "string", "description": "Contact number" },
+        "seatNumber": { "type": "number", "description": "Assigned seat number" },
+        "joiningDate": { "type": "string", "format": "date-time" },
+        "expiryDate": { "type": "string", "format": "date-time" },
+        "planType": { "type": "string", "enum": ["monthly", "weekly"], "description": "Subscription plan" },
+        "status": { "type": "string", "enum": ["active", "expired", "pending"], "description": "Current status" },
+        "uid": { "type": "string", "description": "Firebase Auth UID if they have an account" }
+      },
+      "required": ["libraryId", "name", "phone", "planType", "status"]
+    },
+    "Attendance": {
+      "title": "Attendance",
+      "description": "Attendance record for a student.",
+      "type": "object",
+      "properties": {
+        "studentId": { "type": "string" },
+        "libraryId": { "type": "string" },
+        "timestamp": { "type": "string", "format": "date-time" },
+        "type": { "type": "string", "enum": ["check-in", "check-out"] }
+      },
+      "required": ["studentId", "libraryId", "timestamp", "type"]
+    },
+    "Payment": {
+      "title": "Payment",
+      "description": "Payment record for a student.",
+      "type": "object",
+      "properties": {
+        "studentId": { "type": "string" },
+        "libraryId": { "type": "string" },
+        "amount": { "type": "number" },
+        "date": { "type": "string", "format": "date-time" },
+        "status": { "type": "string", "enum": ["paid", "pending"] }
+      },
+      "required": ["studentId", "libraryId", "amount", "date", "status"]
+    },
+    "Inquiry": {
+      "title": "Inquiry",
+      "description": "A potential student inquiry.",
+      "type": "object",
+      "properties": {
+        "libraryId": { "type": "string" },
+        "name": { "type": "string" },
+        "phone": { "type": "string" },
+        "source": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["libraryId", "name", "phone"]
+    },
+    "User": {
+      "title": "User",
+      "description": "User profile with role-based access.",
+      "type": "object",
+      "properties": {
+        "email": { "type": "string" },
+        "role": { "type": "string", "enum": ["super-admin", "library-admin", "student"] },
+        "libraryId": { "type": "string", "description": "Associated library for library-admin and student" }
+      },
+      "required": ["email", "role"]
+    }
+  },
+  "firestore": {
+    "/libraries/{libraryId}": { "schema": "Library", "description": "Libraries collection" },
+    "/students/{studentId}": { "schema": "Student", "description": "Students collection" },
+    "/attendance/{recordId}": { "schema": "Attendance", "description": "Attendance logs" },
+    "/payments/{paymentId}": { "schema": "Payment", "description": "Payment history" },
+    "/inquiries/{inquiryId}": { "schema": "Inquiry", "description": "Leads" },
+    "/users/{userId}": { "schema": "User", "description": "User profiles" }
+  }
+}
