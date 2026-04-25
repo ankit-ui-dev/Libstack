@@ -19,7 +19,7 @@ import { LibraryAdminDashboard } from './components/LibraryAdminDashboard';
 import { SuperAdminDashboard } from './components/SuperAdminDashboard';
 import { StudentDashboard } from './components/StudentDashboard';
 import { PublicInquiryForm } from './components/PublicInquiryForm';
-import { Loader2, LogOut, Library as LibraryIcon, LayoutDashboard, Users, Armchair, CreditCard, CalendarCheck, Settings, Mail, Lock, User, HelpCircle, CheckCircle2, Clock, Menu, Bell, X } from 'lucide-react';
+import { Loader2, LogOut, Library as LibraryIcon, LayoutDashboard, Users, Armchair, CreditCard, CalendarCheck, Settings, Mail, Lock, User, HelpCircle, CheckCircle2, Clock, Menu, Bell, X, Shield, Crown } from 'lucide-react';
 
 function ProtectedRoute({ user, role, children }: { user: UserProfile | null, role?: UserRole | 'any', children: React.ReactNode }) {
   if (!user) {
@@ -152,11 +152,11 @@ function LoginPage({ type }: { type: 'admin' | 'student' }) {
             <div className="relative flex justify-center text-xs uppercase"><span className="bg-white px-2 text-slate-500 font-bold">Or</span></div>
           </div>
 
-          <Button onClick={handleGoogleLogin} variant="outline" className="w-full h-11 rounded-xl font-bold mb-2 shadow-sm border-slate-200">
+          <Button onClick={() => toast.info('Functionality coming soon')} variant="outline" className="w-full h-11 rounded-xl font-bold mb-2 shadow-sm border-slate-200">
             Continue with Google
           </Button>
 
-          <Button onClick={handleDemoMode} variant="ghost" className="w-full h-11 rounded-xl font-bold text-slate-500 hover:text-slate-900 hover:bg-slate-100">
+          <Button onClick={() => toast.info('Functionality coming soon')} variant="ghost" className="w-full h-11 rounded-xl font-bold text-slate-500 hover:text-slate-900 hover:bg-slate-100">
             {type === 'admin' ? 'Try Admin Demo' : 'Try Student Demo'}
           </Button>
 
@@ -207,6 +207,32 @@ function LoginPage({ type }: { type: 'admin' | 'student' }) {
   );
 }
 
+function LandingPage() {
+  const navigate = useNavigate();
+  return (
+    <div className="flex min-h-screen flex-col items-center justify-center bg-slate-50 p-4">
+      <div className="text-center mb-10">
+        <h1 className="text-4xl font-bold tracking-tight text-slate-900 mb-2">Welcome to LibStack</h1>
+        <p className="text-slate-600">Select your portal to continue</p>
+      </div>
+      <div className="grid grid-cols-1 md:grid-cols-3 gap-6 w-full max-w-3xl">
+        <Button onClick={() => navigate('/student/login')} variant="outline" className="h-32 flex flex-col gap-3 rounded-2xl shadow-sm hover:shadow-md bg-white">
+           <User className="h-8 w-8 text-primary" />
+           Student Login
+        </Button>
+        <Button onClick={() => navigate('/admin/login')} variant="outline" className="h-32 flex flex-col gap-3 rounded-2xl shadow-sm hover:shadow-md bg-white">
+           <Shield className="h-8 w-8 text-primary" />
+           Admin Login
+        </Button>
+        <Button onClick={() => navigate('/super-admin/login')} variant="outline" className="h-32 flex flex-col gap-3 rounded-2xl shadow-sm hover:shadow-md bg-white">
+           <Crown className="h-8 w-8 text-primary" />
+           Super Admin
+        </Button>
+      </div>
+    </div>
+  );
+}
+
 function RegisterPage() {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -214,10 +240,12 @@ function RegisterPage() {
   const [libName, setLibName] = useState('');
   const [gst, setGst] = useState('');
   const [phone, setPhone] = useState('');
+  const [isSubmitting, setIsSubmitting] = useState(false);
   const navigate = useNavigate();
 
   const handleRegister = async (e: React.FormEvent) => {
     e.preventDefault();
+    setIsSubmitting(true);
     try {
       // Create auth user
       const res = await createUserWithEmailAndPassword(auth, email, password);
@@ -248,21 +276,13 @@ function RegisterPage() {
       // Keep them signed in so they get cleanly routed to the pending screen.
       navigate('/');
     } catch (error: any) {
+        setIsSubmitting(false);
+        console.error('Registration Error:', error);
       if (error.code === 'auth/email-already-in-use') {
-        const q = query(collection(db, 'users'), where('email', '==', email));
-        const snaps = await getDocs(q);
-        if (!snaps.empty) {
-          const userData = snaps.docs[0].data() as UserProfile;
-          if (userData.role === 'library-admin') {
-            toast.info(`Account exists. Status: ${userData.approvalStatus.toUpperCase()}. Please login.`);
-          } else {
-            toast.error('This email is already associated with a different role.');
-          }
-        } else {
-          toast.info("Account exists but registration incomplete. Please 'Sign in with Google' on the login page.");
-        }
+        toast.error('User is already registered, please try again.');
+        navigate('/admin/login');
       } else {
-        toast.error(error.message || 'Registration failed');
+        toast.error('There was an issue with registration. Please contact the Admin.');
       }
     }
   };
@@ -302,7 +322,9 @@ function RegisterPage() {
               <Label>Password</Label>
               <Input type="password" placeholder="••••••••" value={password} onChange={e => setPassword(e.target.value)} required className="rounded-xl" />
             </div>
-            <Button type="submit" className="w-full h-11 rounded-xl font-bold mt-4">Submit Request</Button>
+            <Button type="submit" className="w-full h-11 rounded-xl font-bold mt-4" disabled={isSubmitting}>
+              {isSubmitting && <Loader2 className="animate-spin h-4 w-4 mr-2" />} Submit Request
+            </Button>
             <Button variant="ghost" onClick={() => navigate('/admin/login')} className="w-full h-11 rounded-xl">Back to Login</Button>
           </form>
         </CardContent>
@@ -424,12 +446,13 @@ function MainApp() {
   if (!user) {
     return (
       <Routes>
+        <Route path="/" element={<LandingPage />} />
         <Route path="/super-admin/login" element={<LoginPage type="admin" />} />
         <Route path="/admin/login" element={<LoginPage type="admin" />} />
         <Route path="/admin/register" element={<RegisterPage />} />
         <Route path="/student/login" element={<LoginPage type="student" />} />
         <Route path="/inquiry" element={<PublicInquiryForm />} />
-        <Route path="*" element={<Navigate to="/student/login" replace />} />
+        <Route path="*" element={<Navigate to="/" replace />} />
       </Routes>
     );
   }
@@ -541,15 +564,35 @@ function MainApp() {
             
             <nav className="flex-1 space-y-2">
               <div onClick={() => { setActiveView('dashboard'); setIsMobileMenuOpen(false); }} className={`flex cursor-pointer items-center gap-3 rounded-xl px-4 py-3 transition-all ${activeView === 'dashboard' ? 'bg-primary text-white shadow-lg shadow-primary/20' : 'text-sidebar-muted hover:bg-white/5 hover:text-white'}`}>
-                <LayoutDashboard size={20} /><span className="font-medium">Dashboard</span>
+                <LayoutDashboard size={20} /><span className="font-medium">{user.role === 'super-admin' ? 'Dashboard' : 'Overview'}</span>
               </div>
-              {user.role === 'library-admin' && (
+              {(user.role === 'library-admin' || user.role === 'library-staff') && (
                 <>
                   <div onClick={() => { setActiveView('students'); setIsMobileMenuOpen(false); }} className={`flex cursor-pointer items-center gap-3 rounded-xl px-4 py-3 transition-all ${activeView === 'students' ? 'bg-primary text-white shadow-lg shadow-primary/20' : 'text-sidebar-muted hover:bg-white/5 hover:text-white'}`}>
-                    <Users size={20} /><span className="font-medium">Students</span>
+                    <Users size={20} /><span className="font-medium">People</span>
+                  </div>
+                  <div onClick={() => { setActiveView('seats'); setIsMobileMenuOpen(false); }} className={`flex cursor-pointer items-center gap-3 rounded-xl px-4 py-3 transition-all ${activeView === 'seats' ? 'bg-primary text-white shadow-lg shadow-primary/20' : 'text-sidebar-muted hover:bg-white/5 hover:text-white'}`}>
+                    <Armchair size={20} /><span className="font-medium">Seats</span>
                   </div>
                   <div onClick={() => { setActiveView('attendance'); setIsMobileMenuOpen(false); }} className={`flex cursor-pointer items-center gap-3 rounded-xl px-4 py-3 transition-all ${activeView === 'attendance' ? 'bg-primary text-white shadow-lg shadow-primary/20' : 'text-sidebar-muted hover:bg-white/5 hover:text-white'}`}>
                     <CalendarCheck size={20} /><span className="font-medium">Attendance</span>
+                  </div>
+                  <div onClick={() => { setActiveView('followups'); setIsMobileMenuOpen(false); }} className={`flex cursor-pointer items-center gap-3 rounded-xl px-4 py-3 transition-all ${activeView === 'followups' ? 'bg-primary text-white shadow-lg shadow-primary/20' : 'text-sidebar-muted hover:bg-white/5 hover:text-white'}`}>
+                    <Clock size={20} /><span className="font-medium">Follow-ups</span>
+                  </div>
+                  <div onClick={() => { setActiveView('inquiries'); setIsMobileMenuOpen(false); }} className={`flex cursor-pointer items-center gap-3 rounded-xl px-4 py-3 transition-all ${activeView === 'inquiries' ? 'bg-primary text-white shadow-lg shadow-primary/20' : 'text-sidebar-muted hover:bg-white/5 hover:text-white'}`}>
+                    <Mail size={20} /><span className="font-medium">Inquiries</span>
+                  </div>
+                  <div onClick={() => { setActiveView('payments'); setIsMobileMenuOpen(false); }} className={`flex cursor-pointer items-center gap-3 rounded-xl px-4 py-3 transition-all ${activeView === 'payments' ? 'bg-primary text-white shadow-lg shadow-primary/20' : 'text-sidebar-muted hover:bg-white/5 hover:text-white'}`}>
+                    <CreditCard size={20} /><span className="font-medium">Payments</span>
+                  </div>
+                  {user.role === 'library-admin' && (
+                    <div onClick={() => { setActiveView('staff'); setIsMobileMenuOpen(false); }} className={`flex cursor-pointer items-center gap-3 rounded-xl px-4 py-3 transition-all ${activeView === 'staff' ? 'bg-primary text-white shadow-lg shadow-primary/20' : 'text-sidebar-muted hover:bg-white/5 hover:text-white'}`}>
+                      <Shield size={20} /><span className="font-medium">Staff</span>
+                    </div>
+                  )}
+                  <div onClick={() => { setActiveView('settings'); setIsMobileMenuOpen(false); }} className={`flex cursor-pointer items-center gap-3 rounded-xl px-4 py-3 transition-all ${activeView === 'settings' ? 'bg-primary text-white shadow-lg shadow-primary/20' : 'text-sidebar-muted hover:bg-white/5 hover:text-white'}`}>
+                    <Settings size={20} /><span className="font-medium">Settings</span>
                   </div>
                 </>
               )}
@@ -586,15 +629,35 @@ function MainApp() {
 
         <nav className="flex-1 space-y-2">
           <div onClick={() => setActiveView('dashboard')} className={`flex cursor-pointer items-center gap-3 rounded-xl px-4 py-3 transition-all ${activeView === 'dashboard' ? 'bg-primary text-white shadow-lg shadow-primary/20' : 'text-sidebar-muted hover:bg-white/5 hover:text-white'}`}>
-            <LayoutDashboard size={20} /><span className="font-medium">Dashboard</span>
+            <LayoutDashboard size={20} /><span className="font-medium">{user.role === 'super-admin' ? 'Dashboard' : 'Overview'}</span>
           </div>
-          {user.role === 'library-admin' && (
+          {(user.role === 'library-admin' || user.role === 'library-staff') && (
             <>
               <div onClick={() => setActiveView('students')} className={`flex cursor-pointer items-center gap-3 rounded-xl px-4 py-3 transition-all ${activeView === 'students' ? 'bg-primary text-white shadow-lg shadow-primary/20' : 'text-sidebar-muted hover:bg-white/5 hover:text-white'}`}>
-                <Users size={20} /><span className="font-medium">Students</span>
+                <Users size={20} /><span className="font-medium">People</span>
+              </div>
+              <div onClick={() => setActiveView('seats')} className={`flex cursor-pointer items-center gap-3 rounded-xl px-4 py-3 transition-all ${activeView === 'seats' ? 'bg-primary text-white shadow-lg shadow-primary/20' : 'text-sidebar-muted hover:bg-white/5 hover:text-white'}`}>
+                <Armchair size={20} /><span className="font-medium">Seats</span>
               </div>
               <div onClick={() => setActiveView('attendance')} className={`flex cursor-pointer items-center gap-3 rounded-xl px-4 py-3 transition-all ${activeView === 'attendance' ? 'bg-primary text-white shadow-lg shadow-primary/20' : 'text-sidebar-muted hover:bg-white/5 hover:text-white'}`}>
                 <CalendarCheck size={20} /><span className="font-medium">Attendance</span>
+              </div>
+              <div onClick={() => setActiveView('followups')} className={`flex cursor-pointer items-center gap-3 rounded-xl px-4 py-3 transition-all ${activeView === 'followups' ? 'bg-primary text-white shadow-lg shadow-primary/20' : 'text-sidebar-muted hover:bg-white/5 hover:text-white'}`}>
+                <Clock size={20} /><span className="font-medium">Follow-ups</span>
+              </div>
+              <div onClick={() => setActiveView('inquiries')} className={`flex cursor-pointer items-center gap-3 rounded-xl px-4 py-3 transition-all ${activeView === 'inquiries' ? 'bg-primary text-white shadow-lg shadow-primary/20' : 'text-sidebar-muted hover:bg-white/5 hover:text-white'}`}>
+                <Mail size={20} /><span className="font-medium">Inquiries</span>
+              </div>
+              <div onClick={() => setActiveView('payments')} className={`flex cursor-pointer items-center gap-3 rounded-xl px-4 py-3 transition-all ${activeView === 'payments' ? 'bg-primary text-white shadow-lg shadow-primary/20' : 'text-sidebar-muted hover:bg-white/5 hover:text-white'}`}>
+                <CreditCard size={20} /><span className="font-medium">Payments</span>
+              </div>
+              {user.role === 'library-admin' && (
+                <div onClick={() => setActiveView('staff')} className={`flex cursor-pointer items-center gap-3 rounded-xl px-4 py-3 transition-all ${activeView === 'staff' ? 'bg-primary text-white shadow-lg shadow-primary/20' : 'text-sidebar-muted hover:bg-white/5 hover:text-white'}`}>
+                  <Shield size={20} /><span className="font-medium">Staff</span>
+                </div>
+              )}
+              <div onClick={() => setActiveView('settings')} className={`flex cursor-pointer items-center gap-3 rounded-xl px-4 py-3 transition-all ${activeView === 'settings' ? 'bg-primary text-white shadow-lg shadow-primary/20' : 'text-sidebar-muted hover:bg-white/5 hover:text-white'}`}>
+                <Settings size={20} /><span className="font-medium">Settings</span>
               </div>
             </>
           )}
@@ -644,7 +707,7 @@ function MainApp() {
 
         <div className="flex-1 p-4 lg:p-8 bg-slate-50 overflow-y-auto">
           {user.role === 'super-admin' && <SuperAdminDashboard user={user} activeView={activeView} />}
-          {user.role === 'library-admin' && <LibraryAdminDashboard user={user} activeTab={activeView} onTabChange={setActiveView} />}
+          {(user.role === 'library-admin' || user.role === 'library-staff') && <LibraryAdminDashboard user={user} activeTab={activeView} onTabChange={setActiveView} />}
           {user.role === 'student' && <StudentDashboard user={user} />}
         </div>
       </main>
@@ -676,7 +739,35 @@ function MainApp() {
                 </div>
               ) : (
                 notifications.map((n) => (
-                  <div key={n.id} className={`p-4 rounded-xl border ${n.read ? 'bg-slate-50 border-slate-100' : 'bg-primary/5 border-primary/20'}`}>
+                  <div 
+                    key={n.id} 
+                    className={`p-4 rounded-xl border cursor-pointer hover:bg-slate-50 transition ${n.read ? 'bg-slate-50 border-slate-100' : 'bg-primary/5 border-primary/20'}`}
+                    onClick={async () => {
+                      if (!n.read) {
+                        await updateDoc(doc(db, 'notifications', n.id), { read: true });
+                      }
+                      setIsNotifOpen(false);
+                      
+                      if (n.url) {
+                        navigate(n.url);
+                      } else if (n.type) {
+                        if (user.role === 'super-admin') {
+                          if (n.type === 'bill' || n.type === 'payment') setActiveView('billing');
+                          else if (n.type === 'library') setActiveView('libraries');
+                          else setActiveView('dashboard');
+                        } else if (user.role === 'library-admin' || user.role === 'library-staff') {
+                          if (n.type === 'bill' || n.type === 'payment') setActiveView('payments');
+                          else if (n.type === 'student') setActiveView('students');
+                          else if (n.type === 'staff') setActiveView('staff');
+                          else setActiveView('dashboard');
+                        } else if (user.role === 'student') {
+                          if (n.type === 'bill' || n.type === 'payment') {
+                            // Students logic handled in StudentDashboard likely
+                          }
+                        }
+                      }
+                    }}
+                  >
                     <div className="flex items-start justify-between mb-1">
                       <h4 className={`font-bold text-sm ${n.read ? 'text-slate-700' : 'text-slate-900'}`}>{n.title}</h4>
                       {!n.read && <span className="h-2 w-2 rounded-full bg-primary flex-shrink-0 mt-1"></span>}

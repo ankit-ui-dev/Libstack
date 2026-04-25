@@ -10,7 +10,10 @@
         "totalSeats": { "type": "number", "description": "Total capacity" },
         "isActive": { "type": "boolean", "description": "Whether the library is active" },
         "ownerUid": { "type": "string", "description": "UID of the library admin" },
-        "createdAt": { "type": "string", "format": "date-time" }
+        "createdAt": { "type": "string", "format": "date-time" },
+        "paymentMode": { "type": "string", "enum": ["manual", "automatic", "both"], "description": "Preferred payment workflow" },
+        "razorpayKeyId": { "type": "string", "description": "Razorpay Key ID" },
+        "razorpayKeySecret": { "type": "string", "description": "Razorpay Key Secret" }
       },
       "required": ["name", "totalSeats", "ownerUid"]
     },
@@ -75,7 +78,7 @@
       "type": "object",
       "properties": {
         "email": { "type": "string" },
-        "role": { "type": "string", "enum": ["super-admin", "library-admin", "student"] },
+        "role": { "type": "string", "enum": ["super-admin", "library-admin", "library-sub-admin", "student"] },
         "libraryId": { "type": "string", "description": "Associated library for library-admin and student" }
       },
       "required": ["email", "role"]

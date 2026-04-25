@@ -1,4 +1,4 @@
-export type UserRole = 'super-admin' | 'library-admin' | 'student';
+export type UserRole = 'super-admin' | 'library-admin' | 'library-staff' | 'student';
 
 export interface UserProfile {
   uid: string;
@@ -28,6 +28,9 @@ export interface Library {
   gstNumber?: string;
   upiId?: string;
   paymentAccountName?: string;
+  paymentMode?: 'manual' | 'automatic' | 'both';
+  razorpayKeyId?: string;
+  razorpayKeySecret?: string;
 }
 
 export interface Invoice {
@@ -39,7 +42,9 @@ export interface Invoice {
   totalAmount: number;
   discountAmount: number;
   finalAmount: number;
-  status: 'paid' | 'pending';
+  status: 'paid' | 'pending' | 'verifying';
+  transactionId?: string;
+  screenshotUrl?: string;
   createdAt: any;
   updatedAt?: any;
   paidAt?: any;
@@ -56,6 +61,9 @@ export interface Student {
   seatNumber?: number;
   joiningDate: any;
   expiryDate: any;
+  startDate?: any;
+  endDate?: any;
+  planDuration?: '6h' | '12h' | '24h';
   planType: 'monthly' | 'weekly' | 'quarterly' | 'custom_date';
   status: 'active' | 'expired' | 'pending';
   uid?: string;
@@ -70,15 +78,22 @@ export interface AttendanceLog {
   logoutTime: any | null; // null means they are currently logged in
   dateString: string; // e.g. "2026-04-18" to help find today's log easily
   status: 'active' | 'completed';
+  durationMinutes?: number;
 }
 
 export interface PaymentRecord {
   id: string;
-  studentId: string;
+  studentUid: string;
   libraryId: string;
   amount: number;
-  date: any;
-  status: 'paid' | 'pending';
+  method: 'manual' | 'automatic' | 'cash';
+  status: 'paid' | 'pending' | 'verifying';
+  paidAt?: any;
+  createdAt: any;
+  razorpayPaymentId?: string;
+  transactionId?: string;
+  screenshotUrl?: string;
+  billId?: string;
 }
 
 export interface Bill {
@@ -86,7 +101,9 @@ export interface Bill {
   studentUid: string;
   libraryId: string;
   amount: number;
-  status: 'pending' | 'paid';
+  status: 'pending' | 'paid' | 'verifying';
+  transactionId?: string;
+  screenshotUrl?: string;
   dueDate?: any;
   createdAt: any;
   paidAt?: any;
