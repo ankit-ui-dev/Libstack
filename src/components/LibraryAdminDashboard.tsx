@@ -166,6 +166,9 @@ export function LibraryAdminDashboard({
   const [lastProcessedTime, setLastProcessedTime] = useState<Record<string, number>>({});
   const isProcessingRef = useRef(false);
 
+  const [overtimePage, setOvertimePage] = useState(1);
+  const overtimePageLimit = 5;
+
   const isMobile = useMediaQuery("(max-width: 1023px)");
 
   // Pagination states
@@ -955,9 +958,6 @@ export function LibraryAdminDashboard({
   const activeStudents = students.filter(s => s.status === 'active');
   const expiredStudents = students.filter(s => s.status === 'expired');
   const occupiedSeats = students.filter(s => s.status === 'active').length;
-
-  const overtimePageLimit = 5;
-  const [overtimePage, setOvertimePage] = useState(1);
 
   const overtimeStudents = students.filter(student => {
     const planLimitHours = student.planDuration ? parseInt(student.planDuration) : 0;
@@ -2184,11 +2184,37 @@ export function LibraryAdminDashboard({
                             <div className="font-bold text-sm">{student?.name || 'Unknown'}</div>
                             <div className="text-xs text-slate-500 mt-0.5">{loginDate ? format(loginDate, 'MMM dd, yyyy') : '...'}</div>
                           </div>
-                          <Badge variant="outline" className={`rounded-full px-2 py-0.5 text-[9px] font-bold uppercase tracking-wider ${
-                            log.status === 'active' ? 'bg-primary/10 text-primary border-primary/20' : 'bg-slate-50 text-slate-500 border-slate-200'
-                          }`}>
-                            {log.status === 'active' ? 'Active' : 'Completed'}
-                          </Badge>
+                          <div className="flex items-center gap-2">
+                            <Badge variant="outline" className={`rounded-full px-2 py-0.5 text-[9px] font-bold uppercase tracking-wider ${
+                              log.status === 'active' ? 'bg-primary/10 text-primary border-primary/20' : 'bg-slate-50 text-slate-500 border-slate-200'
+                            }`}>
+                              {log.status === 'active' ? 'Active' : 'Completed'}
+                            </Badge>
+                            {log.status === 'active' && (
+                              <Button 
+                                variant="outline" 
+                                size="sm" 
+                                className="h-6 text-[10px] rounded-lg"
+                                onClick={async () => {
+                                  try {
+                                    const logoutTime = new Date();
+                                    const loginTime = log.loginTime.toDate();
+                                    const duration = differenceInMinutes(logoutTime, loginTime);
+                                    await updateDoc(doc(db, 'attendance_logs', log.id), {
+                                      logoutTime: logoutTime,
+                                      status: 'completed',
+                                      durationMinutes: duration
+                                    });
+                                    toast.success(`${student?.name || 'Student'} checked out successfully`);
+                                  } catch (e) {
+                                    toast.error('Failed to check-out');
+                                  }
+                                }}
+                              >
+                                Check-out
+                              </Button>
+                            )}
+                          </div>
                         </div>
                         <div className="flex justify-between items-center text-xs font-medium text-slate-600 bg-slate-50 p-2 rounded-lg border border-slate-100 mt-1">
                           <div className="flex flex-col px-2">
@@ -2256,11 +2282,37 @@ export function LibraryAdminDashboard({
                             ) : '--'}
                           </TableCell>
                           <TableCell>
-                            <Badge variant="outline" className={`rounded-full px-3 py-0.5 text-[10px] font-bold uppercase ${
-                              log.status === 'active' ? 'bg-primary-light text-primary border-primary/10' : 'bg-slate-100 text-slate-500 border-slate-200'
-                            }`}>
-                              {log.status === 'active' ? 'Active' : 'Completed'}
-                            </Badge>
+                            <div className="flex items-center gap-2">
+                              <Badge variant="outline" className={`rounded-full px-3 py-0.5 text-[10px] font-bold uppercase ${
+                                log.status === 'active' ? 'bg-primary-light text-primary border-primary/10' : 'bg-slate-100 text-slate-500 border-slate-200'
+                              }`}>
+                                {log.status === 'active' ? 'Active' : 'Completed'}
+                              </Badge>
+                              {log.status === 'active' && (
+                                <Button 
+                                  variant="outline" 
+                                  size="sm" 
+                                  className="h-7 text-xs rounded-lg"
+                                  onClick={async () => {
+                                    try {
+                                      const logoutTime = new Date();
+                                      const loginTime = log.loginTime.toDate();
+                                      const duration = differenceInMinutes(logoutTime, loginTime);
+                                      await updateDoc(doc(db, 'attendance_logs', log.id), {
+                                        logoutTime: logoutTime,
+                                        status: 'completed',
+                                        durationMinutes: duration
+                                      });
+                                      toast.success(`${student?.name || 'Student'} checked out successfully`);
+                                    } catch (e) {
+                                      toast.error('Failed to check-out');
+                                    }
+                                  }}
+                                >
+                                  Check-out
+                                </Button>
+                              )}
+                            </div>
                           </TableCell>
                         </TableRow>
                       );
