@@ -38,17 +38,24 @@ service cloud.firestore {
     }
 
     function isSuperAdmin() {
-      return isAuthenticated() && (request.auth.token.email == "ankit111pandey@gmail.com");
+      return isAuthenticated() && (
+        request.auth.token.email == "ankit111pandey@gmail.com" ||
+        (exists(/databases/$(database)/documents/users/$(request.auth.uid)) && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'super-admin')
+      );
     }
 
     function isLibraryAdmin(libraryId) {
-      let userData = getUserData();
-      return isAuthenticated() && userData.role == 'library-admin' && userData.libraryId == libraryId;
+      return isAuthenticated() && 
+        exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'library-admin' && 
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.libraryId == libraryId;
     }
 
     function isLibraryStaff(libraryId) {
-      let userData = getUserData();
-      return isAuthenticated() && (userData.role == 'library-admin' || userData.role == 'library-staff') && userData.libraryId == libraryId;
+      return isAuthenticated() && 
+        exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+        (get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'library-admin' || get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'library-staff') && 
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.libraryId == libraryId;
     }
 
     function isOwnStudent(studentId) {
@@ -60,7 +67,7 @@ service cloud.firestore {
       allow read: if isAuthenticated() && (
         request.auth.uid == userId || 
         isSuperAdmin() || 
-        isLibraryStaff(resource.data.libraryId)
+        (exists(/databases/$(database)/documents/users/$(request.auth.uid)) && isLibraryStaff(get(/databases/$(database)/documents/users/$(request.auth.uid)).data.libraryId))
       );
       allow create: if isAuthenticated() && (
         request.auth.uid == userId || 
@@ -71,8 +78,7 @@ service cloud.firestore {
       allow update: if isAuthenticated() && (
         request.auth.uid == userId || 
         isSuperAdmin() || 
-        (exists(/databases/$(database)/documents/users/$(request.auth.uid)) && 
-         get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'library-admin') ||
+        (exists(/databases/$(database)/documents/users/$(request.auth.uid)) && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'library-admin') ||
         (resource.data.role == 'student' && isLibraryStaff(resource.data.libraryId))
       );
       allow delete: if isSuperAdmin() || (
@@ -130,7 +136,7 @@ service cloud.firestore {
     match /student_payments/{paymentId} {
       allow read: if isAuthenticated() && (resource != null && (isSuperAdmin() || isLibraryStaff(resource.data.libraryId)));
       allow create: if isAuthenticated() && (isSuperAdmin() || isLibraryStaff(request.resource.data.libraryId));
-      allow update, delete: if isSuperAdmin() || (isAuthenticated() && resource != null && isLibraryAdmin(resource.data.libraryId));
+      allow update, delete: if isSuperAdmin() || (isAuthenticated() && resource != null && isLibraryStaff(resource.data.libraryId));
     }
 
     // Rules for Inquiries
@@ -164,13 +170,22 @@ service cloud.firestore {
 
     // Rules for Audit Logs
     match /audit_logs/{logId} {
-      allow read, write, delete: if isSuperAdmin();
+      allow read, delete: if isSuperAdmin();
+      allow create: if isSuperAdmin() || (isAuthenticated() && request.resource.data.libraryId == getUserData().libraryId);
+      allow update: if isSuperAdmin();
     }
 
     // Rules for Platform Config
     match /platform_config/{docId} {
       allow read: if isAuthenticated();
       allow write: if isSuperAdmin();
+    }
+
+    // Rules for discount_requests
+    match /discount_requests/{docId} {
+      allow read: if isSuperAdmin() || (isAuthenticated() && resource.data.libraryId == getUserData().libraryId);
+      allow create: if isAuthenticated() && request.resource.data.libraryId == getUserData().libraryId;
+      allow update, delete: if isSuperAdmin();
     }
 
     // Rules for admin_requests
@@ -182,6 +197,12 @@ service cloud.firestore {
     // Rules for Connection Test
     match /_connection_test_/{docId} {
       allow read: if isAuthenticated();
+    }
+
+    match /expenses/{expenseId} {
+      allow read: if isAuthenticated() && (isLibraryStaff(resource.data.libraryId) || isSuperAdmin());
+      allow create: if isAuthenticated() && (isLibraryStaff(request.resource.data.libraryId) || isSuperAdmin());
+      allow update, delete: if isAuthenticated() && (isLibraryAdmin(resource.data.libraryId) || isSuperAdmin());
     }
   }
 }

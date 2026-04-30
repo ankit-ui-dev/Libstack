@@ -3,16 +3,18 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useContext } from 'react';
 import { BrowserRouter, Routes, Route, Navigate, useNavigate, useLocation } from 'react-router-dom';
 import { auth, db } from './lib/firebase';
 import { onAuthStateChanged, signInWithPopup, GoogleAuthProvider, signOut, signInWithEmailAndPassword, createUserWithEmailAndPassword, sendPasswordResetEmail } from 'firebase/auth';
 import { doc, getDoc, setDoc, updateDoc, getDocs, query, where, orderBy, onSnapshot, collection, addDoc, serverTimestamp } from 'firebase/firestore';
-import { UserProfile, UserRole } from './types';
+import { UserProfile, UserRole, Library } from './types';
+import { themes } from './constants';
 import { Button } from './components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from './components/ui/card';
 import { Input } from './components/ui/input';
 import { Label } from './components/ui/label';
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from './components/ui/select';
 import { Toaster } from './components/ui/sonner';
 import { toast } from 'sonner';
 import { LibraryAdminDashboard } from './components/LibraryAdminDashboard';
@@ -43,6 +45,7 @@ function LoginPage({ type }: { type: 'admin' | 'student' }) {
   const [password, setPassword] = useState('');
   const [isResetDialogOpen, setIsResetDialogOpen] = useState(false);
   const [resetEmail, setResetEmail] = useState('');
+  const [isResetting, setIsResetting] = useState(false);
   const navigate = useNavigate();
 
   const handleGoogleLogin = async () => {
@@ -74,12 +77,24 @@ function LoginPage({ type }: { type: 'admin' | 'student' }) {
       toast.error('Please enter your email to reset password');
       return;
     }
+    const emailToReset = resetEmail.trim();
+    setIsResetting(true);
     try {
-      await sendPasswordResetEmail(auth, resetEmail);
-      toast.success('Password reset email sent! Check your inbox.');
+      await sendPasswordResetEmail(auth, emailToReset);
+      toast.success('Password reset link has been sent to your email');
       setIsResetDialogOpen(false);
+      setResetEmail('');
     } catch (error: any) {
-      toast.error(error.message || 'Failed to send reset email');
+      console.error('Reset Password Error:', error);
+      if (error.code === 'auth/user-not-found') {
+        toast.error('Email not found');
+      } else if (error.code === 'auth/invalid-email') {
+        toast.error('Invalid email address');
+      } else {
+        toast.error(error.message || 'Failed to send reset email');
+      }
+    } finally {
+      setIsResetting(false);
     }
   };
 
@@ -152,7 +167,7 @@ function LoginPage({ type }: { type: 'admin' | 'student' }) {
             <div className="relative flex justify-center text-xs uppercase"><span className="bg-white px-2 text-slate-500 font-bold">Or</span></div>
           </div>
 
-          <Button onClick={() => toast.info('Functionality coming soon')} variant="outline" className="w-full h-11 rounded-xl font-bold mb-2 shadow-sm border-slate-200">
+          <Button onClick={handleGoogleLogin} variant="outline" className="w-full h-11 rounded-xl font-bold mb-2 shadow-sm border-slate-200">
             Continue with Google
           </Button>
 
@@ -195,8 +210,11 @@ function LoginPage({ type }: { type: 'admin' | 'student' }) {
                   />
                 </div>
                 <div className="space-y-2 pt-2">
-                  <Button type="submit" className="w-full rounded-xl font-bold">Send Reset Link</Button>
-                  <Button type="button" variant="ghost" onClick={() => setIsResetDialogOpen(false)} className="w-full rounded-xl">Cancel</Button>
+                  <Button type="submit" className="w-full rounded-xl font-bold" disabled={isResetting}>
+                    {isResetting ? <Loader2 className="h-4 w-4 animate-spin mr-2" /> : null}
+                    Send Reset Link
+                  </Button>
+                  <Button type="button" variant="ghost" onClick={() => setIsResetDialogOpen(false)} className="w-full rounded-xl" disabled={isResetting}>Cancel</Button>
                 </div>
               </form>
             </CardContent>
@@ -333,15 +351,54 @@ function RegisterPage() {
   );
 }
 
+export const ThemeContext = React.createContext<{ theme: keyof typeof themes, setTheme: (t: keyof typeof themes) => void }>({ theme: 'midnight', setTheme: () => {} });
+
 function MainApp() {
   const [user, setUser] = useState<UserProfile | null>(null);
   const [loading, setLoading] = useState(true);
+  const { theme, setTheme } = useContext(ThemeContext);
+  const [library, setLibrary] = useState<Library | null>(null);
   const [activeView, setActiveView] = useState('dashboard');
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
   const [notifications, setNotifications] = useState<any[]>([]);
   const [isNotifOpen, setIsNotifOpen] = useState(false);
   const navigate = useNavigate();
   const location = useLocation();
+
+  const activeTheme = themes[theme];
+
+
+  useEffect(() => {
+    if (!user) {
+      setLibrary(null);
+      return;
+    }
+
+    if (user.role === 'super-admin') {
+      setLibrary(null);
+      return;
+    }
+
+    const fetchLibrary = async () => {
+      let q;
+      if (user.role === 'library-admin') {
+        q = query(collection(db, 'libraries'), where('ownerUid', '==', user.uid));
+      } else if (user.role === 'library-staff') {
+        q = query(collection(db, 'libraries'), where('id', '==', user.libraryId));
+      } else if (user.role === 'student' && user.libraryId) {
+        q = query(collection(db, 'libraries'), where('id', '==', user.libraryId));
+      }
+
+      if (q) {
+        const snap = await getDocs(q);
+        if (!snap.empty) {
+          const data = snap.docs[0].data() as Record<string, any>;
+          setLibrary({ id: snap.docs[0].id, ...data } as Library);
+        }
+      }
+    };
+    fetchLibrary();
+  }, [user]);
 
   useEffect(() => {
     if (!user) return;
@@ -451,7 +508,7 @@ function MainApp() {
         <Route path="/admin/login" element={<LoginPage type="admin" />} />
         <Route path="/admin/register" element={<RegisterPage />} />
         <Route path="/student/login" element={<LoginPage type="student" />} />
-        <Route path="/inquiry" element={<PublicInquiryForm />} />
+        <Route path="/inquiry/:libraryId" element={<PublicInquiryForm />} />
         <Route path="*" element={<Navigate to="/" replace />} />
       </Routes>
     );
@@ -482,7 +539,6 @@ function MainApp() {
             </div>
           </CardContent>
         </Card>
-        <Toaster />
       </div>
     );
   }
@@ -517,13 +573,12 @@ function MainApp() {
             </div>
           </CardContent>
         </Card>
-        <Toaster />
       </div>
     );
   }
 
   return (
-    <div className="flex flex-col min-h-screen bg-slate-50 lg:flex-row">
+    <div className={`flex flex-col min-h-screen bg-background text-foreground lg:flex-row theme-${theme}`}>
       {/* Mobile Header */}
       <div className="lg:hidden sticky top-0 z-40 flex items-center justify-between bg-white px-4 py-3 shadow-sm border-b">
         <div className="flex items-center gap-3">
@@ -621,68 +676,63 @@ function MainApp() {
       )}
 
       {/* Desktop Sidebar */}
-      <aside className="hidden w-64 flex-col bg-sidebar p-6 text-sidebar-foreground lg:flex fixed inset-y-0 left-0 z-30">
+      <aside 
+        className="hidden w-64 flex-col p-6 bg-sidebar text-sidebar-foreground lg:flex fixed inset-y-0 left-0 z-30"
+        >
         <div className="mb-10 flex items-center gap-3">
-          <div className="grid h-8 w-8 place-items-center rounded-lg bg-primary font-bold text-white">L</div>
-          <span className="text-lg font-bold tracking-tight">LibStack SaaS</span>
+          {library?.branding?.enableCustomTheme && library.branding.logoUrl ? (
+             <img src={library.branding.logoUrl} alt={library.name} className="h-8 w-8 object-contain rounded-lg" />
+          ) : (
+             <div className="grid h-8 w-8 place-items-center rounded-lg bg-primary font-bold text-primary-foreground">L</div>
+          )}
+          <span className="text-lg font-bold tracking-tight">{library?.name || 'LibStack SaaS'}</span>
         </div>
 
         <nav className="flex-1 space-y-2">
-          <div onClick={() => setActiveView('dashboard')} className={`flex cursor-pointer items-center gap-3 rounded-xl px-4 py-3 transition-all ${activeView === 'dashboard' ? 'bg-primary text-white shadow-lg shadow-primary/20' : 'text-sidebar-muted hover:bg-white/5 hover:text-white'}`}>
+          <div 
+            onClick={() => setActiveView('dashboard')} 
+            className={`flex cursor-pointer items-center gap-3 rounded-xl px-4 py-3 transition-all ${activeView === 'dashboard' ? 'bg-primary text-primary-foreground shadow-lg' : 'text-sidebar-foreground/70 hover:bg-sidebar-foreground/10 hover:text-sidebar-foreground'}`}
+          >
             <LayoutDashboard size={20} /><span className="font-medium">{user.role === 'super-admin' ? 'Dashboard' : 'Overview'}</span>
           </div>
           {(user.role === 'library-admin' || user.role === 'library-staff') && (
             <>
-              <div onClick={() => setActiveView('students')} className={`flex cursor-pointer items-center gap-3 rounded-xl px-4 py-3 transition-all ${activeView === 'students' ? 'bg-primary text-white shadow-lg shadow-primary/20' : 'text-sidebar-muted hover:bg-white/5 hover:text-white'}`}>
-                <Users size={20} /><span className="font-medium">People</span>
+              <div onClick={() => setActiveView('students')} className={`flex cursor-pointer items-center gap-3 rounded-xl px-4 py-3 transition-all ${['students', 'seats', 'attendance'].includes(activeView) ? 'bg-primary text-primary-foreground shadow-lg' : 'text-sidebar-foreground/70 hover:bg-sidebar-foreground/10 hover:text-sidebar-foreground'}`}>
+                <Users size={20} /><span className="font-medium">Students</span>
               </div>
-              <div onClick={() => setActiveView('seats')} className={`flex cursor-pointer items-center gap-3 rounded-xl px-4 py-3 transition-all ${activeView === 'seats' ? 'bg-primary text-white shadow-lg shadow-primary/20' : 'text-sidebar-muted hover:bg-white/5 hover:text-white'}`}>
-                <Armchair size={20} /><span className="font-medium">Seats</span>
+              <div onClick={() => setActiveView('followups')} className={`flex cursor-pointer items-center gap-3 rounded-xl px-4 py-3 transition-all ${['followups', 'inquiries'].includes(activeView) ? 'bg-primary text-primary-foreground shadow-lg' : 'text-sidebar-foreground/70 hover:bg-sidebar-foreground/10 hover:text-sidebar-foreground'}`}>
+                <Mail size={20} /><span className="font-medium">Inquiry</span>
               </div>
-              <div onClick={() => setActiveView('attendance')} className={`flex cursor-pointer items-center gap-3 rounded-xl px-4 py-3 transition-all ${activeView === 'attendance' ? 'bg-primary text-white shadow-lg shadow-primary/20' : 'text-sidebar-muted hover:bg-white/5 hover:text-white'}`}>
-                <CalendarCheck size={20} /><span className="font-medium">Attendance</span>
-              </div>
-              <div onClick={() => setActiveView('followups')} className={`flex cursor-pointer items-center gap-3 rounded-xl px-4 py-3 transition-all ${activeView === 'followups' ? 'bg-primary text-white shadow-lg shadow-primary/20' : 'text-sidebar-muted hover:bg-white/5 hover:text-white'}`}>
-                <Clock size={20} /><span className="font-medium">Follow-ups</span>
-              </div>
-              <div onClick={() => setActiveView('inquiries')} className={`flex cursor-pointer items-center gap-3 rounded-xl px-4 py-3 transition-all ${activeView === 'inquiries' ? 'bg-primary text-white shadow-lg shadow-primary/20' : 'text-sidebar-muted hover:bg-white/5 hover:text-white'}`}>
-                <Mail size={20} /><span className="font-medium">Inquiries</span>
-              </div>
-              <div onClick={() => setActiveView('payments')} className={`flex cursor-pointer items-center gap-3 rounded-xl px-4 py-3 transition-all ${activeView === 'payments' ? 'bg-primary text-white shadow-lg shadow-primary/20' : 'text-sidebar-muted hover:bg-white/5 hover:text-white'}`}>
+              <div onClick={() => setActiveView('payments')} className={`flex cursor-pointer items-center gap-3 rounded-xl px-4 py-3 transition-all ${activeView === 'payments' ? 'bg-primary text-primary-foreground shadow-lg' : 'text-sidebar-foreground/70 hover:bg-sidebar-foreground/10 hover:text-sidebar-foreground'}`}>
                 <CreditCard size={20} /><span className="font-medium">Payments</span>
               </div>
-              {user.role === 'library-admin' && (
-                <div onClick={() => setActiveView('staff')} className={`flex cursor-pointer items-center gap-3 rounded-xl px-4 py-3 transition-all ${activeView === 'staff' ? 'bg-primary text-white shadow-lg shadow-primary/20' : 'text-sidebar-muted hover:bg-white/5 hover:text-white'}`}>
-                  <Shield size={20} /><span className="font-medium">Staff</span>
-                </div>
-              )}
-              <div onClick={() => setActiveView('settings')} className={`flex cursor-pointer items-center gap-3 rounded-xl px-4 py-3 transition-all ${activeView === 'settings' ? 'bg-primary text-white shadow-lg shadow-primary/20' : 'text-sidebar-muted hover:bg-white/5 hover:text-white'}`}>
-                <Settings size={20} /><span className="font-medium">Settings</span>
+              <div onClick={() => setActiveView('staff')} className={`flex cursor-pointer items-center gap-3 rounded-xl px-4 py-3 transition-all ${['staff', 'settings'].includes(activeView) ? 'bg-primary text-primary-foreground shadow-lg' : 'text-sidebar-foreground/70 hover:bg-sidebar-foreground/10 hover:text-sidebar-foreground'}`}>
+                <Shield size={20} /><span className="font-medium">Office</span>
               </div>
             </>
           )}
           {user.role === 'super-admin' && (
             <>
-              <div onClick={() => setActiveView('libraries')} className={`flex cursor-pointer items-center gap-3 rounded-xl px-4 py-3 transition-all ${activeView === 'libraries' ? 'bg-primary text-white shadow-lg shadow-primary/20' : 'text-sidebar-muted hover:bg-white/5 hover:text-white'}`}>
+              <div onClick={() => setActiveView('libraries')} className={`flex cursor-pointer items-center gap-3 rounded-xl px-4 py-3 transition-all ${activeView === 'libraries' ? 'bg-primary text-primary-foreground shadow-lg' : 'text-sidebar-foreground/70 hover:bg-sidebar-foreground/10 hover:text-sidebar-foreground'}`}>
                 <LibraryIcon size={20} /><span className="font-medium">Libraries</span>
               </div>
-              <div onClick={() => setActiveView('billing')} className={`flex cursor-pointer items-center gap-3 rounded-xl px-4 py-3 transition-all ${activeView === 'billing' ? 'bg-primary text-white shadow-lg shadow-primary/20' : 'text-sidebar-muted hover:bg-white/5 hover:text-white'}`}>
+              <div onClick={() => setActiveView('billing')} className={`flex cursor-pointer items-center gap-3 rounded-xl px-4 py-3 transition-all ${activeView === 'billing' ? 'bg-primary text-primary-foreground shadow-lg' : 'text-sidebar-foreground/70 hover:bg-sidebar-foreground/10 hover:text-sidebar-foreground'}`}>
                 <CreditCard size={20} /><span className="font-medium">Global Billing</span>
               </div>
-              <div onClick={() => setActiveView('settings')} className={`flex cursor-pointer items-center gap-3 rounded-xl px-4 py-3 transition-all ${activeView === 'settings' ? 'bg-primary text-white shadow-lg shadow-primary/20' : 'text-sidebar-muted hover:bg-white/5 hover:text-white'}`}>
+              <div onClick={() => setActiveView('settings')} className={`flex cursor-pointer items-center gap-3 rounded-xl px-4 py-3 transition-all ${activeView === 'settings' ? 'bg-primary text-primary-foreground shadow-lg' : 'text-sidebar-foreground/70 hover:bg-sidebar-foreground/10 hover:text-sidebar-foreground'}`}>
                 <Settings size={20} /><span className="font-medium">Settings</span>
               </div>
             </>
           )}
         </nav>
 
-        <div className="mt-auto pt-4 border-t border-white/10">
-          <div className="mb-4 rounded-xl bg-white/5 p-4">
-            <p className="text-[10px] font-bold uppercase text-slate-500 mb-1">Signed in as</p>
+        <div className="mt-auto pt-4 border-t border-sidebar-foreground/10">
+          <div className="mb-4 rounded-xl bg-sidebar-foreground/5 p-4">
+            <p className="text-[10px] font-bold uppercase text-sidebar-foreground/50 mb-1">Signed in as</p>
             <p className="text-xs font-bold truncate">{user.name || user.email}</p>
-            <p className="text-[10px] text-slate-500 capitalize">{user.role}</p>
+            <p className="text-[10px] text-sidebar-foreground/50 capitalize">{user.role}</p>
           </div>
-          <Button variant="ghost" size="sm" onClick={handleLogout} className="w-full justify-start gap-2 text-slate-400 hover:text-red-400">
+          <Button variant="ghost" size="sm" onClick={handleLogout} className="w-full justify-start gap-2 text-sidebar-foreground/60 hover:text-red-400">
             <LogOut size={16} /> Sign Out
           </Button>
         </div>
@@ -690,9 +740,21 @@ function MainApp() {
 
       <main className="flex-1 flex flex-col min-w-0 lg:ml-64">
         {/* Desktop Header */}
-        <header className="hidden lg:flex sticky top-0 z-40 items-center justify-between bg-white px-8 py-4 shadow-sm border-b">
-          <h1 className="text-2xl font-bold tracking-tight text-slate-800 capitalize">{activeView.replace('-', ' ')}</h1>
+        <header className="hidden lg:flex sticky top-0 z-40 items-center justify-between bg-background px-8 py-4 shadow-sm border-b border-border">
+          <h1 className="text-2xl font-bold tracking-tight text-foreground capitalize">{activeView.replace('-', ' ')}</h1>
           <div className="flex items-center gap-4">
+            <Select value={theme} onValueChange={(v: any) => setTheme(v)}>
+              <SelectTrigger className="w-[150px] rounded-xl font-bold border-border bg-card">
+                <SelectValue placeholder="Select Theme">
+                  {themes[theme].name}
+                </SelectValue>
+              </SelectTrigger>
+              <SelectContent>
+                {Object.keys(themes).map(key => (
+                  <SelectItem key={key} value={key}>{themes[key as keyof typeof themes].name}</SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
             <Button variant="outline" className="relative gap-2 rounded-xl" onClick={() => setIsNotifOpen(true)}>
               <Bell className="h-4 w-4" />
               Notifications
@@ -705,7 +767,7 @@ function MainApp() {
           </div>
         </header>
 
-        <div className="flex-1 p-4 lg:p-8 bg-slate-50 overflow-y-auto">
+        <div className="flex-1 p-4 lg:p-8 bg-background overflow-y-auto">
           {user.role === 'super-admin' && <SuperAdminDashboard user={user} activeView={activeView} />}
           {(user.role === 'library-admin' || user.role === 'library-staff') && <LibraryAdminDashboard user={user} activeTab={activeView} onTabChange={setActiveView} />}
           {user.role === 'student' && <StudentDashboard user={user} />}
@@ -788,10 +850,14 @@ function MainApp() {
 }
 
 export default function App() {
+  const [theme, setTheme] = useState<keyof typeof themes>('ocean');
   return (
-    <BrowserRouter>
-      <MainApp />
-      <Toaster position="top-center" />
-    </BrowserRouter>
+    <ThemeContext.Provider value={{ theme, setTheme }}>
+      <BrowserRouter>
+        <MainApp />
+        <Toaster position="top-center" />
+      </BrowserRouter>
+    </ThemeContext.Provider>
   );
 }
+

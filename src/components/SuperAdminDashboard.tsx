@@ -1,7 +1,9 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useContext } from 'react';
+import { ThemeContext } from '../App';
+import { themes } from '../constants';
 import { db, handleFirestoreError, OperationType } from '../lib/firebase';
 import { collection, onSnapshot, query, doc, updateDoc, setDoc, addDoc, deleteDoc, serverTimestamp, getDocs, where, orderBy } from 'firebase/firestore';
-import { Library, UserProfile, Student, Invoice, AttendanceLog, Bill } from '../types';
+import { Library, UserProfile, Student, Invoice, AttendanceLog, Bill, DiscountRequest } from '../types';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from './ui/card';
 import { Button } from './ui/button';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from './ui/table';
@@ -11,20 +13,23 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger, Dialog
 import { Label } from './ui/label';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from './ui/select';
 import { toast } from 'sonner';
-import { Users, Building2, IndianRupee, TrendingUp, Plus, Search, Trash2, Edit2, FileText, Download, CheckCircle2, Clock, AlertTriangle, CreditCard, ChevronUp, ChevronDown, Loader2, ExternalLink } from 'lucide-react';
+import { Users, Building2, IndianRupee, TrendingUp, Plus, Search, Trash2, Edit2, FileText, Download, CheckCircle2, Clock, AlertTriangle, CreditCard, ShieldCheck, ChevronUp, ChevronDown, Loader2, ExternalLink } from 'lucide-react';
 import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer } from 'recharts';
-import { format, startOfMonth, subMonths } from 'date-fns';
+import { format, startOfMonth, subMonths, endOfMonth, getDaysInMonth } from 'date-fns';
 import jsPDF from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import { cn, validatePhone, validateGST } from '../lib/utils';
 
 export function SuperAdminDashboard({ user, activeView = 'dashboard' }: { user: UserProfile, activeView?: string }) {
+  const { theme } = useContext(ThemeContext);
+  const currentTheme = themes[theme];
   const [libraries, setLibraries] = useState<Library[]>([]);
   const [pendingUsers, setPendingUsers] = useState<UserProfile[]>([]);
   const [students, setStudents] = useState<Student[]>([]);
   const [invoices, setInvoices] = useState<Invoice[]>([]);
   const [attendance, setAttendance] = useState<AttendanceLog[]>([]);
   const [payments, setPayments] = useState<Bill[]>([]);
+  const [discountRequests, setDiscountRequests] = useState<DiscountRequest[]>([]);
   const [platformConfig, setPlatformConfig] = useState<{ upiId: string, name: string } | null>(null);
   const [search, setSearch] = useState('');
   const [isAdding, setIsAdding] = useState(false);
@@ -41,7 +46,7 @@ export function SuperAdminDashboard({ user, activeView = 'dashboard' }: { user: 
     gstNumber: '',
     billingMode: 'paid' as 'free' | 'paid',
     discountType: 'flat' as 'flat' | 'percent',
-    discountValue: 0,
+    discountValue: '' as string | number,
     paymentMode: 'manual' as 'manual' | 'automatic' | 'both'
   });
   const [formErrors, setFormErrors] = useState<Record<string, string>>({});
@@ -94,12 +99,17 @@ export function SuperAdminDashboard({ user, activeView = 'dashboard' }: { user: 
       setInvoices(snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() } as Invoice)));
     });
 
+    const unsubDiscountReqs = onSnapshot(query(collection(db, 'discount_requests'), orderBy('requestAt', 'desc')), (snapshot) => {
+      setDiscountRequests(snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() } as DiscountRequest)));
+    });
+
     return () => {
       unsubConfig();
       unsubLibs();
       unsubPending();
       unsubStudents();
       unsubInvoices();
+      unsubDiscountReqs();
     };
   }, []);
 
@@ -290,70 +300,73 @@ export function SuperAdminDashboard({ user, activeView = 'dashboard' }: { user: 
   const handleUpdateLibrary = async () => {
     if (!editingLib) return;
     
-    // 3. VALIDATE before update
     if (!validateLibForm(editingLib)) {
       toast.error('Please fix form errors before updating.');
       return;
     }
     
-    // 6. DEBUG LOGS
-    console.log("Library ID:", editingLib.id);
-    console.log("Payload:", editingLib);
-
-    // 4. START LOADING
     setIsLoading(true);
 
     try {
       const { id, ...data } = editingLib;
-      // 1&2. Correct updateDoc usage
       await updateDoc(doc(db, 'libraries', id), data);
+      
+      // Sync pending invoice if billing mode is paid
+      if (data.billingMode === 'paid') {
+        await generateInvoice(editingLib);
+      }
       
       setEditingLib(null);
       setFormErrors({});
-      toast.success('Library details updated successfully');
+      toast.success('Library details updated and billing synchronized');
     } catch (error: any) {
       console.error(error);
-      // 4. ERROR HANDLING
       toast.error('Failed to update library: ' + error.message);
     } finally {
-      // 4. STOP LOADING
       setIsLoading(false);
     }
   };
 
-  const generateMonthlyBills = async () => {
-    setIsLoading(true);
-    try {
-        await Promise.all(libraries.map(async (lib) => {
-            await generateInvoice(lib);
-        }));
-        toast.success(`Generated bills for ${libraries.length} libraries.`);
-    } catch (error) {
-        console.error("Mass billing error:", error);
-        toast.error("Failed to generate bills for all libraries.");
-    } finally {
-        setIsLoading(false);
-    }
+  const calculateProportionalActiveCount = (studentsList: Student[], libId: string, billingMonthStr: string) => {
+    const monthDate = new Date(billingMonthStr);
+    const startMonth = startOfMonth(monthDate);
+    const endMonth = endOfMonth(monthDate);
+    const daysInMonth = getDaysInMonth(monthDate);
+
+    return studentsList
+      .filter(s => s.libraryId === libId && s.status === 'active')
+      .reduce((acc, student) => {
+        const joiningDate = safeGetDate(student.joiningDate);
+        if (!joiningDate || joiningDate <= startMonth) return acc + 1;
+        if (joiningDate > endMonth) return acc;
+        
+        // Joined mid-month: proportional calculation
+        const activeDays = endMonth.getDate() - joiningDate.getDate() + 1;
+        return acc + (activeDays / daysInMonth);
+      }, 0);
   };
 
   const generateInvoice = async (library: Library) => {
     try {
-      const activeCount = students.filter(s => s.libraryId === library.id && s.status === 'active').length;
       const billingMonth = format(new Date(), 'MMMM yyyy');
+      const proportionalCount = calculateProportionalActiveCount(students, library.id, billingMonth);
       
-      const costPerStudent = 10;
-      const totalAmount = activeCount * costPerStudent;
+      const costPerStudent = 2; // Updated to ₹2
+      const totalAmount = Math.round(proportionalCount * costPerStudent);
       let discountAmount = 0;
       
       if (library.discountValue) {
         if (library.discountType === 'percent') {
-          discountAmount = (totalAmount * library.discountValue) / 100;
+          discountAmount = Math.round((totalAmount * library.discountValue) / 100);
         } else {
-          discountAmount = library.discountValue;
+          discountAmount = Math.round(library.discountValue);
         }
       }
 
-      const finalAmount = Math.max(0, totalAmount - discountAmount);
+      const taxableAmount = Math.max(0, totalAmount - discountAmount);
+      const gstPercentage = 18;
+      const gstAmount = Math.round((taxableAmount * gstPercentage) / 100);
+      const finalAmount = taxableAmount + gstAmount;
       
       // Check if invoice already exists for this month
       const q = query(collection(db, 'invoices'), 
@@ -369,10 +382,12 @@ export function SuperAdminDashboard({ user, activeView = 'dashboard' }: { user: 
         const newVersion = (existingData.version || 1) + 1;
         
         await updateDoc(docRef, {
-            activeStudentCount: activeCount,
+            activeStudentCount: proportionalCount,
             costPerStudent,
             totalAmount,
             discountAmount,
+            gstPercentage,
+            gstAmount,
             finalAmount,
             status: 'pending', // recalculate required
             updatedAt: serverTimestamp(),
@@ -396,10 +411,12 @@ export function SuperAdminDashboard({ user, activeView = 'dashboard' }: { user: 
         await addDoc(collection(db, 'invoices'), {
           libraryId: library.id,
           billingMonth,
-          activeStudentCount: activeCount,
+          activeStudentCount: proportionalCount,
           costPerStudent,
           totalAmount,
           discountAmount,
+          gstPercentage,
+          gstAmount,
           finalAmount,
           version: 1,
           status: 'pending',
@@ -410,7 +427,7 @@ export function SuperAdminDashboard({ user, activeView = 'dashboard' }: { user: 
           await addDoc(collection(db, 'notifications'), {
              user_uid: library.ownerUid,
              title: 'New Bill Generated',
-             message: `Platform invoice of ₹${finalAmount} for ${billingMonth} is due.`,
+             message: `Platform invoice of ₹${finalAmount.toFixed(2)} for ${billingMonth} is due.`,
              type: 'bill',
              read: false,
              created_at: serverTimestamp()
@@ -426,52 +443,55 @@ export function SuperAdminDashboard({ user, activeView = 'dashboard' }: { user: 
   };
 
   const downloadInvoicePDF = (invoice: Invoice, library: Library) => {
-    console.log("Generating PDF for:", invoice, library);
     try {
       const doc = new jsPDF();
       
-      // Header
+      // Top section: Two columns
       doc.setFontSize(22);
-      doc.text('INVOICE', 105, 20, { align: 'center' });
-      
-      doc.setFontSize(10);
-      doc.text(`Invoice ID: ${invoice.id}`, 20, 40);
-      doc.text(`Date: ${format(new Date(), 'dd MMM yyyy')}`, 20, 45);
-      doc.text(`Billing Month: ${invoice.billingMonth}`, 20, 50);
-
-      // Bill To
-      doc.setFontSize(12);
       doc.setFont('helvetica', 'bold');
-      doc.text('Bill To:', 20, 65);
-      doc.setFont('helvetica', 'normal');
-      doc.text(`${library.name}`, 20, 72);
-      doc.text(`${library.address}`, 20, 79);
-      doc.text(`Owner: ${library.ownerName || 'N/A'}`, 20, 86);
-      doc.text(`Phone: ${library.ownerPhone || 'N/A'}`, 20, 93);
+      doc.text('INVOICE', 20, 20);
 
+      // Left Column (Invoice)
+      doc.setFontSize(10);
+      doc.setFont('helvetica', 'normal');
+      doc.text(`Invoice ID: ${invoice.id}`, 20, 30);
+      doc.text(`Invoice Date: ${format(new Date(), 'dd MMM yyyy')}`, 20, 35);
+      doc.text(`Due Date: ${format(new Date(Date.now() + 10 * 24 * 60 * 60 * 1000), 'dd MMM yyyy')}`, 20, 40);
+
+      // Right Column (Receiver)
+      doc.setFontSize(10);
+      doc.text('Bill To:', 120, 20);
+      doc.setFont('helvetica', 'bold');
+      doc.text(`${library.ownerName || 'N/A'}`, 120, 25);
+      doc.setFont('helvetica', 'normal');
+      doc.text(`${library.name}`, 120, 30);
+      doc.text(`${library.address}`, 120, 35);
+      
       // Table
       autoTable(doc, {
-        startY: 110,
+        startY: 60,
         head: [['Description', 'Quantity', 'Rate', 'Amount']],
         body: [
-          ['Platform Fee (Active Students)', invoice.activeStudentCount, `₹${invoice.costPerStudent}`, `₹${invoice.totalAmount}`],
-          ['Discount', '-', library.discountType === 'percent' ? `${library.discountValue}%` : `₹${library.discountValue || 0}`, `- ₹${invoice.discountAmount}`],
+          ['Platform Fee (Proportional Active Students)', Number(invoice.activeStudentCount || 0).toFixed(2), `₹${Number(invoice.costPerStudent || 0)}`, `₹${Number(invoice.totalAmount || 0).toFixed(2)}`],
+          ['Discount', '-', library.discountType === 'percent' ? `${Number(library.discountValue || 0)}%` : `₹${Number(library.discountValue || 0)}`, `- ₹${Number(invoice.discountAmount || 0).toFixed(2)}`],
+          ['Subtotal', '', '', `₹${(Number(invoice.totalAmount || 0) - Number(invoice.discountAmount || 0)).toFixed(2)}`],
+          [`GST (${Number(invoice.gstPercentage || 0)}%)`, '', '', `₹${Number(invoice.gstAmount || 0).toFixed(2)}`],
+          ['Grand Total', '', '', `₹${Number(invoice.finalAmount || 0).toFixed(2)}`], // Grand Total inside
         ],
-        theme: 'grid',
-        headStyles: { fillColor: [79, 70, 229] }
+        columnStyles: {
+            3: { halign: 'right' } // Amount column right aligned
+        },
+        headStyles: { fillColor: [240, 240, 240], textColor: [0, 0, 0], fontStyle: 'bold' },
+        didParseCell: function(data: any) {
+            if (data.row.index === 4) { // Grand Total row
+                data.cell.styles.fontStyle = 'bold';
+            }
+        }
       });
 
       const finalY = (doc as any).lastAutoTable.finalY + 10;
-
-      // Total
-      doc.setFontSize(14);
-      doc.setFont('helvetica', 'bold');
-      doc.text(`Total Amount Due: ₹${invoice.finalAmount}`, 190, finalY, { align: 'right' });
-
-      // Footer
       doc.setFontSize(10);
-      doc.setFont('helvetica', 'italic');
-      doc.text('Thank you for your business!', 105, 280, { align: 'center' });
+      doc.text('Kindly pay within 10 days to avoid account suspension.', 20, finalY);
 
       doc.save(`Invoice_${library.name.replace(/\s+/g, '_')}_${invoice.billingMonth.replace(/\s+/g, '_')}.pdf`);
       toast.success('Invoice downloaded!');
@@ -523,6 +543,29 @@ export function SuperAdminDashboard({ user, activeView = 'dashboard' }: { user: 
     seats: l.totalSeats,
   }));
 
+  const handleGenerateMonthlyBills = async () => {
+    setIsLoading(true);
+    try {
+      const activeLibs = libraries.filter(l => l.isActive && l.billingMode === 'paid');
+      if (activeLibs.length === 0) {
+        toast.info("No active paid libraries found to bill.");
+        return;
+      }
+      
+      let count = 0;
+      for (const lib of activeLibs) {
+        await generateInvoice(lib);
+        count++;
+      }
+      
+      toast.success(`Successfully generated/updated invoices for ${count} libraries.`);
+    } catch (error) {
+       toast.error("Failed to generate monthly bills for all libraries.");
+    } finally {
+      setIsLoading(false);
+    }
+  };
+
   const toggleInvoiceStatus = async (invoiceId: string, currentStatus: string) => {
     if (currentStatus === 'paid') {
       toast.info('Paid invoices cannot be changed back to pending.');
@@ -551,6 +594,67 @@ export function SuperAdminDashboard({ user, activeView = 'dashboard' }: { user: 
       }
     } finally {
       setIsUpdatingStatus(false);
+    }
+  };
+
+  const handleApproveDiscount = async (req: DiscountRequest) => {
+    try {
+      const inv = invoices.find(i => i.id === req.invoiceId);
+      if (!inv) throw new Error("Invoice not found");
+
+      const total = Number(inv.totalAmount || 0);
+      let discAmt = 0;
+      if (req.type === 'percent') {
+        discAmt = Math.round((total * Number(req.value)) / 100);
+      } else {
+        discAmt = Math.round(Number(req.value));
+      }
+
+      const taxable = Math.max(0, total - discAmt);
+      const gst = Math.round((taxable * (inv.gstPercentage || 18)) / 100);
+      const final = taxable + gst;
+
+      await updateDoc(doc(db, 'invoices', inv.id), {
+        discountAmount: discAmt,
+        gstAmount: gst,
+        finalAmount: final,
+        version: (inv.version || 1) + 1,
+        updatedAt: serverTimestamp()
+      });
+
+      await updateDoc(doc(db, 'discount_requests', req.id), {
+        status: 'approved',
+        approvedAt: serverTimestamp()
+      });
+
+      // Notification for library owner
+      const lib = libraries.find(l => l.id === inv.libraryId);
+      if (lib?.ownerUid) {
+        await addDoc(collection(db, 'notifications'), {
+          user_uid: lib.ownerUid,
+          title: 'Discount Approved',
+          message: `Your discount request for ${inv.billingMonth} has been approved! New amount: ₹${final.toFixed(2)}`,
+          type: 'bill',
+          read: false,
+          created_at: serverTimestamp()
+        });
+      }
+
+      toast.success('Discount approved and invoice updated!');
+    } catch (e: any) {
+      toast.error('Approval failed: ' + e.message);
+    }
+  };
+
+  const handleRejectDiscount = async (req: DiscountRequest) => {
+    try {
+      await updateDoc(doc(db, 'discount_requests', req.id), {
+        status: 'rejected',
+        rejectedAt: serverTimestamp()
+      });
+      toast.success('Discount request rejected');
+    } catch (e: any) {
+      toast.error('Rejection failed: ' + e.message);
     }
   };
 
@@ -586,8 +690,64 @@ export function SuperAdminDashboard({ user, activeView = 'dashboard' }: { user: 
 
     const totalRevenueForLibraryAndMonth = filteredInvoices.reduce((acc, curr) => acc + curr.finalAmount, 0);
 
+    const pendingRequests = discountRequests.filter(r => r.status === 'pending');
+
     return (
-      <Card className="border-none shadow-xl">
+      <div className="space-y-6">
+        {pendingRequests.length > 0 && (
+          <Card className="border-none shadow-xl bg-amber-50">
+            <CardHeader>
+              <CardTitle className="text-amber-800 flex items-center gap-2">
+                <IndianRupee className="w-5 h-5" /> Discount Requests
+              </CardTitle>
+              <CardDescription className="text-amber-700/70">Libraries asking for platform fee discounts</CardDescription>
+            </CardHeader>
+            <CardContent>
+              <div className="space-y-3">
+                {pendingRequests.map(req => {
+                  const lib = libraries.find(l => l.id === req.libraryId);
+                  const inv = invoices.find(i => i.id === req.invoiceId);
+                  return (
+                    <div key={req.id} className="bg-white p-4 rounded-2xl border border-amber-200 flex flex-col md:flex-row justify-between items-start md:items-center gap-4">
+                      <div>
+                        <div className="flex items-center gap-2 mb-1">
+                          <span className="font-bold text-slate-900">{lib?.name || 'Unknown'}</span>
+                          <Badge variant="outline" className="bg-amber-100 text-amber-700 border-none text-[10px] uppercase">{inv?.billingMonth}</Badge>
+                        </div>
+                        <p className="text-xs text-slate-500 mb-2">Original: ₹{inv?.finalAmount.toFixed(2)}</p>
+                        <div className="flex items-center gap-3">
+                           <div className="bg-success/10 text-success px-3 py-1 rounded-full text-xs font-bold">
+                             Proposed: {req.type === 'percent' ? `${req.value}%` : `₹${req.value}`} Off
+                           </div>
+                           {req.note && <p className="text-[10px] italic text-slate-400">"{req.note}"</p>}
+                        </div>
+                      </div>
+                      <div className="flex gap-2 w-full md:w-auto">
+                        <Button 
+                          variant="ghost" 
+                          size="sm" 
+                          className="rounded-xl text-red-600 hover:text-red-700 hover:bg-red-50 font-bold"
+                          onClick={() => handleRejectDiscount(req)}
+                        >
+                          Reject
+                        </Button>
+                        <Button 
+                          size="sm" 
+                          className="rounded-xl bg-success hover:bg-success/90 font-bold px-6"
+                          onClick={() => handleApproveDiscount(req)}
+                        >
+                          Approve
+                        </Button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </CardContent>
+          </Card>
+        )}
+
+        <Card className="border-none shadow-xl">
         <CardHeader>
           <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
             <div>
@@ -623,16 +783,16 @@ export function SuperAdminDashboard({ user, activeView = 'dashboard' }: { user: 
         </CardHeader>
         <CardContent>
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4 mb-6">
-            <Card className="bg-slate-50 border-none">
+            <Card className="bg-card/50 border-none">
               <CardContent className="pt-6">
-                <p className="text-xs font-bold text-slate-500 uppercase">Total Revenue (Selected)</p>
-                <p className="text-2xl font-extrabold text-primary">₹{totalRevenueForLibraryAndMonth.toLocaleString()}</p>
+                <p className="text-xs font-bold text-muted-foreground uppercase">Total Revenue (Selected)</p>
+                <p className="text-2xl font-extrabold text-foreground">₹{totalRevenueForLibraryAndMonth.toLocaleString()}</p>
               </CardContent>
             </Card>
-            <Card className="bg-slate-50 border-none">
+            <Card className="bg-card/50 border-none">
                 <CardContent className="pt-6">
-                  <p className="text-xs font-bold text-slate-500 uppercase">Total Invoices</p>
-                  <p className="text-2xl font-extrabold text-slate-900">{filteredInvoices.length}</p>
+                  <p className="text-xs font-bold text-muted-foreground uppercase">Total Invoices</p>
+                  <p className="text-2xl font-extrabold text-foreground">{filteredInvoices.length}</p>
                 </CardContent>
             </Card>
           </div>
@@ -654,7 +814,7 @@ export function SuperAdminDashboard({ user, activeView = 'dashboard' }: { user: 
                   return (
                     <TableRow key={inv.id} className="border-slate-100 hover:bg-slate-50/50">
                       <TableCell className="font-bold">{lib?.name || 'Unknown'}</TableCell>
-                      <TableCell>{inv.activeStudentCount}</TableCell>
+                      <TableCell>{Number(inv.activeStudentCount || 0).toFixed(2).replace(/\.00$/, '')}</TableCell>
                       <TableCell className="font-bold text-primary">₹{inv.finalAmount}</TableCell>
                       <TableCell>
                         <Badge 
@@ -700,7 +860,7 @@ export function SuperAdminDashboard({ user, activeView = 'dashboard' }: { user: 
                   <div className="flex justify-between items-start">
                     <div>
                       <p className="font-bold text-slate-900 border-b border-slate-50 pb-1 mb-1">{lib?.name || 'Unknown'}</p>
-                      <p className="text-[10px] text-slate-500 font-bold uppercase tracking-wider">{inv.activeStudentCount} STUDENTS</p>
+                      <p className="text-[10px] text-slate-500 font-bold uppercase tracking-wider">{Number(inv.activeStudentCount || 0).toFixed(2).replace(/\.00$/, '')} STUDENTS</p>
                     </div>
                     <Badge 
                       variant={inv.status === 'paid' ? 'default' : inv.status === 'verifying' ? 'outline' : 'destructive'}
@@ -745,6 +905,7 @@ export function SuperAdminDashboard({ user, activeView = 'dashboard' }: { user: 
           </div>
         </CardContent>
       </Card>
+    </div>
     );
   }
 
@@ -1087,13 +1248,16 @@ export function SuperAdminDashboard({ user, activeView = 'dashboard' }: { user: 
             <CardDescription>Detailed management of all library tenants</CardDescription>
           </div>
           <div className="flex flex-col sm:flex-row gap-2 w-full sm:w-auto">
-            <Button size="sm" onClick={generateMonthlyBills} disabled={isLoading} className="rounded-xl font-bold w-full sm:w-auto">
+            <Button 
+              onClick={handleGenerateMonthlyBills} 
+              disabled={isLoading} 
+              className="gap-2 rounded-xl h-10 w-full sm:w-auto px-6 font-bold shadow-lg hover:shadow-xl transition-all"
+            >
+              <Clock className="h-5 w-5" />
               {isLoading ? 'Generating...' : 'Generate Monthly Bills'}
             </Button>
             <Dialog open={isAdding} onOpenChange={setIsAdding}>
-              <DialogTrigger asChild>
-                <Button size="sm" className="gap-2 rounded-xl h-9 w-full sm:w-auto px-4"><Plus size={16} /> Add Library</Button>
-              </DialogTrigger>
+              <DialogTrigger render={<Button className="gap-2 rounded-xl h-10 w-full sm:w-auto px-6 font-bold shadow-lg hover:shadow-xl transition-all"><Plus size={20} /> Add Library</Button>} />
               <DialogContent className="rounded-3xl sm:max-w-[600px] max-h-[90vh] overflow-y-auto">
                 <DialogHeader><DialogTitle>Onboard New Library</DialogTitle></DialogHeader>
                 <div className="grid gap-6 py-4">
@@ -1150,8 +1314,9 @@ export function SuperAdminDashboard({ user, activeView = 'dashboard' }: { user: 
                       <Label>Standard Seats</Label>
                       <Input 
                         type="number"
-                        value={newLib.totalSeats} 
-                        onChange={e => setNewLib({...newLib, totalSeats: parseInt(e.target.value) || 0})} 
+                        value={newLib.totalSeats === 0 ? '' : newLib.totalSeats || ''} 
+                        onFocus={e => e.target.select()}
+                        onChange={e => setNewLib({...newLib, totalSeats: e.target.value === '' ? 0 : parseInt(e.target.value) || 0})} 
                         className="rounded-xl"
                       />
                     </div>
@@ -1165,18 +1330,39 @@ export function SuperAdminDashboard({ user, activeView = 'dashboard' }: { user: 
                         </SelectContent>
                       </Select>
                     </div>
-                   <div className="space-y-2">
+                    <div className="space-y-2">
                       <Label>Discount Type</Label>
                       <Select value={newLib.discountType} onValueChange={v => setNewLib({...newLib, discountType: v as 'flat' | 'percent'})}>
                         <SelectTrigger className="rounded-xl"><SelectValue /></SelectTrigger>
-                        <SelectContent>
+                        <SelectContent padding="8px">
                           <SelectItem value="flat">Flat Cash</SelectItem>
                           <SelectItem value="percent">Percentage %</SelectItem>
                         </SelectContent>
                       </Select>
                     </div>
+                </div>
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  <div className="space-y-2">
+                    <Label>Discount Value</Label>
+                    <Input 
+                      type="number"
+                      value={newLib.discountValue} 
+                      onFocus={e => e.target.select()}
+                      onChange={e => setNewLib({...newLib, discountValue: e.target.value})} 
+                      className="rounded-xl font-bold"
+                    />
+                  </div>
+                  <div className="space-y-2 bg-slate-50 p-3 rounded-xl border border-slate-100">
+                    <Label className="text-[10px] uppercase font-bold text-slate-400">Monthly Bill Preview</Label>
+                    <div className="flex items-baseline gap-1">
+                      <span className="text-lg font-black text-slate-900 leading-none">
+                        ₹{Math.max(0, 500 - (newLib.discountType === 'percent' ? (500 * newLib.discountValue) / 100 : newLib.discountValue)).toFixed(2)}
+                      </span>
+                      <span className="text-[10px] font-bold text-slate-400 uppercase tracking-tighter">/ 50 seats</span>
+                    </div>
                   </div>
                 </div>
+              </div>
                 <DialogFooter>
                   <Button variant="outline" onClick={() => setIsAdding(false)} className="rounded-xl">Cancel</Button>
                   <Button onClick={handleAddLibrary} isLoading={isLoading} className="rounded-xl font-bold">Create Library</Button>
@@ -1375,34 +1561,34 @@ export function SuperAdminDashboard({ user, activeView = 'dashboard' }: { user: 
       )}
 
       <div className="grid gap-6 sm:grid-cols-2 lg:grid-cols-4">
-        <Card className="border-none shadow-xl">
+        <Card className="border-none shadow-xl bg-card">
           <CardHeader className="flex flex-row items-center justify-between pb-2">
-            <CardTitle className="text-xs font-bold uppercase tracking-wider text-slate-500">Active Libraries</CardTitle>
+            <CardTitle className="text-xs font-bold uppercase tracking-wider text-muted-foreground">Active Libraries</CardTitle>
             <Building2 className="h-4 w-4 text-primary" />
           </CardHeader>
           <CardContent>
-            <div className="text-3xl font-extrabold">{activeLibrariesCount}</div>
-            <p className="mt-1 text-xs font-semibold text-success">Total: {libraries.length}</p>
+            <div className="text-3xl font-extrabold text-card-foreground">{activeLibrariesCount}</div>
+            <p className="mt-1 text-xs font-semibold text-primary">Total: {libraries.length}</p>
           </CardContent>
         </Card>
-        <Card className="border-none shadow-xl">
+        <Card className="border-none shadow-xl bg-card">
           <CardHeader className="flex flex-row items-center justify-between pb-2">
-            <CardTitle className="text-xs font-bold uppercase tracking-wider text-slate-500">Global Active Students</CardTitle>
-            <Users className="h-4 w-4 text-blue-500" />
+            <CardTitle className="text-xs font-bold uppercase tracking-wider text-muted-foreground">Global Active Students</CardTitle>
+            <Users className="h-4 w-4 text-primary" />
           </CardHeader>
           <CardContent>
-            <div className="text-3xl font-extrabold">{totalActiveStudents.toLocaleString()}</div>
-            <p className="mt-1 text-xs text-slate-400">Across all libraries</p>
+            <div className="text-3xl font-extrabold text-card-foreground">{totalActiveStudents.toLocaleString()}</div>
+            <p className="mt-1 text-xs text-muted-foreground">Across all libraries</p>
           </CardContent>
         </Card>
-        <Card className="border-none shadow-xl">
+        <Card className="border-none shadow-xl bg-card">
           <CardHeader className="flex flex-row items-center justify-between pb-2">
-            <CardTitle className="text-xs font-bold uppercase tracking-wider text-slate-500">Total Revenue</CardTitle>
-            <IndianRupee className="h-4 w-4 text-green-500" />
+            <CardTitle className="text-xs font-bold uppercase tracking-wider text-muted-foreground">Total Revenue</CardTitle>
+            <IndianRupee className="h-4 w-4 text-primary" />
           </CardHeader>
           <CardContent>
-            <div className="text-3xl font-extrabold">₹{(totalCollectedRevenue + totalPendingRevenue).toLocaleString()}</div>
-            <p className="mt-1 text-xs text-slate-400">Collected + Pending</p>
+            <div className="text-3xl font-extrabold text-card-foreground">₹{(totalCollectedRevenue + totalPendingRevenue).toLocaleString()}</div>
+            <p className="mt-1 text-xs text-muted-foreground">Collected + Pending</p>
           </CardContent>
         </Card>
         <Card className="border-none shadow-xl">
@@ -1419,7 +1605,7 @@ export function SuperAdminDashboard({ user, activeView = 'dashboard' }: { user: 
 
       <div className="grid gap-8 lg:grid-cols-3">
         <div className="space-y-6 lg:col-span-3">
-          <Card className="border-none shadow-xl bg-gradient-to-br from-[#4F46E5] to-[#7C3AED] text-white">
+          <Card className="border-none shadow-xl bg-primary text-primary-foreground">
             <CardHeader>
               <CardTitle className="text-xs font-bold uppercase tracking-wider opacity-80">Projected Monthly Revenue</CardTitle>
             </CardHeader>
@@ -1431,21 +1617,21 @@ export function SuperAdminDashboard({ user, activeView = 'dashboard' }: { user: 
             </CardContent>
           </Card>
 
-          <Card className="border-none shadow-xl">
+          <Card className="border-none shadow-xl bg-card">
             <CardHeader>
-              <CardTitle className="text-lg font-bold">Capacity Distribution</CardTitle>
+              <CardTitle className="text-lg font-bold text-card-foreground">Capacity Distribution</CardTitle>
               <CardDescription>Seats per library</CardDescription>
             </CardHeader>
             <CardContent className="h-[200px] min-h-[200px]">
               <ResponsiveContainer width="100%" height="100%">
                 <BarChart data={chartData}>
-                  <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#f1f5f9" />
-                  <XAxis dataKey="name" fontSize={10} axisLine={false} tickLine={false} />
-                  <YAxis fontSize={10} axisLine={false} tickLine={false} />
+                  <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="var(--border)" />
+                  <XAxis dataKey="name" fontSize={10} axisLine={false} tickLine={false} tick={{fill: "var(--muted-foreground)"}} />
+                  <YAxis fontSize={10} axisLine={false} tickLine={false} tick={{fill: "var(--muted-foreground)"}} />
                   <Tooltip 
                     contentStyle={{ borderRadius: '12px', border: 'none', boxShadow: '0 10px 15px -3px rgba(0, 0, 0, 0.1)' }}
                   />
-                  <Bar dataKey="seats" fill="#4F46E5" radius={[4, 4, 0, 0]} />
+                  <Bar dataKey="seats" fill="var(--primary)" radius={[4, 4, 0, 0]} />
                 </BarChart>
               </ResponsiveContainer>
             </CardContent>
@@ -1628,8 +1814,9 @@ export function SuperAdminDashboard({ user, activeView = 'dashboard' }: { user: 
                   <Label>Standard Seats</Label>
                   <Input 
                     type="number"
-                    value={editingLib.totalSeats} 
-                    onChange={e => setEditingLib({...editingLib, totalSeats: parseInt(e.target.value) || 0})} 
+                    value={editingLib.totalSeats === 0 ? '' : editingLib.totalSeats || ''} 
+                    onFocus={e => e.target.select()}
+                    onChange={e => setEditingLib({...editingLib, totalSeats: e.target.value === '' ? 0 : parseInt(e.target.value) || 0})} 
                     className="rounded-xl"
                   />
                 </div>
@@ -1653,7 +1840,82 @@ export function SuperAdminDashboard({ user, activeView = 'dashboard' }: { user: 
                     </SelectContent>
                   </Select>
                 </div>
+                <div className="space-y-2">
+                  <Label>Discount Value</Label>
+                  <Input 
+                    type="number"
+                    value={editingLib.discountValue} 
+                    onFocus={e => e.target.select()}
+                    onChange={e => setEditingLib({...editingLib, discountValue: e.target.value})} 
+                    className="rounded-xl"
+                  />
+                </div>
               </div>
+
+              <div className="bg-slate-50 p-4 rounded-2xl border border-slate-100 space-y-3">
+                <div className="flex items-center justify-between">
+                  <h4 className="text-xs font-bold uppercase tracking-wider text-slate-500">
+                    {editingLib.billingMode === 'paid' ? 'Estimated Monthly Billing' : 'Shadow Billing Estimate'}
+                  </h4>
+                  <Badge variant="outline" className={cn(
+                    "font-bold",
+                    editingLib.billingMode === 'paid' ? "bg-primary/5 text-primary border-primary/10" : "bg-slate-200 text-slate-500 border-slate-300 italic"
+                  )}>
+                    {editingLib.billingMode === 'paid' ? 'Real-time Calc' : 'Not Charged'}
+                  </Badge>
+                </div>
+                
+                {(() => {
+                  const billingMonth = format(new Date(), 'MMMM yyyy');
+                  const proportionalCount = calculateProportionalActiveCount(students, editingLib.id, billingMonth);
+                  const baseRate = 2; // ₹2 per student
+                  const baseTotal = proportionalCount * baseRate;
+                  let discount = 0;
+                  if (editingLib.discountType === 'percent') {
+                    discount = (baseTotal * (editingLib.discountValue || 0)) / 100;
+                  } else {
+                    discount = editingLib.discountValue || 0;
+                  }
+                  const taxable = Math.max(0, baseTotal - discount);
+                  const gst = (taxable * 18) / 100;
+                  const final = taxable + gst;
+
+                  return (
+                    <div className={cn("grid grid-cols-2 gap-4", editingLib.billingMode === 'free' && "opacity-60")}>
+                      <div className="space-y-1">
+                        <p className="text-[10px] text-slate-400 font-bold uppercase">Proportional Active Students</p>
+                        <p className="font-bold text-slate-700">{proportionalCount.toFixed(2)}</p>
+                      </div>
+                      <div className="space-y-1">
+                        <p className="text-[10px] text-slate-400 font-bold uppercase">{editingLib.billingMode === 'paid' ? 'Base Amount (₹2/student)' : 'Shadow Base (₹2/student)'}</p>
+                        <p className="font-bold text-slate-700">₹{baseTotal.toFixed(2)}</p>
+                      </div>
+                      <div className="space-y-1">
+                        <p className="text-[10px] text-slate-400 font-bold uppercase tracking-tight">Discount Applied</p>
+                        <p className="font-bold text-red-500">-₹{discount.toFixed(2)}</p>
+                      </div>
+                      <div className="space-y-1">
+                        <p className="text-[10px] text-slate-400 font-bold uppercase tracking-tight">
+                          {editingLib.billingMode === 'paid' ? 'Final Estimated Bill' : 'Calculated Shadow Bill'}
+                        </p>
+                        <p className={cn("text-lg font-black", editingLib.billingMode === 'paid' ? "text-primary" : "text-slate-500")}>₹{final.toFixed(2)}</p>
+                      </div>
+                    </div>
+                  );
+                })()}
+              </div>
+
+              {editingLib.billingMode === 'free' && (
+                <div className="bg-green-50 p-4 rounded-2xl border border-green-100 flex items-center gap-3">
+                  <div className="p-2 bg-green-100 rounded-xl">
+                    <ShieldCheck className="h-5 w-5 text-green-600" />
+                  </div>
+                  <div>
+                    <p className="text-xs font-bold text-green-800 uppercase tracking-wider">Free Project Mode Enabled</p>
+                    <p className="text-[10px] text-green-600 font-medium">No actual platform charges will be generated.</p>
+                  </div>
+                </div>
+              )}
             </div>
             <DialogFooter>
               <Button variant="outline" onClick={() => setEditingLib(null)} className="rounded-xl">Cancel</Button>

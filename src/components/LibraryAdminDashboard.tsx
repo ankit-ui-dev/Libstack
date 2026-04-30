@@ -1,11 +1,14 @@
-import { useState, useEffect, useRef } from 'react';
+import { useState, useEffect, useRef, useContext } from 'react';
+import { ThemeContext } from '../App';
+import { themes } from '../constants';
 import { useMediaQuery } from '../hooks/use-media-query';
 
 import { db, secondaryAuth, handleFirestoreError, OperationType } from '../lib/firebase';
-import { collection, onSnapshot, query, where, doc, updateDoc, addDoc, serverTimestamp, getDocs, deleteDoc, setDoc } from 'firebase/firestore';
+import { collection, onSnapshot, query, where, doc, updateDoc, addDoc, serverTimestamp, getDocs, deleteDoc, setDoc, getDoc } from 'firebase/firestore';
+import { getStorage, ref, uploadBytes, getDownloadURL } from 'firebase/storage';
 import { createUserWithEmailAndPassword, signOut, sendPasswordResetEmail } from 'firebase/auth';
 import { auth } from '../lib/firebase';
-import { Library, Student, UserProfile, AttendanceLog, PaymentRecord, Inquiry, Bill, Invoice } from '../types';
+import { Library, Student, UserProfile, AttendanceLog, PaymentRecord, Inquiry, Bill, Invoice, DiscountRequest, Expense } from '../types';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from './ui/card';
 import { Button } from './ui/button';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from './ui/tabs';
@@ -41,6 +44,9 @@ import {
   Filter,
   MoreVertical,
   CheckCircle,
+  Download,
+  Eye as EyeIcon,
+  Edit,
   User,
   Settings as SettingsIcon,
   ShieldCheck,
@@ -49,6 +55,10 @@ import {
   AlertTriangle,
   LogOut,
   Loader2,
+  IndianRupee,
+  TrendingDown,
+  Wallet,
+  Calculator
 } from 'lucide-react';
 import { 
   format, 
@@ -67,7 +77,7 @@ import {
 import { Html5QrcodeScanner } from 'html5-qrcode';
 import jsPDF from 'jspdf';
 import autoTable from 'jspdf-autotable';
-import { cn, validatePhone, validateGST, validateEmail, copyToClipboard } from '../lib/utils';
+import { cn, validatePhone, validateGST, validateEmail, copyToClipboard, formatDuration } from '../lib/utils';
 
 export function LibraryAdminDashboard({ 
   user, 
@@ -86,26 +96,39 @@ export function LibraryAdminDashboard({
   const [bills, setBills] = useState<Bill[]>([]);
   const [inquiries, setInquiries] = useState<Inquiry[]>([]);
   const [myInvoices, setMyInvoices] = useState<Invoice[]>([]);
+  const [expenses, setExpenses] = useState<Expense[]>([]);
   
   const [activeTab, setActiveTab] = useState('overview');
   const [formErrors, setFormErrors] = useState<Record<string, string>>({});
   const isAdmin = user.role === 'library-admin';
   const isStaff = user.role === 'library-staff';
+  const canManagePayments = isAdmin || isStaff;
 
   useEffect(() => {
     if (propActiveTab) {
       const tabMap: Record<string, string> = {
         'dashboard': 'overview',
-        'students': 'students',
-        'seats': 'seats',
-        'attendance': 'attendance',
+        'students': 'students_group',
+        'seats': 'students_group',
+        'attendance': 'students_group',
         'payments': 'payments',
-        'staff': 'staff',
-        'followups': 'followups',
-        'inquiries': 'inquiries',
-        'settings': 'settings'
+        'staff': 'office_group',
+        'followups': 'inquiry_group',
+        'inquiries': 'inquiry_group',
+        'settings': 'office_group'
       };
-      setActiveTab(tabMap[propActiveTab] || 'overview');
+      
+      const targetTab = tabMap[propActiveTab] || 'overview';
+      setActiveTab(targetTab);
+      
+      // Update sub-tabs if explicitly navigated from parent
+      if (propActiveTab === 'students') setStudentSubTab('people');
+      if (propActiveTab === 'seats') setStudentSubTab('seats');
+      if (propActiveTab === 'attendance') setStudentSubTab('attendance');
+      if (propActiveTab === 'inquiries') setInquirySubTab('inquiries');
+      if (propActiveTab === 'followups') setInquirySubTab('followups');
+      if (propActiveTab === 'staff') setOfficeSubTab('staff');
+      if (propActiveTab === 'settings') setOfficeSubTab('settings');
     }
   }, [propActiveTab]);
 
@@ -115,14 +138,10 @@ export function LibraryAdminDashboard({
     if (onTabChange) {
       const viewMap: Record<string, string> = {
         'overview': 'dashboard',
-        'students': 'students',
-        'seats': 'seats',
-        'attendance': 'attendance',
+        'students_group': studentSubTab === 'people' ? 'students' : studentSubTab,
+        'inquiry_group': inquirySubTab,
         'payments': 'payments',
-        'staff': 'staff',
-        'inquiries': 'inquiries',
-        'followups': 'followups',
-        'settings': 'settings'
+        'office_group': officeSubTab
       };
       onTabChange(viewMap[value] || 'dashboard');
     }
@@ -143,26 +162,34 @@ export function LibraryAdminDashboard({
     seatNumber: 0,
     startDate: format(new Date(), 'yyyy-MM-dd'),
     endDate: format(addMonths(new Date(), 1), 'yyyy-MM-dd'),
-    amount: 0,
+    baseAmount: '' as string | number,
+    discountType: 'flat' as 'flat' | 'percent',
+    discountValue: '' as string | number,
+    amount: '' as string | number,
     paymentMethod: '' as '' | 'cash' | 'online',
     paymentStatus: 'pending' as 'pending' | 'paid',
     planDuration: '6h' as '6h' | '12h' | '24h'
   });
   const [newInquiry, setNewInquiry] = useState<{name: string, phone: string, source: string, followUpDate?: Date}>({ name: '', phone: '', source: 'walk-in' });
   const [inquiryFilter, setInquiryFilter] = useState<'all' | 'today' | 'week' | 'month'>('all');
-  const [inquiryStatusFilter, setInquiryStatusFilter] = useState<'all' | 'pending' | 'converted' | 'cancelled'>('all');
+  const [inquiryStatusFilter, setInquiryStatusFilter] = useState<'all' | 'pending' | 'converted' | 'rejected'>('pending');
+  const [attendanceSearch, setAttendanceSearch] = useState('');
+  const [attendanceStatusFilter, setAttendanceStatusFilter] = useState<'all' | 'active' | 'completed'>('all');
+  const [attendanceDate, setAttendanceDate] = useState<string>('');
   const [scanning, setScanning] = useState(false);
   const [platformConfig, setPlatformConfig] = useState<{ upiId: string, name: string } | null>(null);
   const [isProcessing, setIsProcessing] = useState(false);
+  const [filterStatus, setFilterStatus] = useState<'all' | 'pending' | 'paid' | 'verifying'>('all');
   const scannerRef = useRef<Html5QrcodeScanner | null>(null);
-  const [verifyingBill, setVerifyingBill] = useState<{bill: Bill, student: Student} | null>(null);
   const [isProcessingApprove, setIsProcessingApprove] = useState(false);
   const [isProcessingReject, setIsProcessingReject] = useState(false);
+  const [verifyingBill, setVerifyingBill] = useState<{bill: Bill, student: Student} | null>(null);
   const [isDeleting, setIsDeleting] = useState(false);
   const [payingInvoice, setPayingInvoice] = useState<Invoice | null>(null);
   const [invoiceTxId, setInvoiceTxId] = useState('');
   const [invoiceScreenshot, setInvoiceScreenshot] = useState<string | null>(null);
   const [isPaymentSimulating, setIsPaymentSimulating] = useState(false);
+  const [convertingInquiryId, setConvertingInquiryId] = useState<string | null>(null);
   const [lastProcessedTime, setLastProcessedTime] = useState<Record<string, number>>({});
   const isProcessingRef = useRef(false);
 
@@ -180,11 +207,98 @@ export function LibraryAdminDashboard({
   const [paymentsPage, setPaymentsPage] = useState(1);
   const [staffPage, setStaffPage] = useState(1);
   const [invoicesPage, setInvoicesPage] = useState(1);
+  const [expensesPage, setExpensesPage] = useState(1);
+  const [expenseSubTab, setExpenseSubTab] = useState('platform_revenue');
+  const [reportDate, setReportDate] = useState(format(new Date(), 'yyyy-MM'));
+  const [studentSubTab, setStudentSubTab] = useState('people');
+  const [inquirySubTab, setInquirySubTab] = useState('inquiries');
+  const [officeSubTab, setOfficeSubTab] = useState('staff');
+
+  const [inquiryActionModal, setInquiryActionModal] = useState<{
+    open: boolean;
+    type: 'follow_up' | 'convert' | 'reject' | 'view_history';
+    inquiry: Inquiry | null;
+  }>({ open: false, type: 'follow_up', inquiry: null });
+  const [actionComment, setActionComment] = useState('');
+  const [actionFollowUpDate, setActionFollowUpDate] = useState(format(new Date(), 'yyyy-MM-dd'));
+
+  const roundVal = (v: number | undefined | null) => Math.round(Number(v || 0));
+
+  const toJSDate = (date: any): Date | null => {
+    if (!date) return null;
+    if (date.toDate && typeof date.toDate === 'function') return date.toDate();
+    if (date instanceof Date) return date;
+    if (typeof date === 'string' || typeof date === 'number') return new Date(date);
+    return null;
+  };
 
   const paginate = (array: any[], page: number) => {
     return array.slice((page - 1) * itemsPerPage, page * itemsPerPage);
   };
 
+
+  const downloadInvoicePDF = (invoice: Invoice, library: Library) => {
+    if (user.role !== 'library-admin' && user.role !== 'library-staff' && user.role !== 'super-admin') {
+      toast.error('Unauthorized');
+      return;
+    }
+    try {
+      const doc = new jsPDF();
+      
+      // Top section: Two columns
+      doc.setFontSize(22);
+      doc.setFont('helvetica', 'bold');
+      doc.text('INVOICE', 20, 20);
+
+      // Left Column (Invoice)
+      doc.setFontSize(10);
+      doc.setFont('helvetica', 'normal');
+      doc.text(`Invoice ID: ${invoice.id}`, 20, 30);
+      doc.text(`Invoice Date: ${format(toJSDate(new Date())!, 'dd MMM yyyy')}`, 20, 35);
+      doc.text(`Due Date: ${format(addMonths(toJSDate(new Date())!, 1), 'dd MMM yyyy')}`, 20, 40);
+
+      // Right Column (Receiver)
+      doc.setFontSize(10);
+      doc.text('Bill To:', 120, 20);
+      doc.setFont('helvetica', 'bold');
+      doc.text(`${library.ownerName || 'N/A'}`, 120, 25);
+      doc.setFont('helvetica', 'normal');
+      doc.text(`${library.name}`, 120, 30);
+      doc.text(`${library.address}`, 120, 35);
+      
+      // Table
+      autoTable(doc, {
+        startY: 60,
+        head: [['Description', 'Quantity', 'Rate', 'Amount']],
+        body: [
+          ['Platform Fee (Active Students)', Number(invoice.activeStudentCount || 0).toFixed(2).replace(/\.00$/, ''), `₹${Number(invoice.costPerStudent || 0)}`, `₹${Number(invoice.totalAmount || 0).toFixed(2)}`],
+          ['Discount', '-', library.discountType === 'percent' ? `${Number(library.discountValue || 0)}%` : `₹${Number(library.discountValue || 0)}`, `- ₹${Number(invoice.discountAmount || 0).toFixed(2)}`],
+          ['Subtotal', '', '', `₹${(Number(invoice.totalAmount || 0) - Number(invoice.discountAmount || 0)).toFixed(2)}`],
+          [`GST (${Number(invoice.gstPercentage || 0)}%)`, '', '', `₹${Number(invoice.gstAmount || 0).toFixed(2)}`],
+          ['Grand Total', '', '', `₹${Number(invoice.finalAmount || 0).toFixed(2)}`], // Grand Total inside
+        ],
+        columnStyles: {
+            3: { halign: 'right' } // Amount column right aligned
+        },
+        headStyles: { fillColor: [240, 240, 240], textColor: [0, 0, 0], fontStyle: 'bold' },
+        didParseCell: function(data: any) {
+            if (data.row.index === 4) { // Grand Total row
+                data.cell.styles.fontStyle = 'bold';
+            }
+        }
+      });
+
+      const finalY = (doc as any).lastAutoTable.finalY + 10;
+      doc.setFontSize(10);
+      doc.text('Kindly pay within 10 days to avoid account suspension.', 20, finalY);
+
+      doc.save(`Invoice_${library.name.replace(/\s+/g, '_')}_${invoice.billingMonth.replace(/\s+/g, '_')}.pdf`);
+      toast.success('Invoice downloaded!');
+    } catch (e: any) {
+      console.error("PDF Download error:", e);
+      toast.error('Failed to generate PDF: ' + e.message);
+    }
+  };
 
   const logAction = async (action: string, details: any) => {
     try {
@@ -260,6 +374,13 @@ export function LibraryAdminDashboard({
       setMyInvoices(snap.docs.map(d => ({ id: d.id, ...d.data() } as Invoice)));
     }, (err) => {
       handleFirestoreError(err, OperationType.LIST, 'invoices');
+    });
+
+    const qExpenses = query(collection(db, 'expenses'), where('libraryId', '==', library.id));
+    const unsubExpenses = onSnapshot(qExpenses, (snap) => {
+      setExpenses(snap.docs.map(d => ({ id: d.id, ...d.data() } as Expense)));
+    }, (err) => {
+      handleFirestoreError(err, OperationType.LIST, 'expenses');
     });
 
     const unsubConfig = onSnapshot(doc(db, 'platform_config', 'main'), (docSnap) => {
@@ -354,10 +475,10 @@ export function LibraryAdminDashboard({
 
       // 5. Create Payment Storage (student_payments) and Bill
       const currentMonthLabel = format(new Date(), 'MMMM yyyy');
-      await addDoc(collection(db, 'bills'), {
+      const billRef = await addDoc(collection(db, 'bills'), {
         studentUid: newStudentUid,
         libraryId: library.id,
-        amount: newStudent.amount,
+        amount: Number(newStudent.amount),
         status: newStudent.paymentStatus,
         billingMonth: currentMonthLabel,
         createdAt: serverTimestamp(),
@@ -367,14 +488,23 @@ export function LibraryAdminDashboard({
       await addDoc(collection(db, 'student_payments'), {
         studentUid: newStudentUid,
         libraryId: library.id,
-        amount: newStudent.amount,
+        amount: Number(newStudent.amount),
         method: newStudent.paymentMethod,
         status: newStudent.paymentStatus,
+        billId: billRef.id,
         paidAt: newStudent.paymentStatus === 'paid' ? serverTimestamp() : null,
+        createdAt: serverTimestamp()
       });
 
       await logAction('ADD_STUDENT', { studentId: newStudentUid, name: newStudent.name });
       
+      if (convertingInquiryId) {
+        await updateDoc(doc(db, 'inquiries', convertingInquiryId), {
+          status: 'converted'
+        });
+        setConvertingInquiryId(null);
+      }
+
       await addDoc(collection(db, 'notifications'), {
         user_uid: newStudentUid,
         title: 'Welcome to ' + library.name,
@@ -483,7 +613,7 @@ export function LibraryAdminDashboard({
         const hasBill = bills.some(b => 
           (b.studentUid === student.id || b.studentUid === student.uid) && 
           (b.billingMonth === currentMonthLabel || 
-           (b.createdAt && typeof b.createdAt.toDate === 'function' && isSameMonth(b.createdAt.toDate(), new Date())))
+           (b.createdAt && toJSDate(b.createdAt) && isSameMonth(toJSDate(b.createdAt)!, new Date())))
         );
 
         if (!hasBill) {
@@ -586,7 +716,7 @@ export function LibraryAdminDashboard({
           b.studentUid === id && 
           b.status === 'pending' &&
           (b.billingMonth === currentMonthLabel || 
-           (b.createdAt && typeof b.createdAt.toDate === 'function' && isSameMonth(b.createdAt.toDate(), new Date())))
+           (b.createdAt && toJSDate(b.createdAt) && isSameMonth(toJSDate(b.createdAt)!, new Date())))
         );
 
         if (existingBill) {
@@ -665,7 +795,12 @@ export function LibraryAdminDashboard({
         libraryId: library.id,
         createdAt: serverTimestamp(),
         status: 'pending',
-        followUpDate: newInquiry.followUpDate ? newInquiry.followUpDate : null
+        followUpDate: newInquiry.followUpDate ? newInquiry.followUpDate : null,
+        history: [{
+          date: new Date(),
+          comment: 'Inquiry created',
+          type: 'create'
+        }]
       });
       setIsAddingInquiry(false);
       setNewInquiry({ name: '', phone: '', source: 'walk-in' });
@@ -685,36 +820,73 @@ export function LibraryAdminDashboard({
     }
   };
 
-  const handleConvertInquiry = async (inquiry: Inquiry) => {
-    if (!library) return;
-    try {
-      // 1. Create student
-      const joiningDate = new Date();
-      const expiryDate = addMonths(joiningDate, 1);
-      const libPrefix = library.name.replace(/\s+/g, '').substring(0, 4).toUpperCase();
-      const randomPart = Math.random().toString(36).substring(2, 7).toUpperCase();
-      const customId = `${libPrefix}-${randomPart}`;
-
-      await addDoc(collection(db, 'students'), {
-        name: inquiry.name,
-        phone: inquiry.phone,
-        studentCustomId: customId,
-        libraryId: library.id,
-        joiningDate: serverTimestamp(),
-        expiryDate: expiryDate,
-        status: 'active',
-        planType: 'monthly'
-      });
-
-      // 2. Update inquiry status
-      await updateDoc(doc(db, 'inquiries', inquiry.id), {
-        status: 'converted'
-      });
-
-      toast.success('Inquiry converted to student successfully');
-    } catch (error) {
-      toast.error('Failed to convert inquiry');
+  const handleProcessInquiryAction = async () => {
+    if (!inquiryActionModal.inquiry) return;
+    
+    if (inquiryActionModal.type !== 'view_history' && !actionComment.trim()) {
+      toast.error('Comment is mandatory');
+      return;
     }
+
+    const inq = inquiryActionModal.inquiry;
+    const isHistoryView = inquiryActionModal.type === 'view_history';
+    
+    try {
+      if (!isHistoryView) {
+        const historyItem = {
+          date: new Date(),
+          comment: actionComment,
+          type: inquiryActionModal.type === 'follow_up' ? 'follow_up' : inquiryActionModal.type as any
+        };
+
+        const newHistory = [...(inq.history || []), historyItem];
+
+        if (inquiryActionModal.type === 'follow_up') {
+          await updateDoc(doc(db, 'inquiries', inq.id), {
+            history: newHistory,
+            followUpDate: new Date(actionFollowUpDate)
+          });
+          toast.success('Follow-up saved');
+        } else if (inquiryActionModal.type === 'reject') {
+          await updateDoc(doc(db, 'inquiries', inq.id), {
+            history: newHistory,
+            status: 'rejected'
+          });
+          toast.success('Inquiry rejected');
+        } else if (inquiryActionModal.type === 'convert') {
+          // Just save history first
+          await updateDoc(doc(db, 'inquiries', inq.id), {
+            history: newHistory
+          });
+          
+          // Switch to New Student Form
+          handleTabChange('students_group');
+          setStudentSubTab('people');
+          setIsAddingStudent(true);
+          setConvertingInquiryId(inq.id);
+          setNewStudent({
+            ...newStudent,
+            name: inq.name,
+            phone: inq.phone,
+            source: inq.source
+          });
+          toast.info('Complete the student registration to finish conversion');
+        }
+      }
+      
+      setInquiryActionModal({ ...inquiryActionModal, open: false });
+      setActionComment('');
+    } catch (err) {
+      toast.error('Failed to process action');
+    }
+  };
+
+  const handleConvertInquiry = (inquiry: Inquiry) => {
+    setInquiryActionModal({
+      open: true,
+      type: 'convert',
+      inquiry: inquiry
+    });
   };
 
   const processAttendanceRecord = async (val: string) => {
@@ -744,13 +916,17 @@ export function LibraryAdminDashboard({
       if (studentActiveSessions.length > 0) {
         // CHECK-OUT
         const activeRecord = studentActiveSessions.sort((a, b) => {
-          const bTime = b.loginTime?.toMillis?.() || 0;
-          const aTime = a.loginTime?.toMillis?.() || 0;
+          const bTime = toJSDate(b.loginTime)?.getTime() || 0;
+          const aTime = toJSDate(a.loginTime)?.getTime() || 0;
           return bTime - aTime;
         })[0];
         
         const logoutTime = new Date();
-        const loginTime = activeRecord.loginTime.toDate();
+        const loginTime = toJSDate(activeRecord.loginTime);
+        if (!loginTime) {
+          toast.error("Failed to calculate session time.");
+          return;
+        }
         const duration = differenceInMinutes(logoutTime, loginTime);
 
         await updateDoc(doc(db, 'attendance_logs', activeRecord.id), {
@@ -903,10 +1079,10 @@ export function LibraryAdminDashboard({
     const pendingInvoices = myInvoices.filter(i => i.status === 'pending');
     return (
       <div className="flex flex-col items-center justify-center py-10 px-4">
-        <Card className="w-full max-w-2xl border-none shadow-2xl bg-red-50 border border-red-100 relative overflow-hidden">
-          <div className="absolute top-0 left-0 w-full h-2 bg-red-500" />
+        <Card className="w-full max-w-2xl border-none shadow-2xl bg-card border border-border relative overflow-hidden">
+          <div className="absolute top-0 left-0 w-full h-2 bg-primary" />
           <CardHeader className="text-center pb-4 pt-8">
-            <div className="mx-auto mb-4 grid h-16 w-16 place-items-center rounded-full bg-red-100 text-red-600 shadow-inner">
+            <div className="mx-auto mb-4 grid h-16 w-16 place-items-center rounded-full bg-muted text-primary shadow-inner">
               <AlertTriangle className="w-8 h-8" />
             </div>
             <CardTitle className="text-2xl font-bold text-red-900">Account Suspended</CardTitle>
@@ -922,7 +1098,7 @@ export function LibraryAdminDashboard({
                   <div key={inv.id} className="bg-white p-5 rounded-2xl border border-red-100 shadow-sm flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
                     <div>
                       <p className="font-bold text-slate-900">{inv.billingMonth}</p>
-                      <p className="text-xs text-slate-500 mt-1">Platform fee for {inv.activeStudentCount} active seats</p>
+                      <p className="text-xs text-slate-500 mt-1">Platform fee for {Number(inv.activeStudentCount || 0).toFixed(2).replace(/\.00$/, '')} active seats</p>
                       <p className="text-xs text-slate-400 mt-0.5">Generated: {inv.createdAt?.toDate?.()?.toLocaleDateString()}</p>
                     </div>
                     <div className="flex flex-col sm:items-end gap-3 w-full sm:w-auto">
@@ -970,7 +1146,7 @@ export function LibraryAdminDashboard({
       if (log.logoutTime) {
         return sum + (log.durationMinutes || 0);
       } else {
-        const loginTime = log.loginTime?.toDate?.() || null;
+        const loginTime = toJSDate(log.loginTime);
         if (loginTime) return sum + differenceInMinutes(new Date(), loginTime);
         return sum;
       }
@@ -985,7 +1161,7 @@ export function LibraryAdminDashboard({
       if (log.logoutTime) {
         return sum + (log.durationMinutes || 0);
       } else {
-        const loginTime = log.loginTime?.toDate?.() || (typeof log.loginTime === 'string' ? new Date(log.loginTime) : null);
+        const loginTime = toJSDate(log.loginTime);
         if (loginTime) return sum + differenceInMinutes(new Date(), loginTime);
         return sum;
       }
@@ -1031,18 +1207,18 @@ export function LibraryAdminDashboard({
           </div>
         </div>
       )}
-      <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+      <div className="flex flex-col sm:flex-row sm:items-baseline sm:justify-between gap-4">
         <div>
-          <h1 className="text-3xl font-extrabold tracking-tight text-slate-900">{library.name}</h1>
-          <p className="text-sm font-medium text-slate-500">{library.address}</p>
+          <h1 className="text-4xl font-extrabold tracking-tight text-slate-900 mb-0.5">{library.name}</h1>
+          <p className="text-sm font-semibold text-slate-500 uppercase tracking-wider">{library.address}</p>
         </div>
-        <div className="flex gap-3">
+        <div className="flex items-center gap-3 w-full sm:w-auto">
           {scanning ? (
-            <Button variant="default" className="h-11 gap-2 rounded-xl bg-slate-900 px-5 font-bold shadow-sm" onClick={stopScanner}>
-              <QrCode size={18} /> Stop Scanning
+            <Button variant="default" className="h-11 flex-1 sm:flex-initial gap-2 rounded-xl bg-slate-900 px-5 font-bold shadow-sm" onClick={stopScanner}>
+              <QrCode size={18} /> Stop
             </Button>
           ) : (
-            <Button variant="outline" className="h-11 gap-2 rounded-xl border-slate-200 px-5 font-bold shadow-sm" onClick={startScanner}>
+            <Button variant="outline" className="h-11 flex-1 sm:flex-initial gap-2 rounded-xl border-slate-200 px-5 font-bold shadow-sm" onClick={startScanner}>
               <QrCode size={18} /> Start Scanning
             </Button>
           )}
@@ -1066,8 +1242,10 @@ export function LibraryAdminDashboard({
               setFormErrors({});
             }
           }}>
-            <DialogTrigger render={<Button className="h-11 gap-2 rounded-xl bg-primary px-6 font-bold shadow-xl" />}>
-              <UserPlus size={18} /> New Student
+            <DialogTrigger asChild>
+              <Button className="h-11 gap-2 rounded-xl bg-primary px-6 font-bold shadow-xl">
+                <UserPlus size={18} /> New Student
+              </Button>
             </DialogTrigger>
             <DialogContent className="rounded-3xl">
               <DialogHeader>
@@ -1170,6 +1348,7 @@ export function LibraryAdminDashboard({
                       <Input 
                         id="sstart" 
                         type="date" 
+                        min={new Date().toISOString().split('T')[0]}
                         className="rounded-lg h-9" 
                         value={newStudent.startDate} 
                         onChange={e => setNewStudent({...newStudent, startDate: e.target.value})} 
@@ -1201,16 +1380,72 @@ export function LibraryAdminDashboard({
 
                 <div className="grid grid-cols-2 gap-3">
                   <div className="grid gap-1.5">
-                    <Label htmlFor="samount" className="text-xs">Amount (₹)</Label>
+                    <Label htmlFor="samount" className="text-xs">Base Amount (₹)</Label>
                     <Input 
-                      id="samount" 
+                      id="sbase-amount" 
                       type="number" 
                       className="rounded-lg h-9" 
-                      value={newStudent.amount.toString()} 
-                      onChange={e => setNewStudent({...newStudent, amount: parseInt(e.target.value) || 0})} 
+                      value={newStudent.baseAmount || ''} 
+                      onFocus={e => e.target.select()}
+                      onChange={e => {
+                        const base = e.target.value === '' ? 0 : Number(e.target.value);
+                        const disc = newStudent.discountType === 'percent' ? (base * newStudent.discountValue) / 100 : newStudent.discountValue;
+                        setNewStudent({...newStudent, baseAmount: base, amount: Math.max(0, base - disc)});
+                      }} 
                     />
                   </div>
                   <div className="grid gap-1.5">
+                    <Label className="text-xs">Discount</Label>
+                    <div className="flex gap-1">
+                      <Select 
+                        value={newStudent.discountType} 
+                        onValueChange={(v: any) => {
+                          const disc = v === 'percent' ? (newStudent.baseAmount * newStudent.discountValue) / 100 : newStudent.discountValue;
+                          setNewStudent({...newStudent, discountType: v, amount: Math.max(0, newStudent.baseAmount - disc)});
+                        }}
+                      >
+                        <SelectTrigger className="rounded-lg h-9 w-[70px] text-[10px]">
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="percent">%</SelectItem>
+                          <SelectItem value="flat">₹</SelectItem>
+                        </SelectContent>
+                      </Select>
+                      <Input 
+                        type="number" 
+                        className="rounded-lg h-9 flex-1" 
+                        value={newStudent.discountValue || ''}
+                        onFocus={e => e.target.select()}
+                        onChange={e => {
+                          const val = e.target.value;
+                          const valNum = val === '' ? 0 : Number(val);
+                          const baseNum = newStudent.baseAmount === '' ? 0 : Number(newStudent.baseAmount);
+                          const disc = newStudent.discountType === 'percent' ? (baseNum * valNum) / 100 : valNum;
+                          setNewStudent({...newStudent, discountValue: val, amount: Math.max(0, baseNum - disc)});
+                        }}
+                      />
+                    </div>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-2 gap-3">
+                  <div className="grid gap-1.5">
+                    <Label htmlFor="samount" className="text-xs font-bold text-slate-900 underline decoration-primary/30">Total to Pay (₹)</Label>
+                    <Input 
+                      id="samount" 
+                      type="number" 
+                      className="rounded-lg h-9 bg-primary/5 border-primary/20 font-bold text-primary" 
+                      value={newStudent.amount.toString()} 
+                      readOnly
+                    />
+                  </div>
+                  <div className="grid gap-1.5 text-[10px] text-slate-400 font-bold flex flex-col justify-center pt-5">
+                     <span>Savings: ₹{Math.max(0, newStudent.baseAmount - newStudent.amount)}</span>
+                  </div>
+                </div>
+
+                <div className="grid gap-1.5">
                     <Label className={cn("text-xs", formErrors.paymentMethod ? "text-red-500" : "")}>Payment Method</Label>
                     <Select value={newStudent.paymentMethod} onValueChange={(v: any) => {
                       setNewStudent({
@@ -1229,7 +1464,6 @@ export function LibraryAdminDashboard({
                     </Select>
                     {formErrors.paymentMethod && <p className="text-[10px] font-bold text-red-500">{formErrors.paymentMethod}</p>}
                   </div>
-                </div>
 
                 {newStudent.paymentMethod === 'cash' && (
                   <div className="grid gap-1.5 bg-green-50/50 p-2.5 rounded-lg border border-green-100">
@@ -1332,34 +1566,27 @@ export function LibraryAdminDashboard({
       )}
 
       <Tabs value={activeTab} onValueChange={handleTabChange} className="space-y-6">
-        <TabsList className="hidden md:inline-flex bg-slate-100/50 p-1 rounded-xl">
+        <TabsList className="hidden bg-slate-100/50 p-1 rounded-xl">
           <TabsTrigger value="overview" className="rounded-lg px-6 font-bold data-[state=active]:bg-white data-[state=active]:shadow-sm">Overview</TabsTrigger>
-          <TabsTrigger value="students" className="rounded-lg px-6 font-bold data-[state=active]:bg-white data-[state=active]:shadow-sm">People</TabsTrigger>
-          <TabsTrigger value="seats" className="rounded-lg px-6 font-bold data-[state=active]:bg-white data-[state=active]:shadow-sm">Seats</TabsTrigger>
-          <TabsTrigger value="attendance" className="rounded-lg px-6 font-bold data-[state=active]:bg-white data-[state=active]:shadow-sm">Attendance</TabsTrigger>
-          <TabsTrigger value="followups" className="rounded-lg px-6 font-bold data-[state=active]:bg-white data-[state=active]:shadow-sm flex items-center gap-2">
-            Follow-ups
-            {inquiries.filter(inq => inq.followUpDate && isSameDay(inq.followUpDate.toDate(), startOfToday())).length > 0 && (
+          <TabsTrigger value="students_group" className="rounded-lg px-6 font-bold data-[state=active]:bg-white data-[state=active]:shadow-sm">Students</TabsTrigger>
+          <TabsTrigger value="inquiry_group" className="rounded-lg px-6 font-bold data-[state=active]:bg-white data-[state=active]:shadow-sm flex items-center gap-2">
+            Inquiry
+            {inquiries.filter(inq => inq.followUpDate && toJSDate(inq.followUpDate) && isSameDay(toJSDate(inq.followUpDate)!, startOfToday())).length > 0 && (
               <span className="flex h-4 w-4 items-center justify-center rounded-full bg-primary text-[10px] text-white">
-                {inquiries.filter(inq => inq.followUpDate && isSameDay(inq.followUpDate.toDate(), startOfToday())).length}
+                {inquiries.filter(inq => inq.followUpDate && toJSDate(inq.followUpDate) && isSameDay(toJSDate(inq.followUpDate)!, startOfToday())).length}
               </span>
             )}
           </TabsTrigger>
-          <TabsTrigger value="inquiries" className="rounded-lg px-6 font-bold data-[state=active]:bg-white data-[state=active]:shadow-sm">Inquiries</TabsTrigger>
           <TabsTrigger value="payments" className="rounded-lg px-6 font-bold data-[state=active]:bg-white data-[state=active]:shadow-sm">Payments</TabsTrigger>
-          {isAdmin && (
-            <TabsTrigger value="staff" className="rounded-lg px-6 font-bold data-[state=active]:bg-white data-[state=active]:shadow-sm">Staff</TabsTrigger>
-          )}
-          <TabsTrigger value="settings" className="rounded-lg px-6 font-bold data-[state=active]:bg-white data-[state=active]:shadow-sm flex items-center gap-2">
-            <SettingsIcon size={14} />
-            Settings
+          <TabsTrigger value="office_group" className="rounded-lg px-6 font-bold data-[state=active]:bg-white data-[state=active]:shadow-sm flex items-center gap-2">
+            Office
           </TabsTrigger>
         </TabsList>
 
         <TabsContent value="overview" className="space-y-6">
           <div className="flex flex-col gap-6 w-full">
             {/* Today's Follow-ups Card */}
-            {inquiries.filter(inq => inq.followUpDate && isSameDay(inq.followUpDate.toDate(), startOfToday())).length > 0 && (
+            {inquiries.filter(inq => inq.followUpDate && toJSDate(inq.followUpDate) && isSameDay(toJSDate(inq.followUpDate)!, startOfToday())).length > 0 && (
               <Card className="border-none shadow-xl bg-primary text-white w-full">
                 <CardContent className="p-4 flex items-center justify-between">
                   <div className="flex items-center gap-4">
@@ -1368,13 +1595,16 @@ export function LibraryAdminDashboard({
                     </div>
                     <div>
                       <p className="font-bold">Today's Follow-ups</p>
-                      <p className="text-xs text-white/80">You have {inquiries.filter(inq => inq.followUpDate && isSameDay(inq.followUpDate.toDate(), startOfToday())).length} inquiries to follow up today.</p>
+                      <p className="text-xs text-white/80">You have {inquiries.filter(inq => inq.followUpDate && toJSDate(inq.followUpDate) && isSameDay(toJSDate(inq.followUpDate)!, startOfToday())).length} inquiries to follow up today.</p>
                     </div>
                   </div>
                   <Button 
                     variant="secondary" 
                     size="sm" 
-                    onClick={() => setActiveTab('followups')} 
+                    onClick={() => {
+                      setActiveTab('inquiry_group');
+                      setInquirySubTab('followups');
+                    }} 
                     className="rounded-xl font-bold"
                   >
                     View List
@@ -1442,14 +1672,27 @@ export function LibraryAdminDashboard({
                   <div className="text-3xl font-extrabold">₹{upcomingBillEstimate}</div>
                   <div className="mt-2 flex gap-2">
                     <Badge variant="outline" className="rounded-full border-primary/20 bg-primary/5 text-[10px] font-bold text-primary">
-                      ₹10 / Active Child
+                      ₹10 / Active child
                     </Badge>
-                    {estimatedDiscount > 0 && (
-                      <Badge variant="outline" className="rounded-full border-success/20 bg-success/5 text-[10px] font-bold text-success">
-                        Discount Applied
-                      </Badge>
-                    )}
                   </div>
+                </CardContent>
+              </Card>
+              <Card className="border-none shadow-xl flex-1 w-full sm:w-[calc(50%-12px)] lg:w-auto bg-slate-900 text-white">
+                <CardHeader className="flex flex-row items-center justify-between pb-2">
+                  <CardTitle className="text-xs font-bold uppercase tracking-wider text-slate-400">Net Profit (Est.)</CardTitle>
+                  <IndianRupee className="h-4 w-4 text-primary" />
+                </CardHeader>
+                <CardContent>
+                  {(() => {
+                    const rev = bills.filter(b => b.status === 'paid').reduce((sum, b) => sum + b.amount, 0);
+                    const fees = myInvoices.reduce((sum, i) => sum + i.finalAmount, 0);
+                    const exps = expenses.reduce((sum, e) => sum + Number(e.amount), 0);
+                    const profit = rev - fees - exps;
+                    return (
+                      <div className="text-3xl font-extrabold">₹{roundVal(profit).toLocaleString()}</div>
+                    );
+                  })()}
+                  <p className="text-[10px] text-slate-400 mt-2 font-bold uppercase tracking-widest">Total Collected - Total Dues</p>
                 </CardContent>
               </Card>
             </div>
@@ -1464,13 +1707,13 @@ export function LibraryAdminDashboard({
                   <CardDescription>People to contact today</CardDescription>
                 </div>
                 <Badge className="bg-primary/10 text-primary border-none">
-                  {inquiries.filter(inq => inq.followUpDate && isSameDay(inq.followUpDate.toDate(), startOfToday())).length} Pending
+                  {inquiries.filter(inq => inq.followUpDate && toJSDate(inq.followUpDate) && isSameDay(toJSDate(inq.followUpDate)!, startOfToday()) && inq.status !== 'converted' && inq.status !== 'completed').length} Pending
                 </Badge>
               </CardHeader>
               <CardContent>
                 <div className="space-y-4">
                   {inquiries
-                    .filter(inq => inq.followUpDate && isSameDay(inq.followUpDate.toDate(), startOfToday()))
+                    .filter(inq => inq.followUpDate && toJSDate(inq.followUpDate) && isSameDay(toJSDate(inq.followUpDate)!, startOfToday()))
                     .map((inq) => (
                       <div key={inq.id} className="flex items-center justify-between p-3 rounded-xl bg-slate-50 border border-slate-100">
                         <div className="flex items-center gap-3">
@@ -1497,7 +1740,7 @@ export function LibraryAdminDashboard({
                         </div>
                       </div>
                     ))}
-                  {inquiries.filter(inq => inq.followUpDate && isSameDay(inq.followUpDate.toDate(), startOfToday())).length === 0 && (
+                  {inquiries.filter(inq => inq.followUpDate && toJSDate(inq.followUpDate) && isSameDay(toJSDate(inq.followUpDate)!, startOfToday())).length === 0 && (
                     <div className="py-8 text-center">
                       <div className="mx-auto w-12 h-12 bg-slate-100 rounded-full flex items-center justify-center mb-3">
                         <CheckCircle className="h-6 w-6 text-slate-300" />
@@ -1528,7 +1771,7 @@ export function LibraryAdminDashboard({
                         </div>
                         <div className="flex-1">
                           <p className="text-sm font-bold text-slate-900">{student?.name || 'Unknown'}</p>
-                          <p className="text-xs text-slate-500">Seat #{student?.seatNumber} • {log.timestamp ? format(log.timestamp.toDate(), 'hh:mm a') : '...'}</p>
+                          <p className="text-xs text-slate-500">Seat #{student?.seatNumber} • {log.timestamp && toJSDate(log.timestamp) ? format(toJSDate(log.timestamp)!, 'hh:mm a') : '...'}</p>
                         </div>
                         <Badge variant="outline" className={`rounded-full px-3 py-0.5 text-[10px] font-bold uppercase ${
                           log.type === 'check-in' ? 'bg-primary-light text-primary border-primary/10' : 'bg-slate-100 text-slate-500 border-slate-200'
@@ -1551,13 +1794,13 @@ export function LibraryAdminDashboard({
               <CardContent>
                 <div className="space-y-3">
                   {students.filter(s => {
-                    const daysLeft = (s.expiryDate.toDate().getTime() - new Date().getTime()) / (1000 * 3600 * 24);
+                    const daysLeft = toJSDate(s.expiryDate) ? (toJSDate(s.expiryDate)!.getTime() - new Date().getTime()) / (1000 * 3600 * 24) : 0;
                     return daysLeft > 0 && daysLeft <= 3;
                   }).map((s) => (
                     <div key={s.id} className="flex items-center justify-between rounded-2xl border border-orange-100 bg-orange-50/30 p-4">
                       <div>
                         <p className="font-bold text-slate-900">{s.name}</p>
-                        <p className="text-xs font-semibold text-orange-600">Expires in {Math.ceil((s.expiryDate.toDate().getTime() - new Date().getTime()) / (1000 * 3600 * 24))} days</p>
+                        <p className="text-xs font-semibold text-orange-600">Expires in {toJSDate(s.expiryDate) ? Math.ceil((toJSDate(s.expiryDate)!.getTime() - new Date().getTime()) / (1000 * 3600 * 24)) : '--'} days</p>
                       </div>
                       <Button size="sm" variant="outline" className="rounded-xl bg-white font-bold text-xs shadow-sm">Remind</Button>
                     </div>
@@ -1569,8 +1812,1906 @@ export function LibraryAdminDashboard({
           </div>
         </TabsContent>
 
-        {isAdmin && (
-          <TabsContent value="staff" className="space-y-6">
+        <TabsContent value="students_group">
+          <Tabs value={studentSubTab} onValueChange={setStudentSubTab} className="w-full">
+            <TabsList className="bg-slate-100 p-1 rounded-xl mb-6 flex flex-wrap h-auto gap-1">
+              <TabsTrigger value="people" className="rounded-lg font-bold py-2 flex-1 min-w-[120px]">People</TabsTrigger>
+              <TabsTrigger value="seats" className="rounded-lg font-bold py-2 flex-1 min-w-[120px]">Seats</TabsTrigger>
+              <TabsTrigger value="attendance" className="rounded-lg font-bold py-2 flex-1 min-w-[120px]">Attendance</TabsTrigger>
+            </TabsList>
+            <TabsContent value="people">
+          <Card className="border-none shadow-xl">
+            <CardHeader className="flex flex-col md:flex-row md:items-center justify-between gap-4">
+              <div>
+                <CardTitle className="text-lg font-bold">People Directory</CardTitle>
+                <CardDescription>Manage all registered members</CardDescription>
+              </div>
+              <div className="relative w-full md:w-auto">
+                <Search className="absolute left-2.5 top-2.5 h-4 w-4 text-slate-400" />
+                <Input placeholder="Search students..." className="pl-9 w-full md:w-[250px] h-10 rounded-xl" />
+              </div>
+            </CardHeader>
+            <CardContent>
+              {isMobile ? (
+                <div className="grid gap-4 mt-2">
+                  {paginate(students, peoplePage).map((s) => (
+                    <div key={s.id} className="p-4 rounded-xl border border-slate-100 bg-white shadow-sm flex flex-col gap-3">
+                      <div className="flex justify-between items-start">
+                        <div>
+                          <p className="font-bold text-slate-900 border-b border-slate-100 pb-1 mb-1">{s.name}</p>
+                          <div className="flex items-center gap-2 mt-1">
+                            <p className="text-[10px] font-mono bg-slate-100 px-1.5 py-0.5 rounded text-slate-500">{s.studentCustomId || s.id.substring(0, 8)}</p>
+                            <p className="text-xs text-slate-500">{s.phone}</p>
+                          </div>
+                        </div>
+                        <Badge variant={s.status === 'active' ? 'default' : 'destructive'} className="rounded-full px-2 py-0.5 text-[10px] font-bold uppercase">
+                          {s.status}
+                        </Badge>
+                      </div>
+                      <div className="flex justify-between items-center text-xs font-medium text-slate-600 bg-slate-50 p-2.5 rounded-lg border border-slate-100">
+                        <div className="flex flex-col gap-0.5 text-center px-2">
+                          <span className="text-[9px] text-slate-400 font-bold uppercase tracking-wider">Seat</span>
+                          <span>#{s.seatNumber}</span>
+                        </div>
+                        <div className="w-px h-8 bg-slate-200" />
+                        <div className="flex flex-col gap-0.5 text-center px-2">
+                          <span className="text-[9px] text-slate-400 font-bold uppercase tracking-wider">Plan</span>
+                          <span className="capitalize">{s.planType}</span>
+                        </div>
+                        <div className="w-px h-8 bg-slate-200" />
+                        <div className="flex flex-col gap-0.5 text-center px-2">
+                          <span className="text-[9px] text-slate-400 font-bold uppercase tracking-wider">Expiry</span>
+                          <span>{s.expiryDate && toJSDate(s.expiryDate) ? format(toJSDate(s.expiryDate)!, 'MMM dd') : '--'}</span>
+                        </div>
+                      </div>
+                      <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-50">
+                          <Dialog open={!!editingStudent} onOpenChange={(open) => !open && setEditingStudent(null)}>
+                            <DialogTrigger asChild>
+                              <Button 
+                                variant="ghost" 
+                                size="sm" 
+                                className="rounded-lg font-bold text-xs h-8 bg-primary/5 text-primary hover:bg-primary/10" 
+                                onClick={() => setEditingStudent(s)}
+                              >
+                                Edit
+                              </Button>
+                            </DialogTrigger>
+                          {editingStudent && (
+                            <DialogContent className="rounded-3xl max-w-sm max-h-[90vh] overflow-y-auto">
+                              <DialogHeader>
+                                <DialogTitle>Edit Student: {editingStudent.name}</DialogTitle>
+                              </DialogHeader>
+                              <div className="text-sm p-4 text-center">Please switch to desktop or view in landscape to edit student details fully.</div>
+                            </DialogContent>
+                          )}
+                        </Dialog>
+                        {user.role === 'library-admin' && (
+                          <Button 
+                            variant="ghost" 
+                            size="sm" 
+                            className="rounded-lg font-bold text-xs h-8 text-danger hover:bg-danger/10 hover:text-danger border-none"
+                            onClick={() => setStudentToDelete(s)}
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </Button>
+                        )}
+                      </div>
+                    </div>
+                  ))}
+                  {students.length === 0 && <div className="text-center p-4 text-slate-500 text-sm">No members found</div>}
+                </div>
+              ) : (
+              <Table>
+                <TableHeader>
+                  <TableRow className="hover:bg-transparent border-slate-100">
+                    <TableHead className="text-xs font-bold uppercase tracking-wider">Name</TableHead>
+                    <TableHead className="text-xs font-bold uppercase tracking-wider">Seat</TableHead>
+                    <TableHead className="text-xs font-bold uppercase tracking-wider">Plan</TableHead>
+                    <TableHead className="text-xs font-bold uppercase tracking-wider">Expiry</TableHead>
+                    <TableHead className="text-xs font-bold uppercase tracking-wider">Status</TableHead>
+                    <TableHead className="text-right text-xs font-bold uppercase tracking-wider">Actions</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {paginate(students, peoplePage).map((s) => (
+                    <TableRow key={s.id} className="border-slate-100 hover:bg-slate-50/50">
+                      <TableCell>
+                        <div>
+                          <p className="font-bold text-slate-900">{s.name}</p>
+                          <div className="flex items-center gap-2">
+                            <p className="text-[10px] font-mono bg-slate-100 px-1.5 py-0.5 rounded text-slate-500">{s.studentCustomId || s.id.substring(0, 8)}</p>
+                            <p className="text-xs text-slate-500">{s.phone}</p>
+                          </div>
+                        </div>
+                      </TableCell>
+                      <TableCell>
+                        <Badge variant="outline" className="rounded-lg bg-slate-50 font-bold border-slate-200">#{s.seatNumber}</Badge>
+                      </TableCell>
+                      <TableCell className="capitalize font-medium">{s.planType}</TableCell>
+                      <TableCell className="font-medium">
+                        {s.expiryDate && toJSDate(s.expiryDate) ? format(toJSDate(s.expiryDate)!, 'MMM dd, yyyy') : '--'}
+                      </TableCell>
+                      <TableCell>
+                        <Badge variant={s.status === 'active' ? 'default' : 'destructive'} className="rounded-full px-3 py-0.5 text-[10px] font-bold uppercase">
+                          {s.status}
+                        </Badge>
+                      </TableCell>
+                      <TableCell className="text-right">
+                        <div className="flex items-center justify-end gap-2">
+                          <Dialog open={!!editingStudent} onOpenChange={(open) => !open && setEditingStudent(null)}>
+                            <DialogTrigger render={<Button variant="ghost" size="sm" className="rounded-lg font-bold text-xs h-8" onClick={() => setEditingStudent(s)} />}>
+                              Edit
+                            </DialogTrigger>
+                            {editingStudent && (
+                              <DialogContent className="rounded-3xl">
+                                <DialogHeader>
+                                  <DialogTitle>Edit Student: {editingStudent.name}</DialogTitle>
+                                </DialogHeader>
+                                <div className="grid gap-4 py-4">
+                                  <div className="grid gap-2">
+                                    <Label className={formErrors.name ? "text-red-500 font-bold" : ""}>Name</Label>
+                                    <Input 
+                                      value={editingStudent.name || ''} 
+                                      onChange={e => setEditingStudent({...editingStudent, name: e.target.value})} 
+                                      className={cn("rounded-xl", formErrors.name && "border-red-500")}
+                                    />
+                                    {formErrors.name && <p className="text-[10px] font-bold text-red-500">{formErrors.name}</p>}
+                                  </div>
+                                  <div className="grid gap-2">
+                                    <Label className={formErrors.phone ? "text-red-500 font-bold" : ""}>Phone</Label>
+                                    <Input 
+                                      value={editingStudent.phone || ''} 
+                                      onChange={e => setEditingStudent({...editingStudent, phone: e.target.value})} 
+                                      className={cn("rounded-xl", formErrors.phone && "border-red-500")}
+                                    />
+                                    {formErrors.phone && <p className="text-[10px] font-bold text-red-500">{formErrors.phone}</p>}
+                                  </div>
+                                  <div className="grid gap-2">
+                                    <Label className={formErrors.seatNumber ? "text-red-500 font-bold" : ""}>Seat Number</Label>
+                                    <Select 
+                                      value={editingStudent.seatNumber?.toString() || ""} 
+                                      onValueChange={v => setEditingStudent({...editingStudent, seatNumber: parseInt(v)})}
+                                    >
+                                      <SelectTrigger className={cn("rounded-xl", formErrors.seatNumber && "border-red-500")}>
+                                        <SelectValue />
+                                      </SelectTrigger>
+                                      <SelectContent className="rounded-xl">
+                                        {Array.from({ length: library.totalSeats }).map((_, i) => {
+                                          const seatNum = i + 1;
+                                          const isOccupied = students.some(st => st.seatNumber === seatNum && st.status === 'active' && st.id !== editingStudent.id);
+                                          if (isOccupied) return null;
+                                          return (
+                                            <SelectItem key={seatNum} value={seatNum.toString()}>
+                                              Seat #{seatNum}
+                                            </SelectItem>
+                                          );
+                                        })}
+                                      </SelectContent>
+                                    </Select>
+                                  </div>
+                                  <div className="grid gap-2">
+                                    <Label>Status</Label>
+                                    <Select 
+                                      value={editingStudent.status || ""} 
+                                      onValueChange={(v: any) => setEditingStudent({...editingStudent, status: v})}
+                                    >
+                                      <SelectTrigger className="rounded-xl">
+                                        <SelectValue />
+                                      </SelectTrigger>
+                                      <SelectContent className="rounded-xl">
+                                        <SelectItem value="active">Active</SelectItem>
+                                        <SelectItem value="expired">Expired</SelectItem>
+                                        <SelectItem value="pending">Pending</SelectItem>
+                                      </SelectContent>
+                                    </Select>
+                                  </div>
+                                  <div className="grid gap-2">
+                                    <Label>Plan Type</Label>
+                                    <Select 
+                                      value={editingStudent.planType || ""} 
+                                      onValueChange={(v: any) => setEditingStudent({...editingStudent, planType: v})}
+                                    >
+                                      <SelectTrigger className="rounded-xl">
+                                        <SelectValue />
+                                      </SelectTrigger>
+                                      <SelectContent className="rounded-xl">
+                                        <SelectItem value="monthly">Monthly</SelectItem>
+                                        <SelectItem value="weekly">Weekly</SelectItem>
+                                        <SelectItem value="quarterly">Quarterly</SelectItem>
+                                      </SelectContent>
+                                    </Select>
+                                  </div>
+                                  <div className="grid gap-2">
+                                    <Label>Plan Duration</Label>
+                                    <Select 
+                                      value={editingStudent.planDuration || '6h'} 
+                                      onValueChange={(v: any) => setEditingStudent({...editingStudent, planDuration: v})}
+                                    >
+                                      <SelectTrigger className="rounded-xl">
+                                        <SelectValue />
+                                      </SelectTrigger>
+                                      <SelectContent className="rounded-xl">
+                                        <SelectItem value="6h">6 Hours</SelectItem>
+                                        <SelectItem value="12h">12 Hours</SelectItem>
+                                        <SelectItem value="24h">24 Hours</SelectItem>
+                                      </SelectContent>
+                                    </Select>
+                                  </div>
+                                  <div className="pt-4 border-t border-slate-100">
+                                    <h4 className="text-sm font-bold text-slate-700 mb-4">Renew / Update Details</h4>
+                                    
+                                    <div className="grid grid-cols-2 gap-4 mb-4">
+                                      <div className="grid gap-2">
+                                        <Label className={formErrors.startDate ? "text-red-500 font-bold" : ""}>New Start Date</Label>
+                                        <Input 
+                                          type="date" 
+                                          min={new Date().toISOString().split('T')[0]}
+                                          className={cn("rounded-xl", formErrors.startDate && "border-red-500")}
+                                          value={editingStudent.startDate || ''} 
+                                          onChange={e => setEditingStudent({...editingStudent, startDate: e.target.value})} 
+                                        />
+                                        {formErrors.startDate && <p className="text-[10px] font-bold text-red-500">{formErrors.startDate}</p>}
+                                      </div>
+                                    </div>
+                                    
+                                    <div className="grid grid-cols-2 gap-4">
+                                      <div className="grid gap-2">
+                                        <Label>Renewal Amount (₹)</Label>
+                                        <Input 
+                                          type="number" 
+                                          className="rounded-xl" 
+                                          value={editingStudent.amount === 0 ? '' : editingStudent.amount || ''} 
+                                          onFocus={e => e.target.select()}
+                                          onChange={e => setEditingStudent({...editingStudent, amount: e.target.value === '' ? 0 : parseInt(e.target.value) || 0})} 
+                                          placeholder="Renewal Amount (₹)"
+                                        />
+                                      </div>
+                                      <div className="grid gap-2">
+                                        <Label>Payment Method</Label>
+                                        <Select value={editingStudent.paymentMethod || 'cash'} onValueChange={(v: any) => setEditingStudent({...editingStudent, paymentMethod: v})}>
+                                          <SelectTrigger className="rounded-xl">
+                                            <SelectValue />
+                                          </SelectTrigger>
+                                          <SelectContent className="rounded-xl">
+                                            <SelectItem value="cash">Cash</SelectItem>
+                                            <SelectItem value="online">Online/UPI</SelectItem>
+                                          </SelectContent>
+                                        </Select>
+                                      </div>
+                                    </div>
+                                    <div className="grid gap-2 mt-4">
+                                      <Label>Payment Status</Label>
+                                      <Select value={editingStudent.paymentStatus || 'pending'} onValueChange={(v: any) => setEditingStudent({...editingStudent, paymentStatus: v})}>
+                                        <SelectTrigger className="rounded-xl">
+                                          <SelectValue />
+                                        </SelectTrigger>
+                                        <SelectContent className="rounded-xl">
+                                          <SelectItem value="pending">Pending</SelectItem>
+                                          <SelectItem value="paid">Paid</SelectItem>
+                                        </SelectContent>
+                                      </Select>
+                                    </div>
+                                  </div>
+                                </div>
+                                <DialogFooter>
+                                  <Button onClick={handleUpdateStudent} className="rounded-xl">Save Changes</Button>
+                                </DialogFooter>
+                              </DialogContent>
+                            )}
+                          </Dialog>
+
+                          {user.role === 'library-admin' && (
+                            <Button 
+                              variant="ghost" 
+                              size="sm" 
+                              className="rounded-lg font-bold text-xs h-8 text-danger hover:bg-danger/10 hover:text-danger border-none"
+                              onClick={() => setStudentToDelete(s)}
+                              title="Delete Student"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </Button>
+                          )}
+                        </div>
+                      </TableCell>
+                    </TableRow>
+                  ))}
+                  {students.length === 0 && (
+                    <TableRow>
+                      <TableCell colSpan={6} className="text-center py-8 text-slate-500 font-medium">
+                        No members found
+                      </TableCell>
+                    </TableRow>
+                  )}
+                </TableBody>
+              </Table>
+              )}
+              {students.length > itemsPerPage && (
+                <div className="flex justify-between items-center mt-4">
+                  <Button variant="outline" size="sm" className="rounded-xl h-8" disabled={peoplePage === 1} onClick={() => setPeoplePage(prev => Math.max(1, prev - 1))}>Previous</Button>
+                  <span className="text-xs font-bold text-slate-500">Page {peoplePage} of {Math.ceil(students.length / itemsPerPage)}</span>
+                  <Button variant="outline" size="sm" className="rounded-xl h-8" disabled={peoplePage === Math.ceil(students.length / itemsPerPage)} onClick={() => setPeoplePage(prev => Math.min(Math.ceil(students.length / itemsPerPage), prev + 1))}>Next</Button>
+                </div>
+              )}
+            </CardContent>
+          </Card>
+
+          <Dialog open={!!studentToDelete} onOpenChange={(open) => !open && setStudentToDelete(null)}>
+            <DialogContent className="rounded-3xl">
+              <DialogHeader>
+                <DialogTitle className="text-danger flex items-center gap-2">
+                  <Trash2 className="h-5 w-5" /> Confirm Deletion
+                </DialogTitle>
+                <CardDescription className="text-slate-900 font-semibold pt-2 text-base">
+                  Are you sure you want to delete <span className="text-primary">{studentToDelete?.name}</span>?
+                </CardDescription>
+              </DialogHeader>
+              <div className="py-2">
+                <p className="text-sm text-slate-500 leading-relaxed">
+                  This action is permanent and <span className="font-bold underline">cannot be undone</span>. All records associated with this student will be removed from the directory.
+                </p>
+              </div>
+              <DialogFooter className="gap-2 sm:gap-0">
+                <Button variant="outline" className="rounded-xl font-bold" onClick={() => setStudentToDelete(null)} disabled={isDeleting}>Cancel</Button>
+                <Button 
+                  variant="destructive" 
+                  className="rounded-xl font-bold bg-danger hover:bg-danger/90" 
+                  onClick={handleDeleteStudent}
+                  disabled={isDeleting}
+                >
+                  {isDeleting ? (
+                    <>
+                      <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                      Deleting...
+                    </>
+                  ) : (
+                    'Delete Permanently'
+                  )}
+                </Button>
+              </DialogFooter>
+            </DialogContent>
+          </Dialog>
+        </TabsContent>
+            <TabsContent value="seats">
+          <Card className="border-none shadow-xl">
+            <CardHeader className="flex flex-row items-center justify-between">
+              <div>
+                <CardTitle className="text-lg font-bold">Visual Seat Layout</CardTitle>
+                <CardDescription>Real-time occupancy map</CardDescription>
+              </div>
+              <div className="flex gap-4 text-[10px] font-bold uppercase tracking-wider">
+                <span className="flex items-center gap-2"><div className="h-3 w-3 rounded-sm bg-success/80" /> Free</span>
+                <span className="flex items-center gap-2"><div className="h-3 w-3 rounded-sm bg-danger/80" /> Occupied</span>
+              </div>
+            </CardHeader>
+            <CardContent>
+              <div className="grid grid-cols-5 gap-4 sm:grid-cols-8 md:grid-cols-10 lg:grid-cols-12">
+                {Array.from({ length: library.totalSeats }).map((_, i) => {
+                  const seatNum = i + 1;
+                  const student = students.find(s => s.seatNumber === seatNum && s.status === 'active');
+                  return (
+                    <div 
+                      key={seatNum}
+                      className={`group relative flex aspect-square flex-col items-center justify-center rounded-xl border-2 transition-all hover:scale-110 ${
+                        student 
+                          ? 'border-transparent bg-danger/80 text-white' 
+                          : 'border-transparent bg-success/80 text-white'
+                      }`}
+                    >
+                      <span className="text-xs font-extrabold">{seatNum}</span>
+                      
+                      {student && (
+                        <div className="absolute -top-12 left-1/2 z-20 hidden -translate-x-1/2 rounded-lg bg-slate-900 px-3 py-1.5 text-[10px] font-bold text-white shadow-xl group-hover:block whitespace-nowrap">
+                          {student.name}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            </CardContent>
+          </Card>
+        </TabsContent>
+            <TabsContent value="attendance" className="space-y-6">
+          {overtimeStudents.length > 0 && (
+            <Card className="border-danger/20 shadow-xl bg-danger/5 border-2">
+              <CardHeader className="flex flex-row items-center justify-between pb-2">
+                <div className="flex items-center gap-3">
+                  <div className="p-2 bg-danger/10 rounded-xl">
+                    <AlertTriangle className="h-5 w-5 text-danger" />
+                  </div>
+                  <div>
+                    <CardTitle className="text-lg font-bold text-danger">Overtime / Limit Exceeded</CardTitle>
+                    <CardDescription className="text-danger/70 font-medium">Members currently exceeding their daily hours</CardDescription>
+                  </div>
+                </div>
+                <Badge className="bg-danger text-white border-none animate-pulse">
+                  {overtimeStudents.length} Alert{overtimeStudents.length > 1 ? 's' : ''}
+                </Badge>
+              </CardHeader>
+              <CardContent>
+                <Table>
+                  <TableHeader>
+                    <TableRow className="hover:bg-transparent border-danger/10">
+                      <TableHead className="text-xs font-bold uppercase tracking-wider text-danger/80">Student Name</TableHead>
+                      <TableHead className="text-xs font-bold uppercase tracking-wider text-danger/80">Phone</TableHead>
+                      <TableHead className="text-xs font-bold uppercase tracking-wider text-danger/80">Plan Limit</TableHead>
+                      <TableHead className="text-xs font-bold uppercase tracking-wider text-danger/80">Actual Duration</TableHead>
+                      <TableHead className="text-xs font-bold uppercase tracking-wider text-danger/80 text-right">Exceeded By</TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {overtimeStudents.slice((overtimePage - 1) * overtimePageLimit, overtimePage * overtimePageLimit).map((ov) => (
+                      <TableRow key={ov.id} className="border-danger/10 hover:bg-danger/10">
+                        <TableCell className="font-bold text-slate-900">{ov.name}</TableCell>
+                        <TableCell className="text-slate-600 text-xs">{ov.phone}</TableCell>
+                        <TableCell>
+                          <Badge variant="outline" className="rounded-lg text-[10px] uppercase font-bold border-danger/20 text-danger/70">
+                            {ov.planDuration}
+                          </Badge>
+                        </TableCell>
+                        <TableCell className="font-bold text-slate-800">
+                          {Math.floor(ov.actualDuration / 60)}h {ov.actualDuration % 60}m
+                        </TableCell>
+                        <TableCell className="text-right font-black text-danger">
+                          +{Math.floor(ov.exceededMins / 60)}h {ov.exceededMins % 60}m
+                        </TableCell>
+                      </TableRow>
+                    ))}
+                  </TableBody>
+                </Table>
+                {overtimeStudents.length > overtimePageLimit && (
+                  <div className="flex justify-between items-center mt-4 pt-4 border-t border-danger/10">
+                    <Button variant="ghost" size="sm" className="h-8 rounded-lg text-danger hover:bg-danger/10" disabled={overtimePage === 1} onClick={() => setOvertimePage(p => Math.max(1, p - 1))}>Previous</Button>
+                    <span className="text-[10px] font-bold text-danger/60 uppercase">Page {overtimePage} of {Math.ceil(overtimeStudents.length / overtimePageLimit)}</span>
+                    <Button variant="ghost" size="sm" className="h-8 rounded-lg text-danger hover:bg-danger/10" disabled={overtimePage === Math.ceil(overtimeStudents.length / overtimePageLimit)} onClick={() => setOvertimePage(p => Math.min(Math.ceil(overtimeStudents.length / overtimePageLimit), p + 1))}>Next</Button>
+                  </div>
+                )}
+              </CardContent>
+            </Card>
+          )}
+
+          <div className="flex items-center gap-4 mb-4">
+            <Input 
+              placeholder="Search by student name..." 
+              value={attendanceSearch}
+              onChange={(e) => setAttendanceSearch(e.target.value)}
+              className="max-w-xs rounded-xl"
+            />
+            <Input 
+              type="date"
+              value={attendanceDate}
+              onChange={(e) => setAttendanceDate(e.target.value)}
+              className="max-w-[150px] rounded-xl"
+            />
+            <Select value={attendanceStatusFilter} onValueChange={(v: any) => setAttendanceStatusFilter(v)}>
+              <SelectTrigger className="w-[150px] rounded-xl">
+                <SelectValue placeholder="Status" />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="all">All Status</SelectItem>
+                <SelectItem value="active">Active</SelectItem>
+                <SelectItem value="completed">Completed</SelectItem>
+              </SelectContent>
+            </Select>
+            <Button variant="outline" className="rounded-xl" onClick={() => {
+              const doc = new jsPDF();
+              autoTable(doc, {
+                startY: 20,
+                head: [['Student Name', 'Date', 'Status', 'Duration']],
+                body: attendance.filter(log => {
+                  const student = students.find(s => s.id === log.studentId);
+                  const matchesSearch = student?.name.toLowerCase().includes(attendanceSearch.toLowerCase());
+                  const matchesStatus = attendanceStatusFilter === 'all' || log.status === attendanceStatusFilter;
+                  const matchesDate = attendanceDate === '' || log.dateString === attendanceDate;
+                  return matchesSearch && matchesStatus && matchesDate;
+                }).map(log => {
+                  const student = students.find(s => s.id === log.studentId);
+                  return [
+                    student?.name || 'Unknown',
+                    log.dateString,
+                    log.status,
+                    log.durationMinutes ? formatDuration(log.durationMinutes) : 'N/A'
+                  ];
+                })
+              });
+              doc.save('Attendance_Report.pdf');
+              toast.success('Attendance PDF downloaded!');
+            }}>
+              <FileText className="h-4 w-4 mr-2" /> Export PDF
+            </Button>
+          </div>
+
+          <Card className="border-none shadow-xl">
+            <CardHeader>
+              <CardTitle className="text-lg font-bold">Attendance Logs</CardTitle>
+              <CardDescription>Daily check-in/out records</CardDescription>
+            </CardHeader>
+            <CardContent>
+              {isMobile ? (
+                <div className="grid gap-3">
+                  {paginate(attendance.filter(log => {
+                    const student = students.find(s => s.id === log.studentId);
+                    const matchesSearch = student?.name.toLowerCase().includes(attendanceSearch.toLowerCase()) ?? false;
+                    const matchesStatus = attendanceStatusFilter === 'all' || log.status === attendanceStatusFilter;
+                    const matchesDate = attendanceDate === '' || log.dateString === attendanceDate;
+                    return matchesSearch && matchesStatus && matchesDate;
+                  }).sort((a, b) => {
+                    const timeA = a.loginTime?.toMillis() || 0;
+                    const timeB = b.loginTime?.toMillis() || 0;
+                    return timeB - timeA;
+                  }), attendancePage).map((log) => {
+                    const student = students.find(s => s.id === log.studentId);
+                    const loginDate = log.loginTime?.toDate?.() || null;
+                    const logoutDate = log.logoutTime?.toDate?.() || null;
+                    
+                    return (
+                      <div key={log.id} className="p-3.5 rounded-xl border border-slate-100 bg-white shadow-sm flex flex-col gap-2">
+                        <div className="flex justify-between items-start">
+                          <div>
+                            <div className="font-bold text-sm">{student?.name || 'Unknown'}</div>
+                            <div className="text-xs text-slate-500 mt-0.5">{loginDate ? format(loginDate, 'MMM dd, yyyy') : '...'}</div>
+                          </div>
+                          <div className="flex items-center gap-2">
+                            <Badge variant="outline" className={`rounded-full px-2 py-0.5 text-[9px] font-bold uppercase tracking-wider ${
+                              log.status === 'active' ? 'bg-primary/10 text-primary border-primary/20' : 'bg-slate-50 text-slate-500 border-slate-200'
+                            }`}>
+                              {log.status === 'active' ? 'Active' : 'Completed'}
+                            </Badge>
+                            {log.status === 'active' && (
+                              <Button 
+                                variant="outline" 
+                                size="sm" 
+                                className="h-6 text-[10px] rounded-lg"
+                                onClick={async () => {
+                                  try {
+                                    const logoutTime = new Date();
+                                    const loginTime = log.loginTime ? toJSDate(log.loginTime) : null;
+                                    if (!loginTime) {
+                                      toast.error('Login time not found');
+                                      return;
+                                    }
+                                    const duration = differenceInMinutes(logoutTime, loginTime);
+                                    await updateDoc(doc(db, 'attendance_logs', log.id), {
+                                      logoutTime: logoutTime,
+                                      status: 'completed',
+                                      durationMinutes: duration
+                                    });
+                                    toast.success(`${student?.name || 'Student'} checked out successfully`);
+                                  } catch (e) {
+                                    toast.error('Failed to check-out');
+                                  }
+                                }}
+                              >
+                                Check-out
+                              </Button>
+                            )}
+                          </div>
+                        </div>
+                        <div className="flex justify-between items-center text-xs font-medium text-slate-600 bg-slate-50 p-2 rounded-lg border border-slate-100 mt-1">
+                          <div className="flex flex-col px-2">
+                            <span className="text-[9px] text-slate-400 font-bold uppercase tracking-wider">In</span>
+                            <span>{loginDate ? format(loginDate, 'hh:mm a') : '...'}</span>
+                          </div>
+                          <div className="w-px h-6 bg-slate-200" />
+                          <div className="flex flex-col px-2">
+                            <span className="text-[9px] text-slate-400 font-bold uppercase tracking-wider">Out</span>
+                            <span>{logoutDate ? format(logoutDate, 'hh:mm a') : '--'}</span>
+                          </div>
+                          <div className="w-px h-6 bg-slate-200" />
+                          <div className="flex flex-col px-2 text-right">
+                            <span className="text-[9px] text-slate-400 font-bold uppercase tracking-wider">Duration</span>
+                            <span>
+                              {log.logoutTime ? (
+                                formatDuration(log.durationMinutes || 0)
+                              ) : loginDate ? (
+                                `${formatDuration(differenceInMinutes(new Date(), loginDate))} (Live)`
+                              ) : '--'}
+                            </span>
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+                  {attendance.length === 0 && <div className="text-center p-4 text-slate-500 text-sm">No attendance records found</div>}
+                </div>
+              ) : (
+                <Table>
+                  <TableHeader>
+                    <TableRow className="hover:bg-transparent border-slate-100">
+                      <TableHead className="text-xs font-bold uppercase tracking-wider">Student</TableHead>
+                      <TableHead className="text-xs font-bold uppercase tracking-wider">Date</TableHead>
+                      <TableHead className="text-xs font-bold uppercase tracking-wider">Login</TableHead>
+                      <TableHead className="text-xs font-bold uppercase tracking-wider">Logout</TableHead>
+                      <TableHead className="text-xs font-bold uppercase tracking-wider">Duration</TableHead>
+                      <TableHead className="text-xs font-bold uppercase tracking-wider">Status</TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {paginate(attendance.filter(log => {
+                      const student = students.find(s => s.id === log.studentId);
+                      const matchesSearch = student?.name.toLowerCase().includes(attendanceSearch.toLowerCase()) ?? false;
+                      const matchesStatus = attendanceStatusFilter === 'all' || log.status === attendanceStatusFilter;
+                      const matchesDate = attendanceDate === '' || log.dateString === attendanceDate;
+                      return matchesSearch && matchesStatus && matchesDate;
+                    }).sort((a, b) => {
+                      const timeA = a.loginTime?.toMillis() || 0;
+                      const timeB = b.loginTime?.toMillis() || 0;
+                      return timeB - timeA;
+                    }), attendancePage).map((log) => {
+                      const student = students.find(s => s.id === log.studentId);
+                      const loginDate = log.loginTime?.toDate?.() || null;
+                      const logoutDate = log.logoutTime?.toDate?.() || null;
+                      
+                      return (
+                        <TableRow key={log.id} className="border-slate-100 hover:bg-slate-50/50">
+                          <TableCell className="font-bold text-slate-900">{student?.name || 'Unknown'}</TableCell>
+                          <TableCell className="font-medium">{loginDate ? format(loginDate, 'MMM dd, yyyy') : '...'}</TableCell>
+                          <TableCell className="text-slate-600">{loginDate ? format(loginDate, 'hh:mm a') : '...'}</TableCell>
+                          <TableCell className="text-slate-600">{logoutDate ? format(logoutDate, 'hh:mm a') : '--'}</TableCell>
+                          <TableCell className="text-slate-600">
+                            {log.logoutTime ? (
+                              formatDuration(log.durationMinutes || 0)
+                            ) : loginDate ? (
+                              <span className="flex items-center gap-1.5 text-primary font-bold">
+                                <span className="flex h-1.5 w-1.5 rounded-full bg-primary animate-pulse" />
+                                {formatDuration(differenceInMinutes(new Date(), loginDate))}
+                              </span>
+                            ) : '--'}
+                          </TableCell>
+                          <TableCell>
+                            <div className="flex items-center gap-2">
+                              <Badge variant="outline" className={`rounded-full px-3 py-0.5 text-[10px] font-bold uppercase ${
+                                log.status === 'active' ? 'bg-primary-light text-primary border-primary/10' : 'bg-slate-100 text-slate-500 border-slate-200'
+                              }`}>
+                                {log.status === 'active' ? 'Active' : 'Completed'}
+                              </Badge>
+                              {log.status === 'active' && (
+                                <Button 
+                                  variant="outline" 
+                                  size="sm" 
+                                  className="h-7 text-xs rounded-lg"
+                                  onClick={async () => {
+                                    try {
+                                      const logoutTime = new Date();
+                                      const loginTime = log.loginTime ? toJSDate(log.loginTime) : null;
+                                      if (!loginTime) {
+                                        toast.error('Login time not found');
+                                        return;
+                                      }
+                                      const duration = differenceInMinutes(logoutTime, loginTime);
+                                      await updateDoc(doc(db, 'attendance_logs', log.id), {
+                                        logoutTime: logoutTime,
+                                        status: 'completed',
+                                        durationMinutes: duration
+                                      });
+                                      toast.success(`${student?.name || 'Student'} checked out successfully`);
+                                    } catch (e) {
+                                      toast.error('Failed to check-out');
+                                    }
+                                  }}
+                                >
+                                  Check-out
+                                </Button>
+                              )}
+                            </div>
+                          </TableCell>
+                        </TableRow>
+                      );
+                    })}
+                  </TableBody>
+                </Table>
+              )}
+              {attendance.length > itemsPerPage && (
+                <div className="flex justify-between items-center mt-4">
+                  <Button variant="outline" size="sm" className="rounded-xl h-8" disabled={attendancePage === 1} onClick={() => setAttendancePage(prev => Math.max(1, prev - 1))}>Previous</Button>
+                  <span className="text-xs font-bold text-slate-500">Page {attendancePage} of {Math.ceil(attendance.length / itemsPerPage)}</span>
+                  <Button variant="outline" size="sm" className="rounded-xl h-8" disabled={attendancePage === Math.ceil(attendance.length / itemsPerPage)} onClick={() => setAttendancePage(prev => Math.min(Math.ceil(attendance.length / itemsPerPage), prev + 1))}>Next</Button>
+                </div>
+              )}
+            </CardContent>
+          </Card>
+        </TabsContent>
+          </Tabs>
+        </TabsContent>
+
+        <TabsContent value="inquiry_group">
+          <Tabs value={inquirySubTab} onValueChange={setInquirySubTab} className="w-full">
+            <TabsList className="bg-slate-100 p-1 rounded-xl mb-6 flex flex-wrap h-auto gap-1">
+              <TabsTrigger value="followups" className="rounded-lg font-bold py-2 flex-1 min-w-[120px] flex items-center justify-center gap-2">
+                Follow-ups
+                {inquiries.filter(inq => inq.followUpDate && toJSDate(inq.followUpDate) && isSameDay(toJSDate(inq.followUpDate)!, startOfToday())).length > 0 && (
+                  <span className="flex h-4 w-4 items-center justify-center rounded-full bg-primary text-[10px] text-white">
+                    {inquiries.filter(inq => inq.followUpDate && toJSDate(inq.followUpDate) && isSameDay(toJSDate(inq.followUpDate)!, startOfToday())).length}
+                  </span>
+                )}
+              </TabsTrigger>
+              <TabsTrigger value="inquiries" className="rounded-lg font-bold py-2 flex-1 min-w-[120px]">Inquiries</TabsTrigger>
+            </TabsList>
+            <TabsContent value="followups">
+          <Card className="border-none shadow-xl">
+            <CardHeader className="flex flex-row items-center justify-between">
+              <div>
+                <CardTitle className="text-lg font-bold">Today's Follow-up Tasks</CardTitle>
+                <CardDescription>Contact these people scheduled for today</CardDescription>
+              </div>
+              <Badge className="bg-primary/10 text-primary border-none font-bold">
+                {inquiries.filter(inq => inq.followUpDate && toJSDate(inq.followUpDate) && isSameDay(toJSDate(inq.followUpDate)!, startOfToday())).length} Pending
+              </Badge>
+            </CardHeader>
+            <CardContent>
+              {isMobile ? (
+                <div className="grid gap-3">
+                  {paginate(inquiries.filter(inq => inq.followUpDate && toJSDate(inq.followUpDate) && isSameDay(toJSDate(inq.followUpDate)!, startOfToday())), followupsPage).map((inq) => (
+                    <div key={inq.id} className="p-4 rounded-xl border border-slate-100 bg-white shadow-sm flex flex-col gap-3">
+                      <div className="flex justify-between items-start">
+                        <div>
+                          <p className="font-bold text-slate-900 border-b border-slate-100 pb-1 mb-1">{inq.name}</p>
+                          <p className="text-[10px] text-slate-500 uppercase font-bold">{inq.source}</p>
+                        </div>
+                        <a href={`tel:${inq.phone}`} className="p-2 bg-primary/10 rounded-full text-primary hover:bg-primary/20 transition-colors">
+                          <Phone className="h-4 w-4" />
+                        </a>
+                      </div>
+                      <div className="text-sm bg-slate-50 p-2 rounded-lg border border-slate-100">
+                        <span className="text-[10px] text-slate-400 font-bold uppercase tracking-wider block mb-0.5">Last Note</span>
+                        <span className="text-slate-600 line-clamp-2">{inq.notes || 'No notes'}</span>
+                      </div>
+                      <div className="pt-2 border-t border-slate-50 flex gap-2">
+                        <Button 
+                          size="sm" 
+                          variant="outline" 
+                          className="flex-1 rounded-xl font-bold text-xs h-9 bg-success/5 text-success border-success/10 hover:bg-success hover:text-white"
+                          onClick={() => setInquiryActionModal({ open: true, type: 'convert', inquiry: inq })}
+                        >
+                          Convert
+                        </Button>
+                        <Button 
+                          size="sm" 
+                          variant="outline" 
+                          className="flex-1 rounded-xl font-bold text-xs h-9 bg-primary/5 text-primary border-primary/10 hover:bg-primary hover:text-white"
+                          onClick={() => {
+                            setInquiryActionModal({ open: true, type: 'follow_up', inquiry: inq });
+                            setActionFollowUpDate(format(new Date(), 'yyyy-MM-dd'));
+                          }}
+                        >
+                          New Follow-up
+                        </Button>
+                      </div>
+                    </div>
+                  ))}
+                  {inquiries.filter(inq => inq.followUpDate && toJSDate(inq.followUpDate) && isSameDay(toJSDate(inq.followUpDate)!, startOfToday())).length === 0 && (
+                    <div className="text-center p-6 text-slate-400 text-sm">No follow-ups scheduled for today.</div>
+                  )}
+                  {inquiries.filter(inq => inq.followUpDate && toJSDate(inq.followUpDate) && isSameDay(toJSDate(inq.followUpDate)!, startOfToday())).length > itemsPerPage && (
+                    <div className="flex justify-between items-center mt-2">
+                      <Button variant="outline" size="sm" className="rounded-xl h-8" disabled={followupsPage === 1} onClick={() => setFollowupsPage(prev => Math.max(1, prev - 1))}>Previous</Button>
+                      <span className="text-xs font-bold text-slate-500">Page {followupsPage}</span>
+                      <Button variant="outline" size="sm" className="rounded-xl h-8" disabled={followupsPage === Math.ceil(inquiries.filter(inq => inq.followUpDate && toJSDate(inq.followUpDate) && isSameDay(toJSDate(inq.followUpDate)!, startOfToday())).length / itemsPerPage)} onClick={() => setFollowupsPage(prev => prev + 1)}>Next</Button>
+                    </div>
+                  )}
+                </div>
+              ) : (
+                <Table>
+                  <TableHeader>
+                    <TableRow className="hover:bg-transparent border-slate-100">
+                      <TableHead className="text-xs font-bold uppercase tracking-wider">Name</TableHead>
+                      <TableHead className="text-xs font-bold uppercase tracking-wider">Phone</TableHead>
+                      <TableHead className="text-xs font-bold uppercase tracking-wider">Last Note</TableHead>
+                      <TableHead className="text-right text-xs font-bold uppercase tracking-wider">Actions</TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {paginate(inquiries.filter(inq => inq.followUpDate && toJSDate(inq.followUpDate) && isSameDay(toJSDate(inq.followUpDate)!, startOfToday())), followupsPage).map((inq) => (
+                      <TableRow key={inq.id} className="border-slate-100 hover:bg-slate-50/50">
+                        <TableCell>
+                          <p className="font-bold text-slate-900">{inq.name}</p>
+                          <p className="text-[10px] text-slate-500 uppercase font-bold">{inq.source}</p>
+                        </TableCell>
+                        <TableCell>
+                          <div className="flex items-center gap-2">
+                            <span className="font-medium">{inq.phone}</span>
+                            <a href={`tel:${inq.phone}`} className="p-1.5 bg-primary/10 rounded-lg text-primary hover:bg-primary/20 transition-colors">
+                              <Phone className="h-3.5 w-3.5" />
+                            </a>
+                          </div>
+                        </TableCell>
+                        <TableCell>
+                          <p className="text-xs text-slate-600 truncate max-w-[200px]">{inq.notes || 'No notes'}</p>
+                        </TableCell>
+                        <TableCell className="text-right">
+                          <div className="flex items-center justify-end gap-2">
+                            <Button 
+                              size="sm" 
+                              variant="ghost" 
+                              className="rounded-lg h-8 w-8 p-0 text-slate-400 hover:text-primary"
+                              onClick={() => setInquiryActionModal({ open: true, type: 'view_history', inquiry: inq })}
+                            >
+                              <Clock className="h-4 w-4" />
+                            </Button>
+                            <Button 
+                              size="sm" 
+                              variant="outline" 
+                              className="rounded-xl font-bold text-xs h-8 bg-success/5 text-success border-success/10 hover:bg-success hover:text-white"
+                              onClick={() => setInquiryActionModal({ open: true, type: 'convert', inquiry: inq })}
+                            >
+                              Convert
+                            </Button>
+                            <Button 
+                              size="sm" 
+                              variant="outline" 
+                              className="rounded-xl font-bold text-xs h-8 bg-primary/5 text-primary border-primary/10 hover:bg-primary hover:text-white"
+                              onClick={() => {
+                                setInquiryActionModal({ open: true, type: 'follow_up', inquiry: inq });
+                                setActionFollowUpDate(format(new Date(), 'yyyy-MM-dd'));
+                              }}
+                            >
+                              Follow-up
+                            </Button>
+                          </div>
+                        </TableCell>
+                      </TableRow>
+                    ))}
+                    {inquiries.filter(inq => inq.followUpDate && toJSDate(inq.followUpDate) && isSameDay(toJSDate(inq.followUpDate)!, startOfToday())).length === 0 && (
+                      <TableRow>
+                        <TableCell colSpan={4} className="text-center py-12 text-slate-400">
+                          No follow-ups scheduled for today.
+                        </TableCell>
+                      </TableRow>
+                    )}
+                  </TableBody>
+                </Table>
+              )}
+              {!isMobile && inquiries.filter(inq => inq.followUpDate && toJSDate(inq.followUpDate) && isSameDay(toJSDate(inq.followUpDate)!, startOfToday())).length > itemsPerPage && (
+                <div className="flex justify-between items-center mt-4">
+                  <Button variant="outline" size="sm" className="rounded-xl h-8" disabled={followupsPage === 1} onClick={() => setFollowupsPage(prev => Math.max(1, prev - 1))}>Previous</Button>
+                  <span className="text-xs font-bold text-slate-500">Page {followupsPage} of {Math.ceil(inquiries.filter(inq => inq.followUpDate && toJSDate(inq.followUpDate) && isSameDay(toJSDate(inq.followUpDate)!, startOfToday())).length / itemsPerPage)}</span>
+                  <Button variant="outline" size="sm" className="rounded-xl h-8" disabled={followupsPage === Math.ceil(inquiries.filter(inq => inq.followUpDate && toJSDate(inq.followUpDate) && isSameDay(toJSDate(inq.followUpDate)!, startOfToday())).length / itemsPerPage)} onClick={() => setFollowupsPage(prev => prev + 1)}>Next</Button>
+                </div>
+              )}
+            </CardContent>
+          </Card>
+        </TabsContent>
+            <TabsContent value="inquiries">
+          <Card className="border-none shadow-xl">
+            <CardHeader className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+              <div>
+                <CardTitle className="text-lg font-bold">Inquiry Management</CardTitle>
+                <CardDescription>Track potential students</CardDescription>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <Button 
+                  variant="outline" 
+                  size="sm" 
+                  className="rounded-xl font-bold"
+                  onClick={() => {
+                    const link = `${window.location.origin}/inquiry/${library.id}`;
+                    navigator.clipboard.writeText(link);
+                    toast.success('Public inquiry link copied to clipboard');
+                  }}
+                >
+                  <Copy className="mr-2 h-4 w-4" /> Copy Form Link
+                </Button>
+                <Dialog open={isAddingInquiry} onOpenChange={setIsAddingInquiry}>
+                  <DialogTrigger asChild>
+                    <Button className="rounded-xl font-bold shadow-lg shadow-primary/20">
+                      <Plus className="mr-2 h-4 w-4" /> New Inquiry
+                    </Button>
+                  </DialogTrigger>
+                  <DialogContent className="sm:max-w-[425px]">
+                    <DialogHeader>
+                      <DialogTitle>Add New Inquiry</DialogTitle>
+                    </DialogHeader>
+                    <div className="grid gap-4 py-4">
+                      <div className="grid gap-2">
+                        <Label htmlFor="inq-name" className={formErrors.inqName ? "text-red-500 font-bold" : "font-semibold"}>Full Name</Label>
+                        <Input 
+                          id="inq-name" 
+                          className={cn("rounded-xl", formErrors.inqName && "border-red-500 focus-visible:ring-red-500")}
+                          value={newInquiry.name} 
+                          onChange={e => setNewInquiry({...newInquiry, name: e.target.value})} 
+                        />
+                        {formErrors.inqName && <p className="text-[10px] font-bold text-red-500">{formErrors.inqName}</p>}
+                      </div>
+                      <div className="grid gap-2">
+                        <Label htmlFor="inq-phone" className={formErrors.inqPhone ? "text-red-500 font-bold" : "font-semibold"}>Phone Number</Label>
+                        <Input 
+                          id="inq-phone" 
+                          className={cn("rounded-xl", formErrors.inqPhone && "border-red-500 focus-visible:ring-red-500")}
+                          value={newInquiry.phone} 
+                          onChange={e => setNewInquiry({...newInquiry, phone: e.target.value})} 
+                        />
+                        {formErrors.inqPhone && <p className="text-[10px] font-bold text-red-500">{formErrors.inqPhone}</p>}
+                      </div>
+                      <div className="grid gap-2">
+                        <Label htmlFor="inq-source">Source</Label>
+                        <Select value={newInquiry.source} onValueChange={v => setNewInquiry({...newInquiry, source: v})}>
+                          <SelectTrigger>
+                            <SelectValue placeholder="Select source" />
+                          </SelectTrigger>
+                          <SelectContent>
+                            <SelectItem value="walk-in">Walk-in</SelectItem>
+                            <SelectItem value="google">Google/Online</SelectItem>
+                            <SelectItem value="referral">Referral</SelectItem>
+                            <SelectItem value="social">Social Media</SelectItem>
+                          </SelectContent>
+                        </Select>
+                      </div>
+                      <div className="grid gap-2">
+                        <Label htmlFor="inq-followup" className="font-bold flex items-center justify-between">
+                          Follow-up Date 
+                          <span className="text-[10px] text-slate-400 uppercase font-bold tracking-wider">Optional</span>
+                        </Label>
+                        <div className="relative group">
+                          <Input 
+                            id="inq-followup" 
+                            type="date" 
+                            className="rounded-xl h-11 bg-slate-50 border-slate-200 focus:bg-white transition-all appearance-none"
+                            style={{ WebkitAppearance: 'none' }}
+                            onChange={e => setNewInquiry({...newInquiry, followUpDate: e.target.value ? new Date(e.target.value) : undefined})} 
+                          />
+                        </div>
+                      </div>
+                    </div>
+                    <DialogFooter>
+                      <Button variant="outline" onClick={() => setIsAddingInquiry(false)}>Cancel</Button>
+                      <Button onClick={handleAddInquiry}>Save Inquiry</Button>
+                    </DialogFooter>
+                  </DialogContent>
+                </Dialog>
+              </div>
+            </CardHeader>
+            <CardContent className="space-y-4">
+              <div className="flex flex-wrap items-center gap-4 bg-slate-50 p-3 rounded-xl border border-slate-100">
+                <div className="flex items-center gap-2">
+                  <Filter className="h-4 w-4 text-slate-400" />
+                  <span className="text-xs font-bold text-slate-500 uppercase">Filters:</span>
+                </div>
+                <div className="flex gap-1">
+                  {(['all', 'today', 'week', 'month'] as const).map((f) => (
+                    <Button 
+                      key={f} 
+                      variant={inquiryFilter === f ? 'default' : 'ghost'} 
+                      size="sm" 
+                      onClick={() => setInquiryFilter(f)}
+                      className="rounded-lg text-xs font-bold h-8 capitalize"
+                    >
+                      {f}
+                    </Button>
+                  ))}
+                </div>
+                <div className="h-4 w-[1px] bg-slate-200" />
+                <Select value={inquiryStatusFilter} onValueChange={(v: any) => setInquiryStatusFilter(v)}>
+                  <SelectTrigger className="w-[130px] h-8 text-xs font-bold rounded-lg bg-white border-slate-200">
+                    <SelectValue placeholder="Status" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="all">All Status</SelectItem>
+                    <SelectItem value="pending">Pending</SelectItem>
+                    <SelectItem value="converted">Converted</SelectItem>
+                    <SelectItem value="rejected">Rejected</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+
+              <Table>
+                <TableHeader className={isMobile ? "hidden" : ""}>
+                  <TableRow className="hover:bg-transparent border-slate-100">
+                    <TableHead className="text-xs font-bold uppercase tracking-wider">Name</TableHead>
+                    <TableHead className="text-xs font-bold uppercase tracking-wider">Phone</TableHead>
+                    <TableHead className="text-xs font-bold uppercase tracking-wider">Status</TableHead>
+                    <TableHead className="text-xs font-bold uppercase tracking-wider">Follow-up</TableHead>
+                    <TableHead className="text-xs font-bold uppercase tracking-wider">Date</TableHead>
+                    <TableHead className="text-right text-xs font-bold uppercase tracking-wider">Actions</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {(() => {
+                    const filteredInqList = inquiries
+                      .filter(inq => {
+                        if (inquiryStatusFilter !== 'all' && inq.status !== inquiryStatusFilter) return false;
+                        
+                        const date = inq.createdAt ? toJSDate(inq.createdAt) : null;
+                        if (!date) return true;
+                        if (inquiryFilter === 'today') return isSameDay(date, startOfToday());
+                        if (inquiryFilter === 'week') return isWithinInterval(date, { start: startOfWeek(new Date()), end: endOfWeek(new Date()) });
+                        if (inquiryFilter === 'month') return isWithinInterval(date, { start: startOfMonth(new Date()), end: endOfMonth(new Date()) });
+                        return true;
+                      })
+                      .sort((a, b) => (b.createdAt?.toMillis() || 0) - (a.createdAt?.toMillis() || 0));
+                    
+                    if (isMobile) {
+                      return (
+                        <TableRow>
+                          <TableCell colSpan={6} className="p-0">
+                            <div className="grid gap-4 w-full">
+                              {paginate(filteredInqList, inquiriesPage).map((inq) => (
+                                <div key={inq.id} className="p-4 rounded-xl border border-slate-100 bg-white shadow-sm flex flex-col gap-3">
+                                  <div className="flex justify-between items-start">
+                                    <div>
+                                      <p className="font-bold text-slate-900 border-b border-slate-100 pb-1 mb-1">{inq.name}</p>
+                                      <p className="text-[10px] text-slate-500 uppercase font-bold">{inq.source}</p>
+                                    </div>
+                                    <div className="flex flex-col items-end gap-1">
+                                      <Badge variant="outline" className={`rounded-full px-2 py-0.5 text-[9px] font-bold uppercase ${
+                                        inq.status === 'converted' ? 'bg-success/5 text-success border-success/10' :
+                                        inq.status === 'rejected' ? 'bg-danger/5 text-danger border-danger/10' :
+                                        'bg-orange-50 text-orange-600 border-orange-100'
+                                      }`}>
+                                        {inq.status || 'pending'}
+                                      </Badge>
+                                      <a href={`tel:${inq.phone}`} className="flex items-center gap-1 text-[10px] font-bold text-primary bg-primary/10 px-2 py-1 rounded-full">
+                                        <Phone className="h-3 w-3" /> Call
+                                      </a>
+                                    </div>
+                                  </div>
+                                  <div className="flex justify-between items-center text-xs font-medium text-slate-600 bg-slate-50 p-2.5 rounded-lg border border-slate-100">
+                                    <div className="flex flex-col gap-0.5 px-2">
+                                      <span className="text-[9px] text-slate-400 font-bold uppercase tracking-wider">Date</span>
+                                      <span>{inq.createdAt ? format(toJSDate(inq.createdAt)!, 'MMM dd') : '...'}</span>
+                                    </div>
+                                    <div className="w-px h-8 bg-slate-200" />
+                                    <div className="flex flex-col gap-0.5 px-2">
+                                      <span className="text-[9px] text-slate-400 font-bold uppercase tracking-wider">Follow-up</span>
+                                      {inq.followUpDate ? (
+                                        <span className={inq.followUpDate && toJSDate(inq.followUpDate) && isSameDay(toJSDate(inq.followUpDate)!, startOfToday()) ? 'text-primary' : ''}>
+                                          {inq.followUpDate && toJSDate(inq.followUpDate) ? format(toJSDate(inq.followUpDate)!, 'MMM dd') : '--'}
+                                        </span>
+                                      ) : (
+                                        <span className="text-slate-400">None</span>
+                                      )}
+                                    </div>
+                                  </div>
+                                  <div className="flex items-center justify-end gap-1 pt-2 border-t border-slate-50">
+                                    <Button 
+                                      size="sm" 
+                                      variant="ghost" 
+                                      className="h-8 w-8 p-0 rounded-lg text-slate-400 hover:text-primary"
+                                      onClick={() => setInquiryActionModal({ open: true, type: 'view_history', inquiry: inq })}
+                                    >
+                                      <Clock className="h-4 w-4" />
+                                    </Button>
+
+                                    <Button 
+                                      size="sm" 
+                                      variant="ghost" 
+                                      className="h-8 w-8 p-0 rounded-lg text-slate-400 hover:text-success"
+                                      onClick={() => setInquiryActionModal({ open: true, type: 'convert', inquiry: inq })}
+                                    >
+                                      <CheckCircle2 className="h-4 w-4" />
+                                    </Button>
+
+                                    <Button 
+                                      size="sm" 
+                                      variant="ghost" 
+                                      className="h-8 w-8 p-0 rounded-lg text-slate-400 hover:text-amber-600"
+                                      onClick={() => {
+                                        setInquiryActionModal({ open: true, type: 'follow_up', inquiry: inq });
+                                        setActionFollowUpDate(inq.followUpDate ? format(toJSDate(inq.followUpDate)!, 'yyyy-MM-dd') : format(new Date(), 'yyyy-MM-dd'));
+                                      }}
+                                    >
+                                      <Calendar className="h-4 w-4" />
+                                    </Button>
+
+                                    <Button 
+                                      size="sm" 
+                                      variant="ghost" 
+                                      className="h-8 w-8 p-0 rounded-lg text-slate-400 hover:text-danger"
+                                      onClick={() => setInquiryActionModal({ open: true, type: 'reject', inquiry: inq })}
+                                    >
+                                      <XCircle className="h-4 w-4" />
+                                    </Button>
+                                  </div>
+                                </div>
+                              ))}
+                              {filteredInqList.length === 0 && (
+                                <div className="text-center p-6 text-slate-400 text-sm">
+                                  No inquiries found matching your filters.
+                                </div>
+                              )}
+                              {filteredInqList.length > itemsPerPage && (
+                                <div className="flex justify-between items-center mt-2">
+                                  <Button variant="outline" size="sm" className="rounded-xl h-8" disabled={inquiriesPage === 1} onClick={() => setInquiriesPage(prev => Math.max(1, prev - 1))}>Previous</Button>
+                                  <span className="text-xs font-bold text-slate-500">Page {inquiriesPage}</span>
+                                  <Button variant="outline" size="sm" className="rounded-xl h-8" disabled={inquiriesPage === Math.ceil(filteredInqList.length / itemsPerPage)} onClick={() => setInquiriesPage(prev => prev + 1)}>Next</Button>
+                                </div>
+                              )}
+                            </div>
+                          </TableCell>
+                        </TableRow>
+                      );
+                    }
+
+                    return (
+                      <>
+                        {paginate(filteredInqList, inquiriesPage).map((inq) => (
+                          <TableRow key={inq.id} className="border-slate-100 hover:bg-slate-50/50">
+                            <TableCell>
+                              <div>
+                                <p className="font-bold text-slate-900">{inq.name}</p>
+                                <p className="text-[10px] text-slate-500 uppercase font-bold">{inq.source}</p>
+                              </div>
+                            </TableCell>
+                            <TableCell>
+                              <div className="flex items-center gap-2">
+                                <span className="font-medium">{inq.phone}</span>
+                                <a href={`tel:${inq.phone}`} className="p-1.5 bg-primary/10 rounded-lg text-primary hover:bg-primary/20 transition-colors">
+                                  <Phone className="h-3.5 w-3.5" />
+                                </a>
+                              </div>
+                            </TableCell>
+                            <TableCell>
+                              <Badge variant="outline" className={`rounded-full px-3 py-0.5 text-[10px] font-bold uppercase ${
+                                inq.status === 'converted' ? 'bg-success/5 text-success border-success/10' :
+                                inq.status === 'rejected' ? 'bg-danger/5 text-danger border-danger/10' :
+                                'bg-orange-50 text-orange-600 border-orange-100'
+                              }`}>
+                                {inq.status || 'pending'}
+                              </Badge>
+                            </TableCell>
+                            <TableCell>
+                              {inq.followUpDate ? (
+                                <div className={`flex items-center gap-1.5 text-xs font-bold ${toJSDate(inq.followUpDate) && isSameDay(toJSDate(inq.followUpDate)!, startOfToday()) ? 'text-primary' : 'text-slate-500'}`}>
+                                  <Clock className="h-3.5 w-3.5" />
+                                  {format(toJSDate(inq.followUpDate)!, 'MMM dd')}
+                                </div>
+                              ) : (
+                                <span className="text-xs text-slate-300">No follow-up</span>
+                              )}
+                            </TableCell>
+                            <TableCell className="text-slate-500 text-xs">{inq.createdAt && toJSDate(inq.createdAt) ? format(toJSDate(inq.createdAt)!, 'MMM dd, yyyy') : '...'}</TableCell>
+                            <TableCell className="text-right">
+                              <div className="flex items-center justify-end gap-1">
+                                {inq.status !== 'converted' ? (
+                                  <>
+                                    <Button 
+                                      size="sm" 
+                                      variant="ghost" 
+                                      className="h-8 w-8 p-0 rounded-lg text-slate-400 hover:text-primary"
+                                      onClick={() => setInquiryActionModal({ open: true, type: 'view_history', inquiry: inq })}
+                                    >
+                                      <Clock className="h-4 w-4" />
+                                    </Button>
+
+                                    <Button 
+                                      size="sm" 
+                                      variant="ghost" 
+                                      className="h-8 w-8 p-0 rounded-lg text-slate-400 hover:text-success"
+                                      onClick={() => setInquiryActionModal({ open: true, type: 'convert', inquiry: inq })}
+                                    >
+                                      <CheckCircle2 className="h-4 w-4" />
+                                    </Button>
+
+                                    <Button 
+                                      size="sm" 
+                                      variant="ghost" 
+                                      className="h-8 w-8 p-0 rounded-lg text-slate-400 hover:text-amber-600"
+                                      onClick={() => {
+                                        setInquiryActionModal({ open: true, type: 'follow_up', inquiry: inq });
+                                        setActionFollowUpDate(inq.followUpDate ? format(toJSDate(inq.followUpDate)!, 'yyyy-MM-dd') : format(new Date(), 'yyyy-MM-dd'));
+                                      }}
+                                    >
+                                      <Calendar className="h-4 w-4" />
+                                    </Button>
+
+                                    <Button 
+                                      size="sm" 
+                                      variant="ghost" 
+                                      className="h-8 w-8 p-0 rounded-lg text-slate-400 hover:text-danger"
+                                      onClick={() => setInquiryActionModal({ open: true, type: 'reject', inquiry: inq })}
+                                    >
+                                      <XCircle className="h-4 w-4" />
+                                    </Button>
+                                  </>
+                                ) : (
+                                  <Button 
+                                    size="sm" 
+                                    variant="ghost" 
+                                    className="h-8 w-8 p-0 rounded-lg text-slate-400"
+                                    onClick={() => setInquiryActionModal({ open: true, type: 'view_history', inquiry: inq })}
+                                  >
+                                    <Clock className="h-4 w-4" />
+                                  </Button>
+                                )}
+                              </div>
+                            </TableCell>
+                          </TableRow>
+                        ))}
+                        {filteredInqList.length === 0 && (
+                          <TableRow>
+                            <TableCell colSpan={6} className="text-center py-12 text-slate-400">
+                              No inquiries found matching your filters.
+                            </TableCell>
+                          </TableRow>
+                        )}
+                        {!isMobile && filteredInqList.length > itemsPerPage && (
+                          <TableRow>
+                            <TableCell colSpan={6}>
+                              <div className="flex justify-between items-center w-full py-2">
+                                <Button variant="outline" size="sm" className="rounded-xl h-8" disabled={inquiriesPage === 1} onClick={() => setInquiriesPage(prev => Math.max(1, prev - 1))}>Previous</Button>
+                                <span className="text-xs font-bold text-slate-500">Page {inquiriesPage} of {Math.ceil(filteredInqList.length / itemsPerPage)}</span>
+                                <Button variant="outline" size="sm" className="rounded-xl h-8" disabled={inquiriesPage === Math.ceil(filteredInqList.length / itemsPerPage)} onClick={() => setInquiriesPage(prev => prev + 1)}>Next</Button>
+                              </div>
+                            </TableCell>
+                          </TableRow>
+                        )}
+                      </>
+                    );
+                  })()}
+                </TableBody>
+              </Table>
+            </CardContent>
+          </Card>
+        </TabsContent>
+          </Tabs>
+        </TabsContent>
+
+        <TabsContent value="payments" className="space-y-6">
+          <Tabs value={expenseSubTab} onValueChange={setExpenseSubTab} className="w-full">
+            <TabsList className="bg-slate-100 p-1.5 rounded-2xl mb-8 flex flex-wrap h-auto gap-1.5 shadow-inner">
+              <TabsTrigger value="platform_fees" className="rounded-xl font-bold py-2.5 flex-1 min-w-[140px] lg:min-w-0 data-[state=active]:bg-white data-[state=active]:shadow-sm">Platform Fees</TabsTrigger>
+              <TabsTrigger value="platform_revenue" className="rounded-xl font-bold py-2.5 flex-1 min-w-[140px] lg:min-w-0 data-[state=active]:bg-white data-[state=active]:shadow-sm">Platform Revenue</TabsTrigger>
+              <TabsTrigger value="expenses_profit" className="rounded-xl font-bold py-2.5 w-full lg:w-auto lg:flex-1 data-[state=active]:bg-white data-[state=active]:shadow-sm">Expenses & Profit</TabsTrigger>
+            </TabsList>
+
+            <TabsContent value="platform_fees" className="space-y-6">
+              {myInvoices.length > 0 && (
+                <Card className="border-none shadow-xl bg-orange-50/50">
+                  <CardHeader>
+                    <CardTitle className="text-lg font-bold">Platform Invoices</CardTitle>
+                    <CardDescription>Your billing history for LibStack SaaS platform</CardDescription>
+                  </CardHeader>
+                  <CardContent>
+                    {isMobile ? (
+                      <div className="space-y-4">
+                        {myInvoices.sort((a,b) => (b.createdAt?.toMillis() || 0) - (a.createdAt?.toMillis() || 0)).map(inv => (
+                          <div key={inv.id} className="p-4 rounded-xl border border-slate-100 bg-white/50 shadow-sm space-y-3">
+                            <div className="flex justify-between items-center">
+                              <div className="font-bold flex items-center gap-2">
+                                {inv.billingMonth}
+                                {inv.version && inv.version > 1 && (
+                                  <Badge variant="outline" className="text-[10px] bg-amber-50 text-amber-700 border-amber-200">Updated</Badge>
+                                )}
+                              </div>
+                              <Badge variant={inv.status === 'paid' ? 'default' : 'outline'} className={inv.status === 'pending' ? 'border-orange-500 text-orange-600' : ''}>
+                                {inv.status}
+                              </Badge>
+                            </div>
+                            <div className="flex justify-between items-center text-sm">
+                              <div className="flex flex-col">
+                                <span className="text-[10px] text-slate-400 font-bold uppercase">Active Seats</span>
+                                <span className="font-medium text-slate-700">{Number(inv.activeStudentCount || 0).toFixed(2).replace(/\.00$/, '')}</span>
+                              </div>
+                              <div className="flex flex-col items-end">
+                                <span className="text-[10px] text-slate-400 font-bold uppercase">Amount</span>
+                                <span className={`font-bold text-lg ${inv.version && inv.version > 1 ? 'text-amber-600' : 'text-slate-900'}`}>₹{roundVal(inv.finalAmount)}</span>
+                              </div>
+                            </div>
+                            {inv.status === 'paid' && inv.paidAt && (
+                              <p className="text-[10px] text-slate-500 font-bold italic">
+                                Paid on {format(toJSDate(inv.paidAt)!, 'dd MMM yyyy')}
+                              </p>
+                            )}
+                            <div className="flex gap-2 pt-2 border-t border-slate-100">
+                              <Button 
+                                size="sm" 
+                                variant="outline" 
+                                onClick={() => downloadInvoicePDF(inv, library)}
+                                className="flex-1 h-9 gap-2 rounded-lg text-slate-600 border-slate-200 font-bold"
+                              >
+                                <EyeIcon className="h-4 w-4" />
+                                View
+                              </Button>
+                              {inv.status === 'pending' && isAdmin && (
+                                <Button 
+                                  size="sm" 
+                                  onClick={() => setPayingInvoice(inv)}
+                                  className="flex-1 rounded-lg font-bold bg-primary h-9"
+                                >
+                                  Pay Now
+                                </Button>
+                              )}
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    ) : (
+                      <Table>
+                        <TableHeader>
+                          <TableRow>
+                            <TableHead>Billing Month</TableHead>
+                            <TableHead className="text-center">Active Seats</TableHead>
+                            <TableHead>Amount</TableHead>
+                            <TableHead>Status</TableHead>
+                            <TableHead className="text-right">Action</TableHead>
+                          </TableRow>
+                        </TableHeader>
+                        <TableBody>
+                          {myInvoices.sort((a,b) => (b.createdAt?.toMillis() || 0) - (a.createdAt?.toMillis() || 0)).map(inv => (
+                            <TableRow key={inv.id}>
+                              <TableCell className="font-bold flex items-center gap-2">
+                                {inv.billingMonth}
+                                {inv.version && inv.version > 1 && (
+                                  <Badge variant="outline" className="text-[10px] bg-amber-50 text-amber-700 border-amber-200">Updated</Badge>
+                                )}
+                              </TableCell>
+                              <TableCell className="text-center">{Number(inv.activeStudentCount || 0).toFixed(2).replace(/\.00$/, '')}</TableCell>
+                              <TableCell className={`font-bold ${inv.version && inv.version > 1 ? 'text-amber-600' : ''}`}>
+                                ₹{roundVal(inv.finalAmount)}
+                              </TableCell>
+                              <TableCell>
+                                <Badge variant={inv.status === 'paid' ? 'default' : 'outline'} className={inv.status === 'pending' ? 'border-orange-500 text-orange-600' : ''}>
+                                  {inv.status}
+                                </Badge>
+                              </TableCell>
+                              <TableCell className="text-right flex items-center justify-end gap-2">
+                                <Button 
+                                  size="sm" 
+                                  variant="ghost" 
+                                  onClick={() => downloadInvoicePDF(inv, library)}
+                                  className="h-8 px-2 flex items-center gap-2 text-slate-500 hover:text-primary"
+                                >
+                                  <EyeIcon className="h-4 w-4" />
+                                  <span className="hidden sm:inline">View</span>
+                                </Button>
+                                {inv.status === 'pending' ? (
+                                  isAdmin ? (
+                                    <Button 
+                                      size="sm" 
+                                      onClick={() => setPayingInvoice(inv)}
+                                      className="rounded-xl font-bold bg-primary shadow-sm hover:shadow-md transition-all h-8 px-4"
+                                    >
+                                      Pay ₹{roundVal(inv.finalAmount)}
+                                    </Button>
+                                  ) : (
+                                    <Badge variant="outline" className="text-orange-600 border-orange-200">Pending</Badge>
+                                  )
+                                ) : (
+                                  <div className="flex items-center gap-2">
+                                    <span className="text-xs text-slate-500 font-bold whitespace-nowrap">Paid on {inv.paidAt && toJSDate(inv.paidAt) ? format(toJSDate(inv.paidAt)!, 'dd/MM/yy') : '--'}</span>
+                                  </div>
+                                )}
+                              </TableCell>
+                            </TableRow>
+                          ))}
+                        </TableBody>
+                      </Table>
+                    )}
+                  </CardContent>
+                </Card>
+              )}
+            </TabsContent>
+
+            <TabsContent value="platform_revenue" className="space-y-6">
+              <div className="grid gap-6 sm:grid-cols-2 lg:grid-cols-4">
+                <Card className="border-none shadow-xl">
+                  <CardHeader className="flex flex-row items-center justify-between pb-2">
+                    <CardTitle className="text-xs font-bold uppercase tracking-wider text-slate-500">Collected Revenue</CardTitle>
+                    <CheckCircle2 className="h-4 w-4 text-success" />
+                  </CardHeader>
+                  <CardContent>
+                    <div className="text-3xl font-extrabold text-success">
+                      ₹{roundVal(bills.filter(b => b.status === 'paid').reduce((sum, b) => sum + b.amount, 0)).toLocaleString()}
+                    </div>
+                  </CardContent>
+                </Card>
+                <Card className="border-none shadow-xl">
+                  <CardHeader className="flex flex-row items-center justify-between pb-2">
+                    <CardTitle className="text-xs font-bold uppercase tracking-wider text-slate-500">Pending Dues</CardTitle>
+                    <AlertTriangle className="h-4 w-4 text-orange-500" />
+                  </CardHeader>
+                  <CardContent>
+                    <div className="text-3xl font-extrabold text-orange-500">
+                      ₹{roundVal(bills.filter(b => b.status === 'pending').reduce((sum, b) => sum + b.amount, 0)).toLocaleString()}
+                    </div>
+                  </CardContent>
+                </Card>
+                <Card className="border-none shadow-xl">
+                  <CardHeader className="flex flex-row items-center justify-between pb-2">
+                    <CardTitle className="text-xs font-bold uppercase tracking-wider text-slate-500">Verifying</CardTitle>
+                    <ShieldCheck className="h-4 w-4 text-blue-500" />
+                  </CardHeader>
+                  <CardContent>
+                    <div className="text-3xl font-extrabold text-blue-500">
+                      {bills.filter(b => b.status === 'verifying').length}
+                    </div>
+                  </CardContent>
+                </Card>
+                <Card className="border-none shadow-xl">
+                  <CardHeader className="flex flex-row items-center justify-between pb-2">
+                    <CardTitle className="text-xs font-bold uppercase tracking-wider text-slate-500">Total Bills</CardTitle>
+                    <Receipt className="h-4 w-4 text-primary" />
+                  </CardHeader>
+                  <CardContent>
+                    <div className="text-3xl font-extrabold">{bills.length}</div>
+                  </CardContent>
+                </Card>
+              </div>
+
+              <Card className="border-none shadow-xl">
+                <CardHeader className="flex flex-col md:flex-row md:items-center justify-between gap-4">
+                  <div>
+                    <CardTitle>Billing & Payments</CardTitle>
+                    <CardDescription>Manage all student payments</CardDescription>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Select value={filterStatus} onValueChange={(v: any) => setFilterStatus(v)}>
+                      <SelectTrigger className="w-[140px] rounded-xl"><SelectValue placeholder="Status" /></SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="all">All Status</SelectItem>
+                        <SelectItem value="pending">Pending</SelectItem>
+                        <SelectItem value="paid">Paid</SelectItem>
+                        <SelectItem value="verifying">Verifying</SelectItem>
+                      </SelectContent>
+                    </Select>
+                    {filterStatus !== 'all' && (
+                      <Button variant="ghost" onClick={() => setFilterStatus('all')} className="h-10 rounded-xl px-2">Clear</Button>
+                    )}
+                  </div>
+                  {isAdmin && (
+                    <div className="flex flex-col md:flex-row items-stretch md:items-center gap-2 w-full md:w-auto">
+                      <Button 
+                        className="gap-2 rounded-xl bg-slate-900 text-white h-11 px-6 font-bold shadow-lg shadow-slate-900/10 w-full md:w-auto"
+                        onClick={handleGenerateMonthlyBills}
+                        disabled={isProcessing}
+                      >
+                        {isProcessing ? <Loader2 className="h-4 w-4 animate-spin" /> : <Receipt className="h-4 w-4" />}
+                        Generate Monthly Bills
+                      </Button>
+                      <Button 
+                        variant="outline" 
+                        className="gap-2 rounded-xl h-11 px-6 font-bold w-full md:w-auto border-slate-200"
+                        onClick={() => {
+                          const pendingCount = bills.filter(b => b.status === 'pending').length;
+                          if (pendingCount === 0) return toast.info('No pending bills found');
+                          toast.success(`Sent reminders for ${pendingCount} pending bills.`);
+                        }}
+                      >
+                        Send Reminders to All Pending
+                      </Button>
+                    </div>
+                  )}
+                </CardHeader>
+                <CardContent>
+                  {(() => {
+                    const filteredBills = bills.filter(bill => {
+                      return filterStatus === 'all' || bill.status === filterStatus;
+                    }).sort((a, b) => (b.createdAt?.toMillis() || 0) - (a.createdAt?.toMillis() || 0));
+
+                    return (
+                      <>
+                        {isMobile ? (
+                          <div className="space-y-4">
+                            {paginate(filteredBills, paymentsPage).map((bill) => {
+                              const student = students.find(s => s.uid === bill.studentUid || s.id === bill.studentUid);
+                              return (
+                                <div key={bill.id} className="p-4 rounded-xl border border-slate-100 bg-white/50 shadow-sm space-y-3">
+                                  <div className="flex justify-between items-start">
+                                    <div>
+                                      <h3 className="font-bold text-slate-900">{student?.name || 'Unknown'}</h3>
+                                      <p className="text-xs text-slate-500">{student?.phone || 'No phone'}</p>
+                                    </div>
+                                    <Badge variant="outline" className={`rounded-full px-3 py-0.5 text-[10px] font-bold uppercase ${
+                                      bill.status === 'paid' ? 'bg-success/5 text-success border-success/10' :
+                                      bill.status === 'verifying' ? 'bg-blue-50 text-blue-600 border-blue-100' :
+                                      'bg-orange-50 text-orange-600 border-orange-100'
+                                    }`}>
+                                      {bill.status}
+                                    </Badge>
+                                  </div>
+                                  <div className="flex justify-between items-center py-2 border-y border-slate-50">
+                                    <div className="flex flex-col">
+                                      <span className="text-[10px] text-slate-400 font-bold uppercase">Amount</span>
+                                      <span className="font-bold text-slate-900">₹{roundVal(bill.amount)}</span>
+                                    </div>
+                                    <div className="flex flex-col items-end">
+                                      <span className="text-[10px] text-slate-400 font-bold uppercase">Date</span>
+                                      <span className="text-xs text-slate-600">{bill.createdAt && toJSDate(bill.createdAt) ? format(toJSDate(bill.createdAt)!, 'MMM dd, yyyy') : '--'}</span>
+                                    </div>
+                                  </div>
+                                  <div className="flex flex-wrap gap-2 pt-1">
+                                    {bill.status === 'pending' && (
+                                      <Button size="sm" variant="outline" className="flex-1 h-9 rounded-lg text-primary border-primary/20 font-bold"
+                                        onClick={() => {
+                                          if (student?.phone) window.open(`https://wa.me/91${student.phone}?text=Hi%20${student.name},%20your%20library%20payment%20of%20Rs.${roundVal(bill.amount)}%20is%20pending.%20Please%20pay%20via%20the%20app.`, '_blank');
+                                          else toast.error('No phone number found');
+                                        }}
+                                      >Reminder</Button>
+                                    )}
+                                    {bill.status === 'verifying' && canManagePayments && (
+                                      <Button size="sm" variant="outline" className="flex-1 h-9 rounded-lg bg-blue-50 text-blue-600 border-blue-100 font-bold"
+                                        onClick={() => setVerifyingBill({bill, student})}
+                                      >Review</Button>
+                                    )}
+                                    {bill.status === 'pending' && canManagePayments && (
+                                      <div className="flex flex-col gap-2">
+                                        <Button size="sm" className="flex-1 h-9 rounded-lg bg-slate-900 border-none font-bold text-white shadow-sm"
+                                          onClick={async () => {
+                                            try {
+                                              await updateDoc(doc(db, 'bills', bill.id), { status: 'paid', paidAt: serverTimestamp() });
+                                              if (student?.id) {
+                                                await updateDoc(doc(db, 'students', student.id), { lastPayment: serverTimestamp(), status: 'active' });
+                                                await addDoc(collection(db, 'student_payments'), { studentUid: student.id, libraryId: library?.id, amount: bill.amount, method: 'cash', status: 'paid', paidAt: serverTimestamp(), billId: bill.id, createdAt: serverTimestamp() });
+                                              }
+                                              toast.success('Marked as paid!');
+                                            } catch (e) { toast.error('Payment verification failed'); }
+                                          }}
+                                        >Mark Paid</Button>
+                                        <Button size="sm" variant="destructive" className="flex-1 h-9 rounded-lg font-bold text-white shadow-sm"
+                                            onClick={async () => {
+                                              if (confirm('Are you sure you want to delete this bill?')) {
+                                                try {
+                                                  await deleteDoc(doc(db, 'bills', bill.id));
+                                                  toast.success('Bill deleted successfully!');
+                                                } catch (e) { toast.error('Failed to delete bill'); }
+                                              }
+                                          }}
+                                        >Delete</Button>
+                                      </div>
+                                    )}
+                                  </div>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        ) : (
+                          <Table>
+                            <TableHeader>
+                              <TableRow>
+                                <TableHead>Student</TableHead>
+                                <TableHead>Phone</TableHead>
+                                <TableHead>Amount</TableHead>
+                                <TableHead>Status</TableHead>
+                                <TableHead>Date Generated</TableHead>
+                                <TableHead className="text-right">Actions</TableHead>
+                              </TableRow>
+                            </TableHeader>
+                            <TableBody>
+                              {paginate(filteredBills, paymentsPage).map((bill) => {
+                                const student = students.find(s => s.uid === bill.studentUid || s.id === bill.studentUid);
+                                return (
+                                  <TableRow key={bill.id}>
+                                    <TableCell className="font-bold">{student?.name || 'Unknown'}</TableCell>
+                                    <TableCell>{student?.phone}</TableCell>
+                                    <TableCell className="font-bold">₹{roundVal(bill.amount)}</TableCell>
+                                    <TableCell>
+                                      <Badge variant="outline" className={`rounded-full px-3 py-0.5 text-[10px] font-bold uppercase ${
+                                        bill.status === 'paid' ? 'bg-success/5 text-success border-success/10' :
+                                        bill.status === 'verifying' ? 'bg-blue-50 text-blue-600 border-blue-100' :
+                                        'bg-orange-50 text-orange-600 border-orange-100'
+                                      }`}>
+                                        {bill.status}
+                                      </Badge>
+                                    </TableCell>
+                                    <TableCell className="text-slate-500">{bill.createdAt && toJSDate(bill.createdAt) ? format(toJSDate(bill.createdAt)!, 'MMM dd, yyyy') : '--'}</TableCell>
+                                    <TableCell className="text-right flex items-center justify-end gap-2">
+                                      {bill.status === 'pending' && (
+                                        <Button
+                                          size="sm"
+                                          variant="ghost"
+                                          className="h-8 rounded-xl text-primary"
+                                          onClick={() => {
+                                            if (student?.phone) {
+                                              window.open(`https://wa.me/91${student.phone}?text=Hi%20${student.name},%20your%20library%20payment%20of%20Rs.${roundVal(bill.amount)}%20is%20pending.%20Please%20pay%20via%20the%20app.`, '_blank');
+                                            } else {
+                                              toast.error('No phone number found');
+                                            }
+                                          }}
+                                        >
+                                          Reminder
+                                        </Button>
+                                      )}
+                                      {bill.status === 'verifying' && canManagePayments && (
+                                        <Button
+                                          size="sm"
+                                          variant="outline"
+                                          className="h-8 rounded-xl bg-blue-50 text-blue-600 border-blue-100"
+                                          onClick={() => setVerifyingBill({bill, student})}
+                                        >
+                                          Review
+                                        </Button>
+                                      )}
+                                      {bill.status === 'pending' && canManagePayments && (
+                                        <Button
+                                          size="sm"
+                                          className="h-8 rounded-xl bg-slate-900 border-none px-4"
+                                          onClick={async () => {
+                                            try {
+                                              await updateDoc(doc(db, 'bills', bill.id), { status: 'paid', paidAt: serverTimestamp() });
+                                              if (student?.id) {
+                                                await updateDoc(doc(db, 'students', student.id), { lastPayment: serverTimestamp(), status: 'active' });
+                                                await addDoc(collection(db, 'student_payments'), {
+                                                  studentUid: student.id,
+                                                  libraryId: library?.id,
+                                                  amount: bill.amount,
+                                                  method: 'cash',
+                                                  status: 'paid',
+                                                  paidAt: serverTimestamp(),
+                                                  billId: bill.id,
+                                                  createdAt: serverTimestamp()
+                                                });
+                                              }
+                                              toast.success('Marked as paid!');
+                                            } catch (e) {
+                                              toast.error('Payment verification failed');
+                                            }
+                                          }}
+                                        >
+                                          Mark Paid
+                                        </Button>
+                                      )}
+                                      {bill.status === 'pending' && canManagePayments && (
+                                        <Button
+                                          size="sm"
+                                          variant="destructive"
+                                          className="h-8 rounded-xl px-4"
+                                          onClick={async () => {
+                                            if (confirm('Are you sure you want to delete this bill?')) {
+                                              try {
+                                                await deleteDoc(doc(db, 'bills', bill.id));
+                                                toast.success('Bill deleted successfully!');
+                                              } catch (e) {
+                                                toast.error('Failed to delete bill');
+                                              }
+                                            }
+                                          }}
+                                        >
+                                          Delete
+                                        </Button>
+                                      )}
+                                    </TableCell>
+                                  </TableRow>
+                                );
+                              })}
+                            </TableBody>
+                          </Table>
+                        )}
+                        {filteredBills.length > itemsPerPage && (
+                          <div className="flex justify-between items-center mt-4">
+                            <Button variant="outline" size="sm" className="rounded-xl h-8" disabled={paymentsPage === 1} onClick={() => setPaymentsPage(prev => Math.max(1, prev - 1))}>Previous</Button>
+                            <span className="text-xs font-bold text-slate-500">Page {paymentsPage} of {Math.ceil(filteredBills.length / itemsPerPage)}</span>
+                            <Button variant="outline" size="sm" className="rounded-xl h-8" disabled={paymentsPage === Math.ceil(filteredBills.length / itemsPerPage)} onClick={() => setPaymentsPage(prev => prev + 1)}>Next</Button>
+                          </div>
+                        )}
+                      </>
+                    );
+                  })()}
+                </CardContent>
+              </Card>
+            </TabsContent>
+
+            <TabsContent value="expenses_profit" className="space-y-6">
+              {(() => {
+                const reportMonth = new Date(reportDate);
+                const filteredBills = bills.filter(b => b.status === 'paid' && b.paidAt && isSameMonth(toJSDate(b.paidAt)!, reportMonth));
+                const filteredInvoices = myInvoices.filter(i => i.billingMonth === format(reportMonth, 'MMMM yyyy'));
+                const filteredExpenses = expenses.filter(e => isSameMonth(toJSDate(e.date)!, reportMonth));
+
+                const totalRevenue = roundVal(filteredBills.reduce((sum, b) => sum + b.amount, 0));
+                const totalFees = roundVal(filteredInvoices.reduce((sum, i) => sum + i.finalAmount, 0));
+                const totalExpenses = roundVal(filteredExpenses.reduce((sum, e) => sum + Number(e.amount), 0));
+                const finalProfit = totalRevenue - totalFees - totalExpenses;
+
+                return (
+                  <>
+                    <div className="grid gap-6 sm:grid-cols-2 lg:grid-cols-4">
+                      <Card className="border-none shadow-xl bg-green-50">
+                        <CardHeader className="pb-2">
+                          <CardTitle className="text-xs font-bold uppercase tracking-wider text-green-600">Student Revenue (+)</CardTitle>
+                        </CardHeader>
+                        <CardContent>
+                          <div className="text-3xl font-extrabold text-green-700">₹{totalRevenue.toLocaleString()}</div>
+                        </CardContent>
+                      </Card>
+                      <Card className="border-none shadow-xl bg-card">
+                        <CardHeader className="pb-2">
+                          <CardTitle className="text-xs font-bold uppercase tracking-wider text-red-600">Platform Fees (-)</CardTitle>
+                        </CardHeader>
+                        <CardContent>
+                          <div className="text-3xl font-extrabold text-red-700">₹{totalFees.toLocaleString()}</div>
+                        </CardContent>
+                      </Card>
+                      <Card className="border-none shadow-xl bg-orange-50">
+                        <CardHeader className="pb-2">
+                          <CardTitle className="text-xs font-bold uppercase tracking-wider text-orange-600">Expenses (-)</CardTitle>
+                        </CardHeader>
+                        <CardContent>
+                          <div className="text-3xl font-extrabold text-orange-700">₹{totalExpenses.toLocaleString()}</div>
+                        </CardContent>
+                      </Card>
+                      <Card className={cn("border-none shadow-2xl", finalProfit >= 0 ? "bg-primary text-white" : "bg-red-900 text-white")}>
+                        <CardHeader className="pb-2">
+                          <CardTitle className="text-xs font-bold uppercase tracking-wider opacity-80">Net Profit / Loss</CardTitle>
+                        </CardHeader>
+                        <CardContent>
+                          <div className="text-3xl font-extrabold">₹{roundVal(finalProfit).toLocaleString()}</div>
+                        </CardContent>
+                      </Card>
+                    </div>
+
+                    <div className="grid gap-6 lg:grid-cols-3">
+                      <Card className="border-none shadow-xl lg:col-span-1">
+                        <CardHeader>
+                          <CardTitle className="text-lg font-bold">Add Expense</CardTitle>
+                          <CardDescription>Record a new operational cost</CardDescription>
+                        </CardHeader>
+                        <CardContent className="space-y-4">
+                          <div className="space-y-2">
+                             <Label>Select Month</Label>
+                             <Input 
+                               type="month" 
+                               value={reportDate} 
+                               onChange={e => setReportDate(e.target.value)}
+                               className="rounded-xl"
+                             />
+                          </div>
+                          <div className="space-y-2">
+                            <Label htmlFor="expLabel">Expense Label</Label>
+                            <Input 
+                              id="expLabel" 
+                              placeholder="e.g. Electricity Bill, Rent" 
+                              className="rounded-xl"
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter') {
+                                  const amountInput = document.getElementById('expAmount') as HTMLInputElement;
+                                  amountInput?.focus();
+                                }
+                              }}
+                            />
+                          </div>
+                          <div className="space-y-2">
+                            <Label htmlFor="expAmount">Amount (₹)</Label>
+                            <Input 
+                              id="expAmount" 
+                              type="number" 
+                              placeholder="0" 
+                              className="rounded-xl"
+                            />
+                          </div>
+                          <Button 
+                            className="w-full rounded-xl font-bold h-11 bg-slate-900"
+                            onClick={async () => {
+                              const labelInput = document.getElementById('expLabel') as HTMLInputElement;
+                              const amountInput = document.getElementById('expAmount') as HTMLInputElement;
+                              const label = labelInput.value.trim();
+                              const amount = Number(amountInput.value);
+
+                              if (!label || isNaN(amount) || amount <= 0) {
+                                return toast.error('Please enter a valid label and amount');
+                              }
+
+                              try {
+                                await addDoc(collection(db, 'expenses'), {
+                                  libraryId: library?.id,
+                                  label,
+                                  amount: roundVal(amount),
+                                  date: new Date(),
+                                  createdAt: serverTimestamp()
+                                });
+                                labelInput.value = '';
+                                amountInput.value = '';
+                                toast.success('Expense added successfully');
+                              } catch (e) {
+                                toast.error('Failed to add expense');
+                              }
+                            }}
+                          >
+                            <Plus className="w-4 h-4 mr-2" /> Add Expense
+                          </Button>
+                        </CardContent>
+                      </Card>
+
+                      <Card className="border-none shadow-xl lg:col-span-2">
+                        <CardHeader>
+                          <CardTitle className="text-lg font-bold">Expense History</CardTitle>
+                          <CardDescription>Recent library expenses</CardDescription>
+                        </CardHeader>
+                        <CardContent>
+                          {isMobile ? (
+                            <div className="space-y-4">
+                              {paginate(expenses.sort((a,b) => (b.createdAt?.toMillis() || 0) - (a.createdAt?.toMillis() || 0)), expensesPage).map(exp => (
+                                <div key={exp.id} className="p-4 rounded-xl border border-slate-100 bg-white/50 shadow-sm space-y-3">
+                                  <div className="flex justify-between items-start">
+                                    <div>
+                                      <h3 className="font-bold text-slate-900">{exp.label}</h3>
+                                      <p className="text-xs text-slate-500">
+                                        {exp.date && toJSDate(exp.date) ? format(toJSDate(exp.date)!, 'MMM dd, yyyy') : '--'}
+                                      </p>
+                                    </div>
+                                    <div className="text-right">
+                                      <p className="font-black text-slate-900 mb-1">₹{roundVal(exp.amount)}</p>
+                                      {isAdmin && (
+                                        <Button 
+                                          variant="ghost" 
+                                          size="sm" 
+                                          className="h-8 w-8 text-slate-300 hover:text-red-500 p-0"
+                                          onClick={async () => {
+                                            if (confirm('Are you sure you want to delete this expense? This action cannot be undone.')) {
+                                              await deleteDoc(doc(db, 'expenses', exp.id));
+                                              toast.success('Expense deleted');
+                                            }
+                                          }}
+                                        >
+                                          <Trash2 className="h-4 w-4" />
+                                        </Button>
+                                      )}
+                                    </div>
+                                  </div>
+                                </div>
+                              ))}
+                              {expenses.length === 0 && (
+                                <div className="text-center py-10 text-slate-400 italic bg-white/50 rounded-xl">No expenses recorded yet.</div>
+                              )}
+                            </div>
+                          ) : (
+                            <Table>
+                            <TableHeader>
+                              <TableRow>
+                                <TableHead>Label</TableHead>
+                                <TableHead>Date</TableHead>
+                                <TableHead className="text-right">Amount</TableHead>
+                                <TableHead className="text-right"></TableHead>
+                              </TableRow>
+                            </TableHeader>
+                            <TableBody>
+                              {paginate(expenses.sort((a,b) => (b.createdAt?.toMillis() || 0) - (a.createdAt?.toMillis() || 0)), expensesPage).map(exp => (
+                                <TableRow key={exp.id}>
+                                  <TableCell className="font-bold text-slate-700">{exp.label}</TableCell>
+                                  <TableCell className="text-xs text-slate-500">
+                                    {exp.date && toJSDate(exp.date) ? format(toJSDate(exp.date)!, 'MMM dd, yyyy') : '--'}
+                                  </TableCell>
+                                  <TableCell className="text-right font-black text-slate-900">₹{roundVal(exp.amount)}</TableCell>
+                                  <TableCell className="text-right">
+                                    {isAdmin && (
+                                      <Button 
+                                        variant="ghost" 
+                                        size="icon-xs" 
+                                        className="h-8 w-8 text-slate-300 hover:text-red-500"
+                                        onClick={async () => {
+                                          if (confirm('Are you sure you want to delete this expense? This action cannot be undone.')) {
+                                            await deleteDoc(doc(db, 'expenses', exp.id));
+                                            toast.success('Expense deleted');
+                                          }
+                                        }}
+                                      >
+                                        <Trash2 className="h-4 w-4" />
+                                      </Button>
+                                    )}
+                                  </TableCell>
+                                </TableRow>
+                              ))}
+                              {expenses.length === 0 && (
+                                <TableRow>
+                                  <TableCell colSpan={4} className="text-center py-10 text-slate-400 italic">No expenses recorded yet.</TableCell>
+                                </TableRow>
+                              )}
+                            </TableBody>
+                          </Table>
+                          )}
+                          {expenses.length > itemsPerPage && (
+                            <div className="flex justify-between items-center mt-4">
+                              <Button variant="outline" size="sm" className="rounded-xl h-8" disabled={expensesPage === 1} onClick={() => setExpensesPage(prev => Math.max(1, prev - 1))}>Previous</Button>
+                              <span className="text-xs font-bold text-slate-500">Page {expensesPage}</span>
+                              <Button variant="outline" size="sm" className="rounded-xl h-8" disabled={expensesPage === Math.ceil(expenses.length / itemsPerPage)} onClick={() => setExpensesPage(prev => prev + 1)}>Next</Button>
+                            </div>
+                          )}
+                        </CardContent>
+                      </Card>
+                    </div>
+                  </>
+                );
+              })()}
+            </TabsContent>
+          </Tabs>
+        </TabsContent>
+
+        <TabsContent value="office_group">
+          <Tabs value={officeSubTab} onValueChange={setOfficeSubTab} className="w-full">
+            <TabsList className="bg-slate-100 p-1 rounded-xl mb-6 flex flex-wrap h-auto gap-1">
+              {isAdmin && <TabsTrigger value="staff" className="rounded-lg font-bold py-2 flex-1 min-w-[120px]">Staff</TabsTrigger>}
+              <TabsTrigger value="settings" className="rounded-lg font-bold py-2 flex-1 min-w-[120px]">Settings</TabsTrigger>
+            </TabsList>
+            {isAdmin && (
+              <TabsContent value="staff" className="space-y-6">
             <Card className="border-none shadow-xl">
               <CardHeader className="flex flex-row items-center justify-between">
                 <div>
@@ -1709,1544 +3850,8 @@ export function LibraryAdminDashboard({
           </Dialog>
         </TabsContent>
         )}
-        <TabsContent value="students">
-          <Card className="border-none shadow-xl">
-            <CardHeader className="flex flex-col md:flex-row md:items-center justify-between gap-4">
-              <div>
-                <CardTitle className="text-lg font-bold">People Directory</CardTitle>
-                <CardDescription>Manage all registered members</CardDescription>
-              </div>
-              <div className="relative w-full md:w-auto">
-                <Search className="absolute left-2.5 top-2.5 h-4 w-4 text-slate-400" />
-                <Input placeholder="Search students..." className="pl-9 w-full md:w-[250px] h-10 rounded-xl" />
-              </div>
-            </CardHeader>
-            <CardContent>
-              {isMobile ? (
-                <div className="grid gap-4 mt-2">
-                  {paginate(students, peoplePage).map((s) => (
-                    <div key={s.id} className="p-4 rounded-xl border border-slate-100 bg-white shadow-sm flex flex-col gap-3">
-                      <div className="flex justify-between items-start">
-                        <div>
-                          <p className="font-bold text-slate-900 border-b border-slate-100 pb-1 mb-1">{s.name}</p>
-                          <div className="flex items-center gap-2 mt-1">
-                            <p className="text-[10px] font-mono bg-slate-100 px-1.5 py-0.5 rounded text-slate-500">{s.studentCustomId || s.id.substring(0, 8)}</p>
-                            <p className="text-xs text-slate-500">{s.phone}</p>
-                          </div>
-                        </div>
-                        <Badge variant={s.status === 'active' ? 'default' : 'destructive'} className="rounded-full px-2 py-0.5 text-[10px] font-bold uppercase">
-                          {s.status}
-                        </Badge>
-                      </div>
-                      <div className="flex justify-between items-center text-xs font-medium text-slate-600 bg-slate-50 p-2.5 rounded-lg border border-slate-100">
-                        <div className="flex flex-col gap-0.5 text-center px-2">
-                          <span className="text-[9px] text-slate-400 font-bold uppercase tracking-wider">Seat</span>
-                          <span>#{s.seatNumber}</span>
-                        </div>
-                        <div className="w-px h-8 bg-slate-200" />
-                        <div className="flex flex-col gap-0.5 text-center px-2">
-                          <span className="text-[9px] text-slate-400 font-bold uppercase tracking-wider">Plan</span>
-                          <span className="capitalize">{s.planType}</span>
-                        </div>
-                        <div className="w-px h-8 bg-slate-200" />
-                        <div className="flex flex-col gap-0.5 text-center px-2">
-                          <span className="text-[9px] text-slate-400 font-bold uppercase tracking-wider">Expiry</span>
-                          <span>{format(s.expiryDate.toDate(), 'MMM dd')}</span>
-                        </div>
-                      </div>
-                      <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-50">
-                        <Dialog open={!!editingStudent} onOpenChange={(open) => !open && setEditingStudent(null)}>
-                          <DialogTrigger asChild>
-                            <Button 
-                              variant="ghost" 
-                              size="sm" 
-                              className="rounded-lg font-bold text-xs h-8 bg-primary/5 text-primary hover:bg-primary/10" 
-                              onClick={() => setEditingStudent(s)}
-                            >
-                              Edit
-                            </Button>
-                          </DialogTrigger>
-                          {editingStudent && (
-                            <DialogContent className="rounded-3xl max-w-sm max-h-[90vh] overflow-y-auto">
-                              <DialogHeader>
-                                <DialogTitle>Edit Student: {editingStudent.name}</DialogTitle>
-                              </DialogHeader>
-                              <div className="text-sm p-4 text-center">Please switch to desktop or view in landscape to edit student details fully.</div>
-                            </DialogContent>
-                          )}
-                        </Dialog>
-                        {user.role === 'library-admin' && (
-                          <Button 
-                            variant="ghost" 
-                            size="sm" 
-                            className="rounded-lg font-bold text-xs h-8 text-danger hover:bg-danger/10 hover:text-danger border-none"
-                            onClick={() => setStudentToDelete(s)}
-                          >
-                            <Trash2 className="h-3.5 w-3.5" />
-                          </Button>
-                        )}
-                      </div>
-                    </div>
-                  ))}
-                  {students.length === 0 && <div className="text-center p-4 text-slate-500 text-sm">No members found</div>}
-                </div>
-              ) : (
-              <Table>
-                <TableHeader>
-                  <TableRow className="hover:bg-transparent border-slate-100">
-                    <TableHead className="text-xs font-bold uppercase tracking-wider">Name</TableHead>
-                    <TableHead className="text-xs font-bold uppercase tracking-wider">Seat</TableHead>
-                    <TableHead className="text-xs font-bold uppercase tracking-wider">Plan</TableHead>
-                    <TableHead className="text-xs font-bold uppercase tracking-wider">Expiry</TableHead>
-                    <TableHead className="text-xs font-bold uppercase tracking-wider">Status</TableHead>
-                    <TableHead className="text-right text-xs font-bold uppercase tracking-wider">Actions</TableHead>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {paginate(students, peoplePage).map((s) => (
-                    <TableRow key={s.id} className="border-slate-100 hover:bg-slate-50/50">
-                      <TableCell>
-                        <div>
-                          <p className="font-bold text-slate-900">{s.name}</p>
-                          <div className="flex items-center gap-2">
-                            <p className="text-[10px] font-mono bg-slate-100 px-1.5 py-0.5 rounded text-slate-500">{s.studentCustomId || s.id.substring(0, 8)}</p>
-                            <p className="text-xs text-slate-500">{s.phone}</p>
-                          </div>
-                        </div>
-                      </TableCell>
-                      <TableCell>
-                        <Badge variant="outline" className="rounded-lg bg-slate-50 font-bold border-slate-200">#{s.seatNumber}</Badge>
-                      </TableCell>
-                      <TableCell className="capitalize font-medium">{s.planType}</TableCell>
-                      <TableCell className="font-medium">
-                        {format(s.expiryDate.toDate(), 'MMM dd, yyyy')}
-                      </TableCell>
-                      <TableCell>
-                        <Badge variant={s.status === 'active' ? 'default' : 'destructive'} className="rounded-full px-3 py-0.5 text-[10px] font-bold uppercase">
-                          {s.status}
-                        </Badge>
-                      </TableCell>
-                      <TableCell className="text-right">
-                        <div className="flex items-center justify-end gap-2">
-                          <Dialog open={!!editingStudent} onOpenChange={(open) => !open && setEditingStudent(null)}>
-                            <DialogTrigger render={<Button variant="ghost" size="sm" className="rounded-lg font-bold text-xs h-8" onClick={() => setEditingStudent(s)} />}>
-                              Edit
-                            </DialogTrigger>
-                            {editingStudent && (
-                              <DialogContent className="rounded-3xl">
-                                <DialogHeader>
-                                  <DialogTitle>Edit Student: {editingStudent.name}</DialogTitle>
-                                </DialogHeader>
-                                <div className="grid gap-4 py-4">
-                                  <div className="grid gap-2">
-                                    <Label className={formErrors.name ? "text-red-500 font-bold" : ""}>Name</Label>
-                                    <Input 
-                                      value={editingStudent.name || ''} 
-                                      onChange={e => setEditingStudent({...editingStudent, name: e.target.value})} 
-                                      className={cn("rounded-xl", formErrors.name && "border-red-500")}
-                                    />
-                                    {formErrors.name && <p className="text-[10px] font-bold text-red-500">{formErrors.name}</p>}
-                                  </div>
-                                  <div className="grid gap-2">
-                                    <Label className={formErrors.phone ? "text-red-500 font-bold" : ""}>Phone</Label>
-                                    <Input 
-                                      value={editingStudent.phone || ''} 
-                                      onChange={e => setEditingStudent({...editingStudent, phone: e.target.value})} 
-                                      className={cn("rounded-xl", formErrors.phone && "border-red-500")}
-                                    />
-                                    {formErrors.phone && <p className="text-[10px] font-bold text-red-500">{formErrors.phone}</p>}
-                                  </div>
-                                  <div className="grid gap-2">
-                                    <Label className={formErrors.seatNumber ? "text-red-500 font-bold" : ""}>Seat Number</Label>
-                                    <Select 
-                                      value={editingStudent.seatNumber?.toString() || ""} 
-                                      onValueChange={v => setEditingStudent({...editingStudent, seatNumber: parseInt(v)})}
-                                    >
-                                      <SelectTrigger className={cn("rounded-xl", formErrors.seatNumber && "border-red-500")}>
-                                        <SelectValue />
-                                      </SelectTrigger>
-                                      <SelectContent className="rounded-xl">
-                                        {Array.from({ length: library.totalSeats }).map((_, i) => {
-                                          const seatNum = i + 1;
-                                          const isOccupied = students.some(st => st.seatNumber === seatNum && st.status === 'active' && st.id !== editingStudent.id);
-                                          if (isOccupied) return null;
-                                          return (
-                                            <SelectItem key={seatNum} value={seatNum.toString()}>
-                                              Seat #{seatNum}
-                                            </SelectItem>
-                                          );
-                                        })}
-                                      </SelectContent>
-                                    </Select>
-                                  </div>
-                                  <div className="grid gap-2">
-                                    <Label>Status</Label>
-                                    <Select 
-                                      value={editingStudent.status || ""} 
-                                      onValueChange={(v: any) => setEditingStudent({...editingStudent, status: v})}
-                                    >
-                                      <SelectTrigger className="rounded-xl">
-                                        <SelectValue />
-                                      </SelectTrigger>
-                                      <SelectContent className="rounded-xl">
-                                        <SelectItem value="active">Active</SelectItem>
-                                        <SelectItem value="expired">Expired</SelectItem>
-                                        <SelectItem value="pending">Pending</SelectItem>
-                                      </SelectContent>
-                                    </Select>
-                                  </div>
-                                  <div className="grid gap-2">
-                                    <Label>Plan Type</Label>
-                                    <Select 
-                                      value={editingStudent.planType || ""} 
-                                      onValueChange={(v: any) => setEditingStudent({...editingStudent, planType: v})}
-                                    >
-                                      <SelectTrigger className="rounded-xl">
-                                        <SelectValue />
-                                      </SelectTrigger>
-                                      <SelectContent className="rounded-xl">
-                                        <SelectItem value="monthly">Monthly</SelectItem>
-                                        <SelectItem value="weekly">Weekly</SelectItem>
-                                        <SelectItem value="quarterly">Quarterly</SelectItem>
-                                      </SelectContent>
-                                    </Select>
-                                  </div>
-                                  <div className="grid gap-2">
-                                    <Label>Plan Duration</Label>
-                                    <Select 
-                                      value={editingStudent.planDuration || '6h'} 
-                                      onValueChange={(v: any) => setEditingStudent({...editingStudent, planDuration: v})}
-                                    >
-                                      <SelectTrigger className="rounded-xl">
-                                        <SelectValue />
-                                      </SelectTrigger>
-                                      <SelectContent className="rounded-xl">
-                                        <SelectItem value="6h">6 Hours</SelectItem>
-                                        <SelectItem value="12h">12 Hours</SelectItem>
-                                        <SelectItem value="24h">24 Hours</SelectItem>
-                                      </SelectContent>
-                                    </Select>
-                                  </div>
-                                  <div className="pt-4 border-t border-slate-100">
-                                    <h4 className="text-sm font-bold text-slate-700 mb-4">Renew / Update Details</h4>
-                                    
-                                    <div className="grid grid-cols-2 gap-4 mb-4">
-                                      <div className="grid gap-2">
-                                        <Label className={formErrors.startDate ? "text-red-500 font-bold" : ""}>New Start Date</Label>
-                                        <Input 
-                                          type="date" 
-                                          className={cn("rounded-xl", formErrors.startDate && "border-red-500")}
-                                          value={editingStudent.startDate || ''} 
-                                          onChange={e => setEditingStudent({...editingStudent, startDate: e.target.value})} 
-                                        />
-                                        {formErrors.startDate && <p className="text-[10px] font-bold text-red-500">{formErrors.startDate}</p>}
-                                      </div>
-                                    </div>
-                                    
-                                    <div className="grid grid-cols-2 gap-4">
-                                      <div className="grid gap-2">
-                                        <Label>Renewal Amount (₹)</Label>
-                                        <Input 
-                                          type="number" 
-                                          className="rounded-xl" 
-                                          value={editingStudent.amount?.toString() || ''} 
-                                          onChange={e => setEditingStudent({...editingStudent, amount: parseInt(e.target.value) || 0})} 
-                                          placeholder="Leave empty if not renewing"
-                                        />
-                                      </div>
-                                      <div className="grid gap-2">
-                                        <Label>Payment Method</Label>
-                                        <Select value={editingStudent.paymentMethod || 'cash'} onValueChange={(v: any) => setEditingStudent({...editingStudent, paymentMethod: v})}>
-                                          <SelectTrigger className="rounded-xl">
-                                            <SelectValue />
-                                          </SelectTrigger>
-                                          <SelectContent className="rounded-xl">
-                                            <SelectItem value="cash">Cash</SelectItem>
-                                            <SelectItem value="online">Online/UPI</SelectItem>
-                                          </SelectContent>
-                                        </Select>
-                                      </div>
-                                    </div>
-                                    <div className="grid gap-2 mt-4">
-                                      <Label>Payment Status</Label>
-                                      <Select value={editingStudent.paymentStatus || 'pending'} onValueChange={(v: any) => setEditingStudent({...editingStudent, paymentStatus: v})}>
-                                        <SelectTrigger className="rounded-xl">
-                                          <SelectValue />
-                                        </SelectTrigger>
-                                        <SelectContent className="rounded-xl">
-                                          <SelectItem value="pending">Pending</SelectItem>
-                                          <SelectItem value="paid">Paid</SelectItem>
-                                        </SelectContent>
-                                      </Select>
-                                    </div>
-                                  </div>
-                                </div>
-                                <DialogFooter>
-                                  <Button onClick={handleUpdateStudent} className="rounded-xl">Save Changes</Button>
-                                </DialogFooter>
-                              </DialogContent>
-                            )}
-                          </Dialog>
 
-                          {user.role === 'library-admin' && (
-                            <Button 
-                              variant="ghost" 
-                              size="sm" 
-                              className="rounded-lg font-bold text-xs h-8 text-danger hover:bg-danger/10 hover:text-danger border-none"
-                              onClick={() => setStudentToDelete(s)}
-                              title="Delete Student"
-                            >
-                              <Trash2 className="h-3.5 w-3.5" />
-                            </Button>
-                          )}
-                        </div>
-                      </TableCell>
-                    </TableRow>
-                  ))}
-                  {students.length === 0 && (
-                    <TableRow>
-                      <TableCell colSpan={6} className="text-center py-8 text-slate-500 font-medium">
-                        No members found
-                      </TableCell>
-                    </TableRow>
-                  )}
-                </TableBody>
-              </Table>
-              )}
-              {students.length > itemsPerPage && (
-                <div className="flex justify-between items-center mt-4">
-                  <Button variant="outline" size="sm" className="rounded-xl h-8" disabled={peoplePage === 1} onClick={() => setPeoplePage(prev => Math.max(1, prev - 1))}>Previous</Button>
-                  <span className="text-xs font-bold text-slate-500">Page {peoplePage} of {Math.ceil(students.length / itemsPerPage)}</span>
-                  <Button variant="outline" size="sm" className="rounded-xl h-8" disabled={peoplePage === Math.ceil(students.length / itemsPerPage)} onClick={() => setPeoplePage(prev => Math.min(Math.ceil(students.length / itemsPerPage), prev + 1))}>Next</Button>
-                </div>
-              )}
-            </CardContent>
-          </Card>
-
-          <Dialog open={!!studentToDelete} onOpenChange={(open) => !open && setStudentToDelete(null)}>
-            <DialogContent className="rounded-3xl">
-              <DialogHeader>
-                <DialogTitle className="text-danger flex items-center gap-2">
-                  <Trash2 className="h-5 w-5" /> Confirm Deletion
-                </DialogTitle>
-                <CardDescription className="text-slate-900 font-semibold pt-2 text-base">
-                  Are you sure you want to delete <span className="text-primary">{studentToDelete?.name}</span>?
-                </CardDescription>
-              </DialogHeader>
-              <div className="py-2">
-                <p className="text-sm text-slate-500 leading-relaxed">
-                  This action is permanent and <span className="font-bold underline">cannot be undone</span>. All records associated with this student will be removed from the directory.
-                </p>
-              </div>
-              <DialogFooter className="gap-2 sm:gap-0">
-                <Button variant="outline" className="rounded-xl font-bold" onClick={() => setStudentToDelete(null)} disabled={isDeleting}>Cancel</Button>
-                <Button 
-                  variant="destructive" 
-                  className="rounded-xl font-bold bg-danger hover:bg-danger/90" 
-                  onClick={handleDeleteStudent}
-                  disabled={isDeleting}
-                >
-                  {isDeleting ? (
-                    <>
-                      <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-                      Deleting...
-                    </>
-                  ) : (
-                    'Delete Permanently'
-                  )}
-                </Button>
-              </DialogFooter>
-            </DialogContent>
-          </Dialog>
-        </TabsContent>
-
-        <TabsContent value="seats">
-          <Card className="border-none shadow-xl">
-            <CardHeader className="flex flex-row items-center justify-between">
-              <div>
-                <CardTitle className="text-lg font-bold">Visual Seat Layout</CardTitle>
-                <CardDescription>Real-time occupancy map</CardDescription>
-              </div>
-              <div className="flex gap-4 text-[10px] font-bold uppercase tracking-wider">
-                <span className="flex items-center gap-2"><div className="h-3 w-3 rounded-sm bg-success/80" /> Free</span>
-                <span className="flex items-center gap-2"><div className="h-3 w-3 rounded-sm bg-danger/80" /> Occupied</span>
-              </div>
-            </CardHeader>
-            <CardContent>
-              <div className="grid grid-cols-5 gap-4 sm:grid-cols-8 md:grid-cols-10 lg:grid-cols-12">
-                {Array.from({ length: library.totalSeats }).map((_, i) => {
-                  const seatNum = i + 1;
-                  const student = students.find(s => s.seatNumber === seatNum && s.status === 'active');
-                  return (
-                    <div 
-                      key={seatNum}
-                      className={`group relative flex aspect-square flex-col items-center justify-center rounded-xl border-2 transition-all hover:scale-110 ${
-                        student 
-                          ? 'border-transparent bg-danger/80 text-white' 
-                          : 'border-transparent bg-success/80 text-white'
-                      }`}
-                    >
-                      <span className="text-xs font-extrabold">{seatNum}</span>
-                      
-                      {student && (
-                        <div className="absolute -top-12 left-1/2 z-20 hidden -translate-x-1/2 rounded-lg bg-slate-900 px-3 py-1.5 text-[10px] font-bold text-white shadow-xl group-hover:block whitespace-nowrap">
-                          {student.name}
-                        </div>
-                      )}
-                    </div>
-                  );
-                })}
-              </div>
-            </CardContent>
-          </Card>
-        </TabsContent>
-
-        <TabsContent value="attendance" className="space-y-6">
-          {overtimeStudents.length > 0 && (
-            <Card className="border-danger/20 shadow-xl bg-danger/5 border-2">
-              <CardHeader className="flex flex-row items-center justify-between pb-2">
-                <div className="flex items-center gap-3">
-                  <div className="p-2 bg-danger/10 rounded-xl">
-                    <AlertTriangle className="h-5 w-5 text-danger" />
-                  </div>
-                  <div>
-                    <CardTitle className="text-lg font-bold text-danger">Overtime / Limit Exceeded</CardTitle>
-                    <CardDescription className="text-danger/70 font-medium">Members currently exceeding their daily hours</CardDescription>
-                  </div>
-                </div>
-                <Badge className="bg-danger text-white border-none animate-pulse">
-                  {overtimeStudents.length} Alert{overtimeStudents.length > 1 ? 's' : ''}
-                </Badge>
-              </CardHeader>
-              <CardContent>
-                <Table>
-                  <TableHeader>
-                    <TableRow className="hover:bg-transparent border-danger/10">
-                      <TableHead className="text-xs font-bold uppercase tracking-wider text-danger/80">Student Name</TableHead>
-                      <TableHead className="text-xs font-bold uppercase tracking-wider text-danger/80">Phone</TableHead>
-                      <TableHead className="text-xs font-bold uppercase tracking-wider text-danger/80">Plan Limit</TableHead>
-                      <TableHead className="text-xs font-bold uppercase tracking-wider text-danger/80">Actual Duration</TableHead>
-                      <TableHead className="text-xs font-bold uppercase tracking-wider text-danger/80 text-right">Exceeded By</TableHead>
-                    </TableRow>
-                  </TableHeader>
-                  <TableBody>
-                    {overtimeStudents.slice((overtimePage - 1) * overtimePageLimit, overtimePage * overtimePageLimit).map((ov) => (
-                      <TableRow key={ov.id} className="border-danger/10 hover:bg-danger/10">
-                        <TableCell className="font-bold text-slate-900">{ov.name}</TableCell>
-                        <TableCell className="text-slate-600 text-xs">{ov.phone}</TableCell>
-                        <TableCell>
-                          <Badge variant="outline" className="rounded-lg text-[10px] uppercase font-bold border-danger/20 text-danger/70">
-                            {ov.planDuration}
-                          </Badge>
-                        </TableCell>
-                        <TableCell className="font-bold text-slate-800">
-                          {Math.floor(ov.actualDuration / 60)}h {ov.actualDuration % 60}m
-                        </TableCell>
-                        <TableCell className="text-right font-black text-danger">
-                          +{Math.floor(ov.exceededMins / 60)}h {ov.exceededMins % 60}m
-                        </TableCell>
-                      </TableRow>
-                    ))}
-                  </TableBody>
-                </Table>
-                {overtimeStudents.length > overtimePageLimit && (
-                  <div className="flex justify-between items-center mt-4 pt-4 border-t border-danger/10">
-                    <Button variant="ghost" size="sm" className="h-8 rounded-lg text-danger hover:bg-danger/10" disabled={overtimePage === 1} onClick={() => setOvertimePage(p => Math.max(1, p - 1))}>Previous</Button>
-                    <span className="text-[10px] font-bold text-danger/60 uppercase">Page {overtimePage} of {Math.ceil(overtimeStudents.length / overtimePageLimit)}</span>
-                    <Button variant="ghost" size="sm" className="h-8 rounded-lg text-danger hover:bg-danger/10" disabled={overtimePage === Math.ceil(overtimeStudents.length / overtimePageLimit)} onClick={() => setOvertimePage(p => Math.min(Math.ceil(overtimeStudents.length / overtimePageLimit), p + 1))}>Next</Button>
-                  </div>
-                )}
-              </CardContent>
-            </Card>
-          )}
-
-          <Card className="border-none shadow-xl">
-            <CardHeader>
-              <CardTitle className="text-lg font-bold">Attendance Logs</CardTitle>
-              <CardDescription>Daily check-in/out records</CardDescription>
-            </CardHeader>
-            <CardContent>
-              {isMobile ? (
-                <div className="grid gap-3">
-                  {paginate(attendance.sort((a, b) => {
-                    const timeA = a.loginTime?.toMillis() || 0;
-                    const timeB = b.loginTime?.toMillis() || 0;
-                    return timeB - timeA;
-                  }), attendancePage).map((log) => {
-                    const student = students.find(s => s.id === log.studentId);
-                    const loginDate = log.loginTime?.toDate?.() || null;
-                    const logoutDate = log.logoutTime?.toDate?.() || null;
-                    
-                    return (
-                      <div key={log.id} className="p-3.5 rounded-xl border border-slate-100 bg-white shadow-sm flex flex-col gap-2">
-                        <div className="flex justify-between items-start">
-                          <div>
-                            <div className="font-bold text-sm">{student?.name || 'Unknown'}</div>
-                            <div className="text-xs text-slate-500 mt-0.5">{loginDate ? format(loginDate, 'MMM dd, yyyy') : '...'}</div>
-                          </div>
-                          <div className="flex items-center gap-2">
-                            <Badge variant="outline" className={`rounded-full px-2 py-0.5 text-[9px] font-bold uppercase tracking-wider ${
-                              log.status === 'active' ? 'bg-primary/10 text-primary border-primary/20' : 'bg-slate-50 text-slate-500 border-slate-200'
-                            }`}>
-                              {log.status === 'active' ? 'Active' : 'Completed'}
-                            </Badge>
-                            {log.status === 'active' && (
-                              <Button 
-                                variant="outline" 
-                                size="sm" 
-                                className="h-6 text-[10px] rounded-lg"
-                                onClick={async () => {
-                                  try {
-                                    const logoutTime = new Date();
-                                    const loginTime = log.loginTime.toDate();
-                                    const duration = differenceInMinutes(logoutTime, loginTime);
-                                    await updateDoc(doc(db, 'attendance_logs', log.id), {
-                                      logoutTime: logoutTime,
-                                      status: 'completed',
-                                      durationMinutes: duration
-                                    });
-                                    toast.success(`${student?.name || 'Student'} checked out successfully`);
-                                  } catch (e) {
-                                    toast.error('Failed to check-out');
-                                  }
-                                }}
-                              >
-                                Check-out
-                              </Button>
-                            )}
-                          </div>
-                        </div>
-                        <div className="flex justify-between items-center text-xs font-medium text-slate-600 bg-slate-50 p-2 rounded-lg border border-slate-100 mt-1">
-                          <div className="flex flex-col px-2">
-                            <span className="text-[9px] text-slate-400 font-bold uppercase tracking-wider">In</span>
-                            <span>{loginDate ? format(loginDate, 'hh:mm a') : '...'}</span>
-                          </div>
-                          <div className="w-px h-6 bg-slate-200" />
-                          <div className="flex flex-col px-2">
-                            <span className="text-[9px] text-slate-400 font-bold uppercase tracking-wider">Out</span>
-                            <span>{logoutDate ? format(logoutDate, 'hh:mm a') : '--'}</span>
-                          </div>
-                          <div className="w-px h-6 bg-slate-200" />
-                          <div className="flex flex-col px-2 text-right">
-                            <span className="text-[9px] text-slate-400 font-bold uppercase tracking-wider">Duration</span>
-                            <span>
-                              {log.logoutTime ? (
-                                `${log.durationMinutes} m`
-                              ) : loginDate ? (
-                                `${differenceInMinutes(new Date(), loginDate)} m (Live)`
-                              ) : '--'}
-                            </span>
-                          </div>
-                        </div>
-                      </div>
-                    );
-                  })}
-                  {attendance.length === 0 && <div className="text-center p-4 text-slate-500 text-sm">No attendance records found</div>}
-                </div>
-              ) : (
-                <Table>
-                  <TableHeader>
-                    <TableRow className="hover:bg-transparent border-slate-100">
-                      <TableHead className="text-xs font-bold uppercase tracking-wider">Student</TableHead>
-                      <TableHead className="text-xs font-bold uppercase tracking-wider">Date</TableHead>
-                      <TableHead className="text-xs font-bold uppercase tracking-wider">Login</TableHead>
-                      <TableHead className="text-xs font-bold uppercase tracking-wider">Logout</TableHead>
-                      <TableHead className="text-xs font-bold uppercase tracking-wider">Duration</TableHead>
-                      <TableHead className="text-xs font-bold uppercase tracking-wider">Status</TableHead>
-                    </TableRow>
-                  </TableHeader>
-                  <TableBody>
-                    {paginate(attendance.sort((a, b) => {
-                      const timeA = a.loginTime?.toMillis() || 0;
-                      const timeB = b.loginTime?.toMillis() || 0;
-                      return timeB - timeA;
-                    }), attendancePage).map((log) => {
-                      const student = students.find(s => s.id === log.studentId);
-                      const loginDate = log.loginTime?.toDate?.() || null;
-                      const logoutDate = log.logoutTime?.toDate?.() || null;
-                      
-                      return (
-                        <TableRow key={log.id} className="border-slate-100 hover:bg-slate-50/50">
-                          <TableCell className="font-bold text-slate-900">{student?.name || 'Unknown'}</TableCell>
-                          <TableCell className="font-medium">{loginDate ? format(loginDate, 'MMM dd, yyyy') : '...'}</TableCell>
-                          <TableCell className="text-slate-600">{loginDate ? format(loginDate, 'hh:mm a') : '...'}</TableCell>
-                          <TableCell className="text-slate-600">{logoutDate ? format(logoutDate, 'hh:mm a') : '--'}</TableCell>
-                          <TableCell className="text-slate-600">
-                            {log.logoutTime ? (
-                              `${log.durationMinutes} mins`
-                            ) : loginDate ? (
-                              <span className="flex items-center gap-1.5 text-primary font-bold">
-                                <span className="flex h-1.5 w-1.5 rounded-full bg-primary animate-pulse" />
-                                {differenceInMinutes(new Date(), loginDate)} mins
-                              </span>
-                            ) : '--'}
-                          </TableCell>
-                          <TableCell>
-                            <div className="flex items-center gap-2">
-                              <Badge variant="outline" className={`rounded-full px-3 py-0.5 text-[10px] font-bold uppercase ${
-                                log.status === 'active' ? 'bg-primary-light text-primary border-primary/10' : 'bg-slate-100 text-slate-500 border-slate-200'
-                              }`}>
-                                {log.status === 'active' ? 'Active' : 'Completed'}
-                              </Badge>
-                              {log.status === 'active' && (
-                                <Button 
-                                  variant="outline" 
-                                  size="sm" 
-                                  className="h-7 text-xs rounded-lg"
-                                  onClick={async () => {
-                                    try {
-                                      const logoutTime = new Date();
-                                      const loginTime = log.loginTime.toDate();
-                                      const duration = differenceInMinutes(logoutTime, loginTime);
-                                      await updateDoc(doc(db, 'attendance_logs', log.id), {
-                                        logoutTime: logoutTime,
-                                        status: 'completed',
-                                        durationMinutes: duration
-                                      });
-                                      toast.success(`${student?.name || 'Student'} checked out successfully`);
-                                    } catch (e) {
-                                      toast.error('Failed to check-out');
-                                    }
-                                  }}
-                                >
-                                  Check-out
-                                </Button>
-                              )}
-                            </div>
-                          </TableCell>
-                        </TableRow>
-                      );
-                    })}
-                  </TableBody>
-                </Table>
-              )}
-              {attendance.length > itemsPerPage && (
-                <div className="flex justify-between items-center mt-4">
-                  <Button variant="outline" size="sm" className="rounded-xl h-8" disabled={attendancePage === 1} onClick={() => setAttendancePage(prev => Math.max(1, prev - 1))}>Previous</Button>
-                  <span className="text-xs font-bold text-slate-500">Page {attendancePage} of {Math.ceil(attendance.length / itemsPerPage)}</span>
-                  <Button variant="outline" size="sm" className="rounded-xl h-8" disabled={attendancePage === Math.ceil(attendance.length / itemsPerPage)} onClick={() => setAttendancePage(prev => Math.min(Math.ceil(attendance.length / itemsPerPage), prev + 1))}>Next</Button>
-                </div>
-              )}
-            </CardContent>
-          </Card>
-        </TabsContent>
-
-        <TabsContent value="followups">
-          <Card className="border-none shadow-xl">
-            <CardHeader className="flex flex-row items-center justify-between">
-              <div>
-                <CardTitle className="text-lg font-bold">Today's Follow-up Tasks</CardTitle>
-                <CardDescription>Contact these people scheduled for today</CardDescription>
-              </div>
-              <Badge className="bg-primary/10 text-primary border-none font-bold">
-                {inquiries.filter(inq => inq.followUpDate && isSameDay(inq.followUpDate.toDate(), startOfToday())).length} Pending
-              </Badge>
-            </CardHeader>
-            <CardContent>
-              {isMobile ? (
-                <div className="grid gap-3">
-                  {paginate(inquiries.filter(inq => inq.followUpDate && isSameDay(inq.followUpDate.toDate(), startOfToday())), followupsPage).map((inq) => (
-                    <div key={inq.id} className="p-4 rounded-xl border border-slate-100 bg-white shadow-sm flex flex-col gap-3">
-                      <div className="flex justify-between items-start">
-                        <div>
-                          <p className="font-bold text-slate-900 border-b border-slate-100 pb-1 mb-1">{inq.name}</p>
-                          <p className="text-[10px] text-slate-500 uppercase font-bold">{inq.source}</p>
-                        </div>
-                        <a href={`tel:${inq.phone}`} className="p-2 bg-primary/10 rounded-full text-primary hover:bg-primary/20 transition-colors">
-                          <Phone className="h-4 w-4" />
-                        </a>
-                      </div>
-                      <div className="text-sm bg-slate-50 p-2 rounded-lg border border-slate-100">
-                        <span className="text-[10px] text-slate-400 font-bold uppercase tracking-wider block mb-0.5">Last Note</span>
-                        <span className="text-slate-600 line-clamp-2">{inq.notes || 'No notes'}</span>
-                      </div>
-                      <div className="pt-2 border-t border-slate-50">
-                        <Button 
-                          size="sm" 
-                          variant="outline" 
-                          className="w-full rounded-xl font-bold text-xs h-9 bg-primary/5 text-primary border-primary/10 hover:bg-primary hover:text-white"
-                          onClick={() => handleUpdateInquiry(inq.id, { status: 'converted' })}
-                        >
-                          Mark Done / Convert
-                        </Button>
-                      </div>
-                    </div>
-                  ))}
-                  {inquiries.filter(inq => inq.followUpDate && isSameDay(inq.followUpDate.toDate(), startOfToday())).length === 0 && (
-                    <div className="text-center p-6 text-slate-400 text-sm">No follow-ups scheduled for today.</div>
-                  )}
-                  {inquiries.filter(inq => inq.followUpDate && isSameDay(inq.followUpDate.toDate(), startOfToday())).length > itemsPerPage && (
-                    <div className="flex justify-between items-center mt-2">
-                      <Button variant="outline" size="sm" className="rounded-xl h-8" disabled={followupsPage === 1} onClick={() => setFollowupsPage(prev => Math.max(1, prev - 1))}>Previous</Button>
-                      <span className="text-xs font-bold text-slate-500">Page {followupsPage}</span>
-                      <Button variant="outline" size="sm" className="rounded-xl h-8" disabled={followupsPage === Math.ceil(inquiries.filter(inq => inq.followUpDate && isSameDay(inq.followUpDate.toDate(), startOfToday())).length / itemsPerPage)} onClick={() => setFollowupsPage(prev => prev + 1)}>Next</Button>
-                    </div>
-                  )}
-                </div>
-              ) : (
-                <Table>
-                  <TableHeader>
-                    <TableRow className="hover:bg-transparent border-slate-100">
-                      <TableHead className="text-xs font-bold uppercase tracking-wider">Name</TableHead>
-                      <TableHead className="text-xs font-bold uppercase tracking-wider">Phone</TableHead>
-                      <TableHead className="text-xs font-bold uppercase tracking-wider">Last Note</TableHead>
-                      <TableHead className="text-right text-xs font-bold uppercase tracking-wider">Actions</TableHead>
-                    </TableRow>
-                  </TableHeader>
-                  <TableBody>
-                    {paginate(inquiries.filter(inq => inq.followUpDate && isSameDay(inq.followUpDate.toDate(), startOfToday())), followupsPage).map((inq) => (
-                      <TableRow key={inq.id} className="border-slate-100 hover:bg-slate-50/50">
-                        <TableCell>
-                          <p className="font-bold text-slate-900">{inq.name}</p>
-                          <p className="text-[10px] text-slate-500 uppercase font-bold">{inq.source}</p>
-                        </TableCell>
-                        <TableCell>
-                          <div className="flex items-center gap-2">
-                            <span className="font-medium">{inq.phone}</span>
-                            <a href={`tel:${inq.phone}`} className="p-1.5 bg-primary/10 rounded-lg text-primary hover:bg-primary/20 transition-colors">
-                              <Phone className="h-3.5 w-3.5" />
-                            </a>
-                          </div>
-                        </TableCell>
-                        <TableCell>
-                          <p className="text-xs text-slate-600 truncate max-w-[200px]">{inq.notes || 'No notes'}</p>
-                        </TableCell>
-                        <TableCell className="text-right">
-                          <div className="flex items-center justify-end gap-2">
-                            <Button 
-                              size="sm" 
-                              variant="outline" 
-                              className="rounded-xl font-bold text-xs h-8 bg-primary/5 text-primary border-primary/10 hover:bg-primary hover:text-white"
-                              onClick={() => handleUpdateInquiry(inq.id, { status: 'converted' })}
-                            >
-                              Mark Done / Convert
-                            </Button>
-                          </div>
-                        </TableCell>
-                      </TableRow>
-                    ))}
-                    {inquiries.filter(inq => inq.followUpDate && isSameDay(inq.followUpDate.toDate(), startOfToday())).length === 0 && (
-                      <TableRow>
-                        <TableCell colSpan={4} className="text-center py-12 text-slate-400">
-                          No follow-ups scheduled for today.
-                        </TableCell>
-                      </TableRow>
-                    )}
-                  </TableBody>
-                </Table>
-              )}
-              {!isMobile && inquiries.filter(inq => inq.followUpDate && isSameDay(inq.followUpDate.toDate(), startOfToday())).length > itemsPerPage && (
-                <div className="flex justify-between items-center mt-4">
-                  <Button variant="outline" size="sm" className="rounded-xl h-8" disabled={followupsPage === 1} onClick={() => setFollowupsPage(prev => Math.max(1, prev - 1))}>Previous</Button>
-                  <span className="text-xs font-bold text-slate-500">Page {followupsPage} of {Math.ceil(inquiries.filter(inq => inq.followUpDate && isSameDay(inq.followUpDate.toDate(), startOfToday())).length / itemsPerPage)}</span>
-                  <Button variant="outline" size="sm" className="rounded-xl h-8" disabled={followupsPage === Math.ceil(inquiries.filter(inq => inq.followUpDate && isSameDay(inq.followUpDate.toDate(), startOfToday())).length / itemsPerPage)} onClick={() => setFollowupsPage(prev => prev + 1)}>Next</Button>
-                </div>
-              )}
-            </CardContent>
-          </Card>
-        </TabsContent>
-
-        <TabsContent value="inquiries">
-          <Card className="border-none shadow-xl">
-            <CardHeader className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
-              <div>
-                <CardTitle className="text-lg font-bold">Inquiry Management</CardTitle>
-                <CardDescription>Track potential students</CardDescription>
-              </div>
-              <div className="flex flex-wrap items-center gap-2">
-                <Button 
-                  variant="outline" 
-                  size="sm" 
-                  className="rounded-xl font-bold"
-                  onClick={() => {
-                    const link = `${window.location.origin}?view=public-inquiry`;
-                    navigator.clipboard.writeText(link);
-                    toast.success('Public inquiry link copied to clipboard');
-                  }}
-                >
-                  <Copy className="mr-2 h-4 w-4" /> Copy Form Link
-                </Button>
-                <Dialog open={isAddingInquiry} onOpenChange={setIsAddingInquiry}>
-                  <DialogTrigger render={<Button className="rounded-xl font-bold shadow-lg shadow-primary/20" />}>
-                    <Plus className="mr-2 h-4 w-4" /> New Inquiry
-                  </DialogTrigger>
-                  <DialogContent className="sm:max-w-[425px]">
-                    <DialogHeader>
-                      <DialogTitle>Add New Inquiry</DialogTitle>
-                    </DialogHeader>
-                    <div className="grid gap-4 py-4">
-                      <div className="grid gap-2">
-                        <Label htmlFor="inq-name" className={formErrors.inqName ? "text-red-500 font-bold" : "font-semibold"}>Full Name</Label>
-                        <Input 
-                          id="inq-name" 
-                          className={cn("rounded-xl", formErrors.inqName && "border-red-500 focus-visible:ring-red-500")}
-                          value={newInquiry.name} 
-                          onChange={e => setNewInquiry({...newInquiry, name: e.target.value})} 
-                        />
-                        {formErrors.inqName && <p className="text-[10px] font-bold text-red-500">{formErrors.inqName}</p>}
-                      </div>
-                      <div className="grid gap-2">
-                        <Label htmlFor="inq-phone" className={formErrors.inqPhone ? "text-red-500 font-bold" : "font-semibold"}>Phone Number</Label>
-                        <Input 
-                          id="inq-phone" 
-                          className={cn("rounded-xl", formErrors.inqPhone && "border-red-500 focus-visible:ring-red-500")}
-                          value={newInquiry.phone} 
-                          onChange={e => setNewInquiry({...newInquiry, phone: e.target.value})} 
-                        />
-                        {formErrors.inqPhone && <p className="text-[10px] font-bold text-red-500">{formErrors.inqPhone}</p>}
-                      </div>
-                      <div className="grid gap-2">
-                        <Label htmlFor="inq-source">Source</Label>
-                        <Select value={newInquiry.source} onValueChange={v => setNewInquiry({...newInquiry, source: v})}>
-                          <SelectTrigger>
-                            <SelectValue placeholder="Select source" />
-                          </SelectTrigger>
-                          <SelectContent>
-                            <SelectItem value="walk-in">Walk-in</SelectItem>
-                            <SelectItem value="google">Google/Online</SelectItem>
-                            <SelectItem value="referral">Referral</SelectItem>
-                            <SelectItem value="social">Social Media</SelectItem>
-                          </SelectContent>
-                        </Select>
-                      </div>
-                      <div className="grid gap-2">
-                        <Label htmlFor="inq-followup">Follow-up Date (Optional)</Label>
-                        <Input 
-                          id="inq-followup" 
-                          type="date" 
-                          onChange={e => setNewInquiry({...newInquiry, followUpDate: e.target.value ? new Date(e.target.value) : undefined})} 
-                        />
-                      </div>
-                    </div>
-                    <DialogFooter>
-                      <Button variant="outline" onClick={() => setIsAddingInquiry(false)}>Cancel</Button>
-                      <Button onClick={handleAddInquiry}>Save Inquiry</Button>
-                    </DialogFooter>
-                  </DialogContent>
-                </Dialog>
-              </div>
-            </CardHeader>
-            <CardContent className="space-y-4">
-              <div className="flex flex-wrap items-center gap-4 bg-slate-50 p-3 rounded-xl border border-slate-100">
-                <div className="flex items-center gap-2">
-                  <Filter className="h-4 w-4 text-slate-400" />
-                  <span className="text-xs font-bold text-slate-500 uppercase">Filters:</span>
-                </div>
-                <div className="flex gap-1">
-                  {(['all', 'today', 'week', 'month'] as const).map((f) => (
-                    <Button 
-                      key={f} 
-                      variant={inquiryFilter === f ? 'default' : 'ghost'} 
-                      size="sm" 
-                      onClick={() => setInquiryFilter(f)}
-                      className="rounded-lg text-xs font-bold h-8 capitalize"
-                    >
-                      {f}
-                    </Button>
-                  ))}
-                </div>
-                <div className="h-4 w-[1px] bg-slate-200" />
-                <Select value={inquiryStatusFilter} onValueChange={(v: any) => setInquiryStatusFilter(v)}>
-                  <SelectTrigger className="w-[130px] h-8 text-xs font-bold rounded-lg bg-white border-slate-200">
-                    <SelectValue placeholder="Status" />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="all">All Status</SelectItem>
-                    <SelectItem value="pending">Pending</SelectItem>
-                    <SelectItem value="converted">Converted</SelectItem>
-                    <SelectItem value="cancelled">Cancelled</SelectItem>
-                  </SelectContent>
-                </Select>
-              </div>
-
-              <Table>
-                <TableHeader className={isMobile ? "hidden" : ""}>
-                  <TableRow className="hover:bg-transparent border-slate-100">
-                    <TableHead className="text-xs font-bold uppercase tracking-wider">Name</TableHead>
-                    <TableHead className="text-xs font-bold uppercase tracking-wider">Phone</TableHead>
-                    <TableHead className="text-xs font-bold uppercase tracking-wider">Status</TableHead>
-                    <TableHead className="text-xs font-bold uppercase tracking-wider">Follow-up</TableHead>
-                    <TableHead className="text-xs font-bold uppercase tracking-wider">Date</TableHead>
-                    <TableHead className="text-right text-xs font-bold uppercase tracking-wider">Actions</TableHead>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {(() => {
-                    const filteredInqList = inquiries
-                      .filter(inq => {
-                        if (inquiryStatusFilter !== 'all' && inq.status !== inquiryStatusFilter) return false;
-                        
-                        const date = inq.createdAt?.toDate();
-                        if (!date) return true;
-                        if (inquiryFilter === 'today') return isSameDay(date, startOfToday());
-                        if (inquiryFilter === 'week') return isWithinInterval(date, { start: startOfWeek(new Date()), end: endOfWeek(new Date()) });
-                        if (inquiryFilter === 'month') return isWithinInterval(date, { start: startOfMonth(new Date()), end: endOfMonth(new Date()) });
-                        return true;
-                      })
-                      .sort((a, b) => (b.createdAt?.toMillis() || 0) - (a.createdAt?.toMillis() || 0));
-                    
-                    if (isMobile) {
-                      return (
-                        <TableRow>
-                          <TableCell colSpan={6} className="p-0">
-                            <div className="grid gap-4 w-full">
-                              {paginate(filteredInqList, inquiriesPage).map((inq) => (
-                                <div key={inq.id} className="p-4 rounded-xl border border-slate-100 bg-white shadow-sm flex flex-col gap-3">
-                                  <div className="flex justify-between items-start">
-                                    <div>
-                                      <p className="font-bold text-slate-900 border-b border-slate-100 pb-1 mb-1">{inq.name}</p>
-                                      <p className="text-[10px] text-slate-500 uppercase font-bold">{inq.source}</p>
-                                    </div>
-                                    <div className="flex flex-col items-end gap-1">
-                                      <Badge variant="outline" className={`rounded-full px-2 py-0.5 text-[9px] font-bold uppercase ${
-                                        inq.status === 'converted' ? 'bg-success/5 text-success border-success/10' :
-                                        inq.status === 'cancelled' ? 'bg-danger/5 text-danger border-danger/10' :
-                                        'bg-orange-50 text-orange-600 border-orange-100'
-                                      }`}>
-                                        {inq.status || 'pending'}
-                                      </Badge>
-                                      <a href={`tel:${inq.phone}`} className="flex items-center gap-1 text-[10px] font-bold text-primary bg-primary/10 px-2 py-1 rounded-full">
-                                        <Phone className="h-3 w-3" /> Call
-                                      </a>
-                                    </div>
-                                  </div>
-                                  <div className="flex justify-between items-center text-xs font-medium text-slate-600 bg-slate-50 p-2.5 rounded-lg border border-slate-100">
-                                    <div className="flex flex-col gap-0.5 px-2">
-                                      <span className="text-[9px] text-slate-400 font-bold uppercase tracking-wider">Date</span>
-                                      <span>{inq.createdAt ? format(inq.createdAt.toDate(), 'MMM dd') : '...'}</span>
-                                    </div>
-                                    <div className="w-px h-8 bg-slate-200" />
-                                    <div className="flex flex-col gap-0.5 px-2">
-                                      <span className="text-[9px] text-slate-400 font-bold uppercase tracking-wider">Follow-up</span>
-                                      {inq.followUpDate ? (
-                                        <span className={isSameDay(inq.followUpDate.toDate(), startOfToday()) ? 'text-primary' : ''}>
-                                          {format(inq.followUpDate.toDate(), 'MMM dd')}
-                                        </span>
-                                      ) : (
-                                        <span className="text-slate-400">None</span>
-                                      )}
-                                    </div>
-                                  </div>
-                                  <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-50">
-                                    <Dialog>
-                                      <DialogTrigger asChild>
-                                        <Button size="sm" variant="ghost" className="h-8 w-8 p-0 rounded-lg text-slate-400 hover:text-primary border-none">
-                                          <MessageSquare className="h-4 w-4" />
-                                        </Button>
-                                      </DialogTrigger>
-                                      <DialogContent className="rounded-3xl w-[90%] max-w-[400px]">
-                                        <DialogHeader>
-                                          <DialogTitle>Notes for {inq.name}</DialogTitle>
-                                        </DialogHeader>
-                                        <div className="py-2">
-                                          <Label htmlFor={`m-notes-${inq.id}`}>Inquiry Notes</Label>
-                                          <textarea 
-                                            id={`m-notes-${inq.id}`}
-                                            className="mt-2 w-full min-h-[100px] rounded-xl border border-slate-200 p-3 text-sm focus:outline-none focus:ring-2 focus:ring-primary/20"
-                                            placeholder="Add details about the conversation..."
-                                            defaultValue={inq.notes}
-                                            onBlur={(e) => handleUpdateInquiry(inq.id, { notes: e.target.value })}
-                                          />
-                                        </div>
-                                      </DialogContent>
-                                    </Dialog>
-
-                                    <Dialog>
-                                      <DialogTrigger asChild>
-                                        <Button size="sm" variant="ghost" className="h-8 w-8 p-0 rounded-lg text-slate-400 hover:text-primary border-none">
-                                          <Calendar className="h-4 w-4" />
-                                        </Button>
-                                      </DialogTrigger>
-                                      <DialogContent className="rounded-3xl w-[90%] max-w-[400px]">
-                                        <DialogHeader>
-                                          <DialogTitle>Set Follow-up Date</DialogTitle>
-                                        </DialogHeader>
-                                        <div className="py-4 space-y-4">
-                                          <div className="grid gap-2">
-                                            <Label>Select Date</Label>
-                                            <Input 
-                                              type="date" 
-                                              className="rounded-xl"
-                                              onChange={(e) => {
-                                                if (e.target.value) {
-                                                  handleUpdateInquiry(inq.id, { followUpDate: new Date(e.target.value) });
-                                                }
-                                              }}
-                                            />
-                                          </div>
-                                        </div>
-                                      </DialogContent>
-                                    </Dialog>
-
-                                    {inq.status !== 'converted' && (
-                                      <Button 
-                                        size="sm" 
-                                        variant="outline" 
-                                        className="rounded-xl font-bold text-xs h-8 bg-primary/5 text-primary border-primary/10 hover:bg-primary hover:text-white"
-                                        onClick={() => handleConvertInquiry(inq)}
-                                      >
-                                        Convert
-                                      </Button>
-                                    )}
-                                  </div>
-                                </div>
-                              ))}
-                              {filteredInqList.length === 0 && (
-                                <div className="text-center p-6 text-slate-400 text-sm">
-                                  No inquiries found matching your filters.
-                                </div>
-                              )}
-                              {filteredInqList.length > itemsPerPage && (
-                                <div className="flex justify-between items-center mt-2">
-                                  <Button variant="outline" size="sm" className="rounded-xl h-8" disabled={inquiriesPage === 1} onClick={() => setInquiriesPage(prev => Math.max(1, prev - 1))}>Previous</Button>
-                                  <span className="text-xs font-bold text-slate-500">Page {inquiriesPage}</span>
-                                  <Button variant="outline" size="sm" className="rounded-xl h-8" disabled={inquiriesPage === Math.ceil(filteredInqList.length / itemsPerPage)} onClick={() => setInquiriesPage(prev => prev + 1)}>Next</Button>
-                                </div>
-                              )}
-                            </div>
-                          </TableCell>
-                        </TableRow>
-                      );
-                    }
-
-                    return (
-                      <>
-                        {paginate(filteredInqList, inquiriesPage).map((inq) => (
-                          <TableRow key={inq.id} className="border-slate-100 hover:bg-slate-50/50">
-                            <TableCell>
-                              <div>
-                                <p className="font-bold text-slate-900">{inq.name}</p>
-                                <p className="text-[10px] text-slate-500 uppercase font-bold">{inq.source}</p>
-                              </div>
-                            </TableCell>
-                            <TableCell>
-                              <div className="flex items-center gap-2">
-                                <span className="font-medium">{inq.phone}</span>
-                                <a href={`tel:${inq.phone}`} className="p-1.5 bg-primary/10 rounded-lg text-primary hover:bg-primary/20 transition-colors">
-                                  <Phone className="h-3.5 w-3.5" />
-                                </a>
-                              </div>
-                            </TableCell>
-                            <TableCell>
-                              <Badge variant="outline" className={`rounded-full px-3 py-0.5 text-[10px] font-bold uppercase ${
-                                inq.status === 'converted' ? 'bg-success/5 text-success border-success/10' :
-                                inq.status === 'cancelled' ? 'bg-danger/5 text-danger border-danger/10' :
-                                'bg-orange-50 text-orange-600 border-orange-100'
-                              }`}>
-                                {inq.status || 'pending'}
-                              </Badge>
-                            </TableCell>
-                            <TableCell>
-                              {inq.followUpDate ? (
-                                <div className={`flex items-center gap-1.5 text-xs font-bold ${isSameDay(inq.followUpDate.toDate(), startOfToday()) ? 'text-primary' : 'text-slate-500'}`}>
-                                  <Clock className="h-3.5 w-3.5" />
-                                  {format(inq.followUpDate.toDate(), 'MMM dd')}
-                                </div>
-                              ) : (
-                                <span className="text-xs text-slate-300">No follow-up</span>
-                              )}
-                            </TableCell>
-                            <TableCell className="text-slate-500 text-xs">{inq.createdAt ? format(inq.createdAt.toDate(), 'MMM dd, yyyy') : '...'}</TableCell>
-                            <TableCell className="text-right">
-                              <div className="flex items-center justify-end gap-2">
-                                <Dialog>
-                                  <DialogTrigger render={<Button size="sm" variant="ghost" className="h-8 w-8 p-0 rounded-lg text-slate-400 hover:text-primary" />}>
-                                    <MessageSquare className="h-4 w-4" />
-                                  </DialogTrigger>
-                                  <DialogContent>
-                                    <DialogHeader>
-                                      <DialogTitle>Notes for {inq.name}</DialogTitle>
-                                    </DialogHeader>
-                                    <div className="py-4">
-                                      <Label htmlFor="notes">Inquiry Notes</Label>
-                                      <textarea 
-                                        id="notes"
-                                        className="mt-2 w-full min-h-[100px] rounded-xl border border-slate-200 p-3 text-sm focus:outline-none focus:ring-2 focus:ring-primary/20"
-                                        placeholder="Add details about the conversation..."
-                                        defaultValue={inq.notes}
-                                        onBlur={(e) => handleUpdateInquiry(inq.id, { notes: e.target.value })}
-                                      />
-                                    </div>
-                                  </DialogContent>
-                                </Dialog>
-
-                                <Dialog>
-                                  <DialogTrigger render={<Button size="sm" variant="ghost" className="h-8 w-8 p-0 rounded-lg text-slate-400 hover:text-primary" />}>
-                                    <Calendar className="h-4 w-4" />
-                                  </DialogTrigger>
-                                  <DialogContent>
-                                    <DialogHeader>
-                                      <DialogTitle>Set Follow-up Date</DialogTitle>
-                                    </DialogHeader>
-                                    <div className="py-4 space-y-4">
-                                      <div className="grid gap-2">
-                                        <Label>Select Date</Label>
-                                        <Input 
-                                          type="date" 
-                                          className="rounded-xl"
-                                          onChange={(e) => {
-                                            if (e.target.value) {
-                                              handleUpdateInquiry(inq.id, { followUpDate: new Date(e.target.value) });
-                                            }
-                                          }}
-                                        />
-                                      </div>
-                                    </div>
-                                  </DialogContent>
-                                </Dialog>
-
-                                {inq.status !== 'converted' && (
-                                  <Button 
-                                    size="sm" 
-                                    variant="outline" 
-                                    className="rounded-xl font-bold text-xs h-8 bg-primary/5 text-primary border-primary/10 hover:bg-primary hover:text-white"
-                                    onClick={() => handleConvertInquiry(inq)}
-                                  >
-                                    Convert
-                                  </Button>
-                                )}
-                              </div>
-                            </TableCell>
-                          </TableRow>
-                        ))}
-                        {filteredInqList.length === 0 && (
-                          <TableRow>
-                            <TableCell colSpan={6} className="text-center py-12 text-slate-400">
-                              No inquiries found matching your filters.
-                            </TableCell>
-                          </TableRow>
-                        )}
-                        {!isMobile && filteredInqList.length > itemsPerPage && (
-                          <TableRow>
-                            <TableCell colSpan={6}>
-                              <div className="flex justify-between items-center w-full py-2">
-                                <Button variant="outline" size="sm" className="rounded-xl h-8" disabled={inquiriesPage === 1} onClick={() => setInquiriesPage(prev => Math.max(1, prev - 1))}>Previous</Button>
-                                <span className="text-xs font-bold text-slate-500">Page {inquiriesPage} of {Math.ceil(filteredInqList.length / itemsPerPage)}</span>
-                                <Button variant="outline" size="sm" className="rounded-xl h-8" disabled={inquiriesPage === Math.ceil(filteredInqList.length / itemsPerPage)} onClick={() => setInquiriesPage(prev => prev + 1)}>Next</Button>
-                              </div>
-                            </TableCell>
-                          </TableRow>
-                        )}
-                      </>
-                    );
-                  })()}
-                </TableBody>
-              </Table>
-            </CardContent>
-          </Card>
-        </TabsContent>
-
-        <TabsContent value="payments" className="space-y-6">
-          {myInvoices.length > 0 && (
-            <Card className="border-none shadow-xl bg-orange-50/50">
-              <CardHeader>
-                <CardTitle className="text-lg font-bold">Platform Invoices</CardTitle>
-                <CardDescription>Your billing history for LibStack SaaS platform</CardDescription>
-              </CardHeader>
-              <CardContent>
-                {isMobile ? (
-                  <div className="grid gap-3">
-                    {myInvoices.sort((a,b) => (b.createdAt?.toMillis() || 0) - (a.createdAt?.toMillis() || 0)).map(inv => (
-                      <div key={inv.id} className="p-4 rounded-xl border border-orange-100 bg-white shadow-sm flex flex-col gap-3">
-                        <div className="flex justify-between items-start">
-                          <div className="flex items-center gap-2">
-                            <span className="font-bold text-slate-900">{inv.billingMonth}</span>
-                            {inv.version && inv.version > 1 && (
-                              <Badge variant="outline" className="text-[9px] bg-amber-50 text-amber-700 border-amber-200">Updated</Badge>
-                            )}
-                          </div>
-                          <Badge variant={inv.status === 'paid' ? 'default' : 'outline'} className={`rounded-full px-2 py-0.5 text-[9px] font-bold uppercase ${inv.status === 'pending' ? 'border-orange-500 text-orange-600' : ''}`}>
-                            {inv.status}
-                          </Badge>
-                        </div>
-                        <div className="flex justify-between items-center text-xs bg-orange-50/50 p-2.5 rounded-lg border border-orange-100/50">
-                          <div className="flex flex-col">
-                            <span className="text-[10px] text-slate-500 font-bold uppercase tracking-wider mb-0.5">Active Seats</span>
-                            <span className="font-medium text-slate-700">{inv.activeStudentCount}</span>
-                          </div>
-                          <div className="flex flex-col text-right">
-                            <span className="text-[10px] text-slate-500 font-bold uppercase tracking-wider mb-0.5">Amount</span>
-                            <span className={`font-bold ${inv.version && inv.version > 1 ? 'text-amber-600' : 'text-slate-900'}`}>₹{inv.finalAmount}</span>
-                          </div>
-                        </div>
-                        <div className="pt-1">
-                          {inv.status === 'pending' ? (
-                            isAdmin ? (
-                              <Button 
-                                size="sm" 
-                                onClick={() => setPayingInvoice(inv)}
-                                className="w-full rounded-xl font-bold bg-primary shadow-sm hover:shadow-md transition-all h-9"
-                              >
-                                Pay ₹{inv.finalAmount}
-                              </Button>
-                            ) : (
-                              <Badge variant="outline" className="w-full justify-center py-2 rounded-xl text-orange-600 border-orange-200 bg-orange-50">Pending Payment</Badge>
-                            )
-                          ) : (
-                            <div className="text-center text-xs text-slate-500 font-bold bg-slate-50 py-2 rounded-xl border border-slate-100">
-                              Paid on {inv.paidAt?.toDate?.()?.toLocaleDateString()}
-                            </div>
-                          )}
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                ) : (
-                <Table>
-                  <TableHeader>
-                    <TableRow>
-                      <TableHead>Billing Month</TableHead>
-                      <TableHead>Active Seats</TableHead>
-                      <TableHead>Amount</TableHead>
-                      <TableHead>Status</TableHead>
-                      <TableHead className="text-right">Action</TableHead>
-                    </TableRow>
-                  </TableHeader>
-                  <TableBody>
-                    {myInvoices.sort((a,b) => (b.createdAt?.toMillis() || 0) - (a.createdAt?.toMillis() || 0)).map(inv => (
-                      <TableRow key={inv.id}>
-                        <TableCell className="font-bold flex items-center gap-2">
-                          {inv.billingMonth}
-                          {inv.version && inv.version > 1 && (
-                            <Badge variant="outline" className="text-[10px] bg-amber-50 text-amber-700 border-amber-200">Updated</Badge>
-                          )}
-                        </TableCell>
-                        <TableCell>{inv.activeStudentCount}</TableCell>
-                        <TableCell className={`font-bold ${inv.version && inv.version > 1 ? 'text-amber-600' : ''}`}>
-                          ₹{inv.finalAmount}
-                        </TableCell>
-                        <TableCell>
-                          <Badge variant={inv.status === 'paid' ? 'default' : 'outline'} className={inv.status === 'pending' ? 'border-orange-500 text-orange-600' : ''}>
-                            {inv.status}
-                          </Badge>
-                        </TableCell>
-                        <TableCell className="text-right">
-                          {inv.status === 'pending' ? (
-                            isAdmin ? (
-                              <Button 
-                                size="sm" 
-                                onClick={() => setPayingInvoice(inv)}
-                                className="rounded-xl font-bold bg-primary shadow-sm hover:shadow-md transition-all"
-                              >
-                                Pay ₹{inv.finalAmount}
-                              </Button>
-                            ) : (
-                              <Badge variant="outline" className="text-orange-600 border-orange-200">Pending</Badge>
-                            )
-                          ) : (
-                            <span className="text-xs text-slate-500 font-bold">Paid on {inv.paidAt?.toDate?.()?.toLocaleDateString()}</span>
-                          )}
-                        </TableCell>
-                      </TableRow>
-                    ))}
-                  </TableBody>
-                </Table>
-                )}
-              </CardContent>
-            </Card>
-          )}
-          <div className="grid gap-6 sm:grid-cols-3">
-            <Card className="border-none shadow-xl">
-              <CardHeader className="flex flex-row items-center justify-between pb-2">
-                <CardTitle className="text-xs font-bold uppercase tracking-wider text-slate-500">Collected Revenue</CardTitle>
-                <CheckCircle2 className="h-4 w-4 text-success" />
-              </CardHeader>
-              <CardContent>
-                <div className="text-3xl font-extrabold text-success">
-                  ₹{bills.filter(b => b.status === 'paid').reduce((sum, b) => sum + b.amount, 0).toLocaleString()}
-                </div>
-              </CardContent>
-            </Card>
-            <Card className="border-none shadow-xl">
-              <CardHeader className="flex flex-row items-center justify-between pb-2">
-                <CardTitle className="text-xs font-bold uppercase tracking-wider text-slate-500">Pending Dues</CardTitle>
-                <AlertTriangle className="h-4 w-4 text-orange-500" />
-              </CardHeader>
-              <CardContent>
-                <div className="text-3xl font-extrabold text-orange-500">
-                  ₹{bills.filter(b => b.status === 'pending').reduce((sum, b) => sum + b.amount, 0).toLocaleString()}
-                </div>
-              </CardContent>
-            </Card>
-            <Card className="border-none shadow-xl">
-              <CardHeader className="flex flex-row items-center justify-between pb-2">
-                <CardTitle className="text-xs font-bold uppercase tracking-wider text-slate-500">Pending Verification</CardTitle>
-                <ShieldCheck className="h-4 w-4 text-blue-500" />
-              </CardHeader>
-              <CardContent>
-                <div className="text-3xl font-extrabold text-blue-500">
-                  {bills.filter(b => b.status === 'verifying').length}
-                </div>
-              </CardContent>
-            </Card>
-            <Card className="border-none shadow-xl">
-              <CardHeader className="flex flex-row items-center justify-between pb-2">
-                <CardTitle className="text-xs font-bold uppercase tracking-wider text-slate-500">Total Bills</CardTitle>
-                <Receipt className="h-4 w-4 text-primary" />
-              </CardHeader>
-              <CardContent>
-                <div className="text-3xl font-extrabold">{bills.length}</div>
-              </CardContent>
-            </Card>
-          </div>
-
-          <Card className="border-none shadow-xl">
-            <CardHeader className="flex flex-col md:flex-row md:items-center justify-between gap-4">
-              <div>
-                <CardTitle>Billing & Payments</CardTitle>
-                <CardDescription>Manage all student payments</CardDescription>
-              </div>
-              {isAdmin && (
-                <div className="flex flex-col md:flex-row items-stretch md:items-center gap-2 w-full md:w-auto">
-                  <Button 
-                    variant="outline" 
-                    className="gap-2 rounded-xl text-primary border-primary/20 bg-primary/5 hover:bg-primary/10 w-full md:w-auto"
-                    onClick={handleGenerateMonthlyBills}
-                    disabled={isProcessing}
-                  >
-                    {isProcessing ? <Loader2 className="h-4 w-4 animate-spin" /> : <Receipt className="h-4 w-4" />}
-                    Generate Monthly Bills
-                  </Button>
-                  <Button 
-                    variant="outline" 
-                    className="gap-2 rounded-xl w-full md:w-auto"
-                    onClick={() => {
-
-                    const pendingCount = bills.filter(b => b.status === 'pending').length;
-                    if (pendingCount === 0) return toast.info('No pending bills found');
-                    // Trigger bulk reminder (WhatsApp)
-                    toast.success(`Sent reminders for ${pendingCount} pending bills.`);
-                  }}
-                >
-                  Send Reminders to All Pending
-                </Button>
-                </div>
-              )}
-            </CardHeader>
-            <CardContent>
-              {isMobile ? (
-                <div className="grid gap-4 mt-2">
-                  {paginate(bills.sort((a, b) => (b.createdAt?.toMillis() || 0) - (a.createdAt?.toMillis() || 0)), paymentsPage).map((bill) => {
-                    const student = students.find(s => s.uid === bill.studentUid || s.id === bill.studentUid);
-                    return (
-                      <div key={bill.id} className="p-4 rounded-xl border border-slate-100 bg-white shadow-sm flex flex-col gap-3">
-                        <div className="flex justify-between items-start">
-                          <div>
-                            <p className="font-bold text-slate-900 border-b border-slate-100 pb-1 mb-1">{student?.name || 'Unknown'}</p>
-                            <p className="text-xs text-slate-500 mt-1">{student?.phone}</p>
-                          </div>
-                          <div className="flex flex-col items-end gap-1">
-                            <Badge variant="outline" className={`rounded-full px-2 py-0.5 text-[9px] font-bold uppercase ${
-                              bill.status === 'paid' ? 'bg-success/5 text-success border-success/10' : 
-                              bill.status === 'verifying' ? 'bg-blue-50 text-blue-600 border-blue-100' :
-                              'bg-orange-50 text-orange-600 border-orange-100'
-                            }`}>
-                              {bill.status}
-                            </Badge>
-                            {bill.status === 'verifying' && bill.transactionId && (
-                              <p className="text-[9px] font-mono text-slate-400 mt-0.5">ID: {bill.transactionId}</p>
-                            )}
-                          </div>
-                        </div>
-                        <div className="flex justify-between items-center bg-slate-50 p-3 rounded-lg border border-slate-100">
-                          <div className="flex flex-col">
-                            <span className="text-[10px] text-slate-400 font-bold uppercase tracking-wider mb-1">Amount</span>
-                            <span className="font-bold text-slate-700">₹{bill.amount}</span>
-                          </div>
-                          <div className="flex flex-col text-right">
-                            <span className="text-[10px] text-slate-400 font-bold uppercase tracking-wider mb-1">Generated</span>
-                            <span className="text-sm font-medium text-slate-600">{bill.createdAt ? format(bill.createdAt.toDate(), 'MMM dd, yyyy') : '--'}</span>
-                          </div>
-                        </div>
-                        <div className="flex flex-wrap items-center justify-end gap-2 pt-2 border-t border-slate-50">
-                          <Button 
-                            size="sm" 
-                            variant="ghost" 
-                            className="h-8 rounded-xl text-primary bg-primary/5 hover:bg-primary/10"
-                            onClick={() => {
-                              if (student?.phone) {
-                                window.open(`https://wa.me/91${student.phone}?text=Hi%20${student.name},%20your%20library%20payment%20of%20Rs.${bill.amount}%20is%20pending.%20Please%20pay%20via%20the%20app.`, '_blank');
-                              } else {
-                                toast.error('No phone number found');
-                              }
-                            }}
-                          >
-                            Reminder
-                          </Button>
-                          {bill.status === 'verifying' && isAdmin && (
-                            <Button 
-                              size="sm" 
-                              variant="outline"
-                              className="h-8 rounded-xl bg-blue-50 text-blue-600 border-blue-100"
-                              onClick={() => setVerifyingBill({bill, student})}
-                            >
-                              Review Payment
-                            </Button>
-                          )}
-                          
-                          {bill.status === 'pending' && isAdmin && (
-                            <Button 
-                              size="sm" 
-                              className="h-8 rounded-xl bg-slate-900 border-none"
-                              onClick={async () => {
-                                try {
-                                  await updateDoc(doc(db, 'bills', bill.id), { status: 'paid', paidAt: serverTimestamp() });
-                                  if (student?.id) {
-                                    await updateDoc(doc(db, 'students', student.id), { lastPayment: serverTimestamp() });
-                                    
-                                    await addDoc(collection(db, 'student_payments'), {
-                                      studentUid: student.id,
-                                      libraryId: library?.id,
-                                      amount: bill.amount,
-                                      method: 'cash',
-                                      status: 'paid',
-                                      paidAt: serverTimestamp(),
-                                      billId: bill.id,
-                                      createdAt: serverTimestamp()
-                                    });
-                                  }
-                                  toast.success('Marked as paid!');
-                                } catch (e) {
-                                  toast.error('Could not verify payment');
-                                }
-                              }}
-                            >
-                              Mark Paid
-                            </Button>
-                          )}
-                        </div>
-                      </div>
-                    );
-                  })}
-                  {bills.length === 0 && (
-                    <div className="text-center p-6 text-slate-400 text-sm">No bills have been generated yet.</div>
-                  )}
-                  {bills.length > itemsPerPage && (
-                    <div className="flex justify-between items-center mt-2">
-                      <Button variant="outline" size="sm" className="rounded-xl h-8" disabled={paymentsPage === 1} onClick={() => setPaymentsPage(prev => Math.max(1, prev - 1))}>Previous</Button>
-                      <span className="text-xs font-bold text-slate-500">Page {paymentsPage}</span>
-                      <Button variant="outline" size="sm" className="rounded-xl h-8" disabled={paymentsPage === Math.ceil(bills.length / itemsPerPage)} onClick={() => setPaymentsPage(prev => prev + 1)}>Next</Button>
-                    </div>
-                  )}
-                </div>
-              ) : (
-              <Table>
-                <TableHeader>
-                  <TableRow>
-                    <TableHead>Student</TableHead>
-                    <TableHead>Phone</TableHead>
-                    <TableHead>Amount</TableHead>
-                    <TableHead>Status</TableHead>
-                    <TableHead>Date Generated</TableHead>
-                    <TableHead className="text-right">Actions</TableHead>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {paginate(bills.sort((a, b) => (b.createdAt?.toMillis() || 0) - (a.createdAt?.toMillis() || 0)), paymentsPage).map((bill) => {
-                    const student = students.find(s => s.uid === bill.studentUid || s.id === bill.studentUid);
-                    return (
-                      <TableRow key={bill.id}>
-                        <TableCell className="font-bold">{student?.name || 'Unknown'}</TableCell>
-                        <TableCell>{student?.phone}</TableCell>
-                        <TableCell className="font-bold">₹{bill.amount}</TableCell>
-                        <TableCell>
-                          <Badge variant="outline" className={`rounded-full px-3 py-0.5 text-[10px] font-bold uppercase ${
-                            bill.status === 'paid' ? 'bg-success/5 text-success border-success/10' : 
-                            bill.status === 'verifying' ? 'bg-blue-50 text-blue-600 border-blue-100' :
-                            'bg-orange-50 text-orange-600 border-orange-100'
-                          }`}>
-                            {bill.status}
-                          </Badge>
-                          {bill.status === 'verifying' && bill.transactionId && (
-                            <div className="flex flex-col gap-1 mt-1">
-                              <p className="text-[10px] font-mono text-slate-400">ID: {bill.transactionId}</p>
-                            </div>
-                          )}
-                        </TableCell>
-                        <TableCell className="text-slate-500">{bill.createdAt ? format(bill.createdAt.toDate(), 'MMM dd, yyyy') : '--'}</TableCell>
-                        <TableCell className="text-right flex items-center justify-end gap-2">
-                          <Button 
-                            size="sm" 
-                            variant="ghost" 
-                            className="h-8 rounded-xl text-primary"
-                            onClick={() => {
-                              if (student?.phone) {
-                                window.open(`https://wa.me/91${student.phone}?text=Hi%20${student.name},%20your%20library%20payment%20of%20Rs.${bill.amount}%20is%20pending.%20Please%20pay%20via%20the%20app.`, '_blank');
-                              } else {
-                                toast.error('No phone number found');
-                              }
-                            }}
-                          >
-                            Reminder
-                          </Button>
-                      {bill.status === 'verifying' && isAdmin && (
-                            <Button 
-                              size="sm" 
-                              variant="outline"
-                              className="h-8 rounded-xl bg-blue-50 text-blue-600 border-blue-100"
-                              onClick={() => setVerifyingBill({bill, student})}
-                            >
-                              Review Payment
-                            </Button>
-                          )}
-                          
-                          {bill.status === 'pending' && isAdmin && (
-                            <Button 
-                              size="sm" 
-                              className="h-8 rounded-xl bg-slate-900 border-none"
-                              onClick={async () => {
-                                try {
-                                  await updateDoc(doc(db, 'bills', bill.id), { status: 'paid', paidAt: serverTimestamp() });
-                                  if (student?.id) {
-                                    await updateDoc(doc(db, 'students', student.id), { lastPayment: serverTimestamp() });
-                                    
-                                    // Log this payment in history
-                                    await addDoc(collection(db, 'student_payments'), {
-                                      studentUid: student.id,
-                                      libraryId: library?.id,
-                                      amount: bill.amount,
-                                      method: 'cash', // Admin manual confirmation is usually cash/desk
-                                      status: 'paid',
-                                      paidAt: serverTimestamp(),
-                                      billId: bill.id,
-                                      createdAt: serverTimestamp()
-                                    });
-                                  }
-                                  toast.success('Marked as paid!');
-                                } catch (e) {
-                                  toast.error('Could not verify payment');
-                                }
-                              }}
-                            >
-                              Mark Paid
-                            </Button>
-                          )}
-                        </TableCell>
-                      </TableRow>
-                    );
-                  })}
-                  {bills.length === 0 && (
-                    <TableRow>
-                      <TableCell colSpan={6} className="text-center py-12 text-slate-400">
-                        No bills have been generated yet.
-                      </TableCell>
-                    </TableRow>
-                  )}
-                </TableBody>
-              </Table>
-              )}
-              {!isMobile && bills.length > itemsPerPage && (
-                <div className="flex justify-between items-center mt-4">
-                  <Button variant="outline" size="sm" className="rounded-xl h-8" disabled={paymentsPage === 1} onClick={() => setPaymentsPage(prev => Math.max(1, prev - 1))}>Previous</Button>
-                  <span className="text-xs font-bold text-slate-500">Page {paymentsPage} of {Math.ceil(bills.length / itemsPerPage)}</span>
-                  <Button variant="outline" size="sm" className="rounded-xl h-8" disabled={paymentsPage === Math.ceil(bills.length / itemsPerPage)} onClick={() => setPaymentsPage(prev => prev + 1)}>Next</Button>
-                </div>
-              )}
-            </CardContent>
-          </Card>
-        </TabsContent>
-
-        <TabsContent value="settings" className="space-y-6">
+            <TabsContent value="settings" className="space-y-6">
           <Card className="border-none shadow-xl">
             <CardHeader>
               <CardTitle className="flex items-center gap-2">
@@ -3291,6 +3896,80 @@ export function LibraryAdminDashboard({
                     />
                     {formErrors.gstNumber && <p className="text-[10px] font-bold text-red-500">{formErrors.gstNumber}</p>}
                     {!formErrors.gstNumber && <p className="text-[10px] text-slate-400 uppercase font-bold tracking-tight mt-1">Format: 22AAAAA0000A1Z5</p>}
+                  </div>
+                  
+                  <div className="grid gap-2">
+                    <Label htmlFor="defaultTheme">Default Library Theme</Label>
+                    <Select 
+                      value={library.defaultTheme || 'light'} 
+                      onValueChange={(v: any) => setLibrary({...library, defaultTheme: v})}
+                    >
+                      <SelectTrigger className="rounded-xl font-medium">
+                        <SelectValue placeholder="Select Default Theme" />
+                      </SelectTrigger>
+                      <SelectContent className="rounded-xl">
+                        {Object.keys(themes).map(key => (
+                            <SelectItem key={key} value={key}>{themes[key as keyof typeof themes].name}</SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  </div>
+
+                  <div className="grid gap-2 pt-4 border-t border-slate-100">
+                    <Label className="font-bold text-slate-800">Public Profile Customization</Label>
+                    <div className="flex items-center justify-between">
+                      <Label htmlFor="enableCustomTheme">Enable Custom Branding</Label>
+                      <input 
+                        type="checkbox" 
+                        id="enableCustomTheme"
+                        checked={library.branding?.enableCustomTheme || false}
+                        onChange={(e) => setLibrary({
+                          ...library, 
+                          branding: { ...library.branding!, enableCustomTheme: e.target.checked }
+                        })}
+                      />
+                    </div>
+                    {library.branding?.enableCustomTheme && (
+                      <>
+                        <div className="grid gap-2">
+                          <Label>Logo</Label>
+                          <input 
+                             type="file" 
+                             className="rounded-xl border p-2"
+                             onChange={async (e) => {
+                               if (!e.target.files?.[0]) return;
+                               const file = e.target.files[0];
+                               const storage = getStorage();
+                               const storageRef = ref(storage, `logos/${library.id}/${file.name}`);
+                               await uploadBytes(storageRef, file);
+                               const url = await getDownloadURL(storageRef);
+                               setLibrary({...library, branding: {...library.branding!, logoUrl: url}});
+                               toast.success('Logo uploaded');
+                             }}
+                          />
+                        </div>
+                        <div className="grid gap-2">
+                          <Label htmlFor="primaryColor">Primary Color</Label>
+                          <Input 
+                            id="primaryColor" 
+                            type="color"
+                            value={library.branding?.primaryColor || '#000000'}
+                            className="h-11 rounded-xl"
+                            onChange={(e) => setLibrary({...library, branding: {...library.branding!, primaryColor: e.target.value}})}
+                          />
+                        </div>
+                        <div className="grid gap-2">
+                          <Label htmlFor="backgroundColorAccent">Background Accent</Label>
+                          <Input 
+                            id="backgroundColorAccent" 
+                            type="color"
+                            value={library.branding?.backgroundColorAccent || '#f8fafc'}
+                            className="h-11 rounded-xl"
+                            onChange={(e) => setLibrary({...library, branding: {...library.branding!, backgroundColorAccent: e.target.value}})}
+                          />
+                        </div>
+                      </>
+                    )}
                   </div>
                 </div>
                 <div className="space-y-4">
@@ -3390,11 +4069,11 @@ export function LibraryAdminDashboard({
                     </div>
                   )}
                   {user.role === 'super-admin' && (
-                    <div className="bg-red-50/50 p-6 rounded-2xl border border-red-100 flex flex-col justify-between">
+                    <div className="bg-card p-6 rounded-2xl border border-border flex flex-col justify-between">
                       <div>
                         <div className="flex items-center gap-3 mb-4">
-                          <div className="p-2 bg-red-100 rounded-xl">
-                            <AlertTriangle className="h-5 w-5 text-red-600" />
+                          <div className="p-2 bg-muted rounded-xl">
+                            <AlertTriangle className="h-5 w-5 text-primary" />
                           </div>
                           <h3 className="font-bold text-red-900">Danger Zone</h3>
                         </div>
@@ -3425,7 +4104,7 @@ export function LibraryAdminDashboard({
                         Ensure your library details and GST information are up to date for accurate billing and tax compliance. These details will be used in your monthly invoices.
                       </p>
                     </div>
-                    {user.role === 'library-admin' && (
+                    {(user.role === 'library-admin' || user.role === 'library-staff') && (
                       <Button 
                         className="w-full rounded-xl bg-primary shadow-lg shadow-primary/20 hover:shadow-primary/40 transition-all font-bold h-12"
                         onClick={async () => {
@@ -3462,7 +4141,10 @@ export function LibraryAdminDashboard({
             </CardContent>
           </Card>
         </TabsContent>
+          </Tabs>
+        </TabsContent>
       </Tabs>
+
       {/* 🚀 SHARED PLATFORM PAYMENT DIALOG */}
       <Dialog open={!!payingInvoice} onOpenChange={(open) => !open && setPayingInvoice(null)}>
         <DialogContent className="rounded-3xl max-w-sm p-0 overflow-hidden">
@@ -3636,14 +4318,15 @@ export function LibraryAdminDashboard({
                     await deleteDoc(doc(db, 'student_payments', pSnap.docs[0].id));
                   }
                   toast.success('Payment Rejected');
-                  setVerifyingBill(null);
+                  setTimeout(() => setVerifyingBill(null), 500);
                 } catch (e) {
+                  handleFirestoreError(e, OperationType.UPDATE, 'bills/student_payments');
                   toast.error('Could not reject');
                 } finally {
                   setIsProcessingReject(false);
                 }
               }}
-              disabled={isProcessingReject || isProcessingApprove || isStaff}
+              disabled={isProcessingReject || isProcessingApprove}
             >
               {isProcessingReject ? 'Rejecting...' : 'Reject'}
             </Button>
@@ -3662,17 +4345,129 @@ export function LibraryAdminDashboard({
                     await updateDoc(doc(db, 'students', verifyingBill!.student.id), { lastPayment: serverTimestamp(), status: 'active' });
                   }
                   toast.success('Payment Approved');
-                  setVerifyingBill(null);
+                  setTimeout(() => setVerifyingBill(null), 500);
                 } catch (e) {
+                  handleFirestoreError(e, OperationType.UPDATE, 'bills/student_payments/students');
                   toast.error('Could not approve');
                 } finally {
                   setIsProcessingApprove(false);
                 }
               }}
-              disabled={isProcessingReject || isProcessingApprove || isStaff}
+              disabled={isProcessingReject || isProcessingApprove}
             >
               {isProcessingApprove ? 'Approving...' : 'Approve'}
             </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={inquiryActionModal.open} onOpenChange={(open) => setInquiryActionModal({ ...inquiryActionModal, open })}>
+        <DialogContent className="rounded-3xl w-[95%] max-w-[500px]">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2 font-bold text-xl">
+              {inquiryActionModal.type === 'convert' && <><CheckCircle2 className="text-success h-6 w-6" /> Convert Inquiry</>}
+              {inquiryActionModal.type === 'reject' && <><XCircle className="text-danger h-6 w-6" /> Reject Inquiry</>}
+              {inquiryActionModal.type === 'follow_up' && <><Calendar className="text-amber-600 h-6 w-6" /> Schedule Follow-up</>}
+              {inquiryActionModal.type === 'view_history' && <><Clock className="text-primary h-6 w-6" /> Inquiry History</>}
+            </DialogTitle>
+            <DialogDescription className="font-medium text-slate-500">
+              {inquiryActionModal.inquiry?.name} • {inquiryActionModal.inquiry?.phone}
+            </DialogDescription>
+          </DialogHeader>
+          
+          <div className="py-4 space-y-4">
+            {inquiryActionModal.type === 'view_history' ? (
+              <ScrollArea className="h-[350px] pr-4 -mr-2">
+                <div className="space-y-6 pl-2">
+                  {inquiryActionModal.inquiry?.history?.length ? (
+                    inquiryActionModal.inquiry.history.slice().sort((a,b) => (toJSDate(b.date)?.getTime() || 0) - (toJSDate(a.date)?.getTime() || 0)).map((h, i) => (
+                      <div key={i} className="flex gap-4 relative">
+                        {i !== (inquiryActionModal.inquiry?.history?.length || 0) - 1 && (
+                          <div className="absolute left-[15px] top-8 bottom-[-24px] w-0.5 bg-slate-100" />
+                        )}
+                        <div className={`w-8 h-8 rounded-full flex items-center justify-center shrink-0 border-2 z-10 ${
+                          h.type === 'convert' ? 'bg-success/10 border-success text-success' :
+                          h.type === 'reject' ? 'bg-danger/10 border-danger text-danger' :
+                          h.type === 'create' ? 'bg-primary/10 border-primary text-primary' :
+                          'bg-amber-100 border-amber-500 text-amber-600'
+                        }`}>
+                          {h.type === 'convert' && <CheckCircle2 className="h-4 w-4" />}
+                          {h.type === 'reject' && <XCircle className="h-4 w-4" />}
+                          {h.type === 'create' && <Plus className="h-4 w-4" />}
+                          {h.type === 'follow_up' && <Calendar className="h-4 w-4" />}
+                        </div>
+                        <div className="flex-1 pb-2">
+                          <div className="flex justify-between items-center mb-1.5">
+                            <span className="text-[10px] font-extrabold text-slate-800 uppercase tracking-widest px-2 py-0.5 rounded-full bg-slate-100">
+                              {h.type.replace('_', ' ')}
+                            </span>
+                            <span className="text-[10px] text-slate-400 font-bold">
+                              {h.date && toJSDate(h.date) ? format(toJSDate(h.date)!, 'MMM dd, hh:mm a') : '...'}
+                            </span>
+                          </div>
+                          <div className="bg-slate-50 p-3 rounded-2xl border border-slate-100 shadow-sm">
+                            <p className="text-sm text-slate-600 leading-relaxed">
+                              {h.comment}
+                            </p>
+                          </div>
+                        </div>
+                      </div>
+                    ))
+                  ) : (
+                    <div className="flex flex-col items-center justify-center py-12 text-slate-400 gap-2">
+                      <MessageSquare className="h-8 w-8 opacity-20" />
+                      <p className="text-sm font-medium">No history found for this inquiry.</p>
+                    </div>
+                  )}
+                </div>
+              </ScrollArea>
+            ) : (
+              <div className="space-y-4">
+                <div className="grid gap-2">
+                  <Label htmlFor="action-comment" className="font-bold flex items-center justify-between text-slate-700">
+                    Comment <span className="text-[10px] text-red-500 uppercase font-extrabold tracking-wider bg-red-50 px-2 py-0.5 rounded-full">Mandatory</span>
+                  </Label>
+                  <textarea 
+                    id="action-comment"
+                    className="w-full min-h-[120px] rounded-2xl border border-slate-200 p-4 text-sm focus:outline-none focus:ring-2 focus:ring-primary/20 shadow-inner bg-slate-50 transition-all focus:bg-white resize-none"
+                    placeholder="Share what happened during the conversation..."
+                    value={actionComment}
+                    onChange={(e) => setActionComment(e.target.value)}
+                  />
+                </div>
+                
+                {inquiryActionModal.type === 'follow_up' && (
+                  <div className="grid gap-2">
+                    <Label htmlFor="action-date" className="font-bold text-slate-700">Next Follow-up Date</Label>
+                    <Input 
+                      id="action-date"
+                      type="date" 
+                      className="rounded-xl h-12 shadow-inner border-slate-200 bg-slate-50 focus:bg-white transition-all font-medium"
+                      value={actionFollowUpDate}
+                      onChange={(e) => setActionFollowUpDate(e.target.value)}
+                    />
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+
+          <DialogFooter className="gap-2 sm:gap-0">
+            <Button variant="ghost" className="rounded-xl font-bold h-11" onClick={() => setInquiryActionModal({ ...inquiryActionModal, open: false })}>
+              {inquiryActionModal.type === 'view_history' ? 'Close' : 'Cancel'}
+            </Button>
+            {inquiryActionModal.type !== 'view_history' && (
+              <Button 
+                className={`rounded-xl px-8 font-bold shadow-lg h-11 ${
+                  inquiryActionModal.type === 'reject' ? 'bg-red-500 hover:bg-red-600 shadow-red-500/20' : 
+                  inquiryActionModal.type === 'convert' ? 'bg-success hover:bg-success/90 shadow-success/20' :
+                  'bg-primary shadow-primary/20'
+                }`}
+                onClick={handleProcessInquiryAction}
+              >
+                {inquiryActionModal.type === 'convert' ? 'Proceed to Onboarding' : 'Save Update'}
+              </Button>
+            )}
           </DialogFooter>
         </DialogContent>
       </Dialog>

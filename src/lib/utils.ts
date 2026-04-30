@@ -18,3 +18,10 @@ export async function copyToClipboard(text: string) {
     return false;
   }
 }
+
+export const formatDuration = (minutes: number) => {
+  if (minutes < 60) return `${minutes} mins`;
+  const hours = Math.floor(minutes / 60);
+  const remainingMins = minutes % 60;
+  return `${hours} hr${hours > 1 ? 's' : ''}${remainingMins > 0 ? ` ${remainingMins} min${remainingMins !== 1 ? 's' : ''}` : ''}`;
+};

@@ -18,6 +18,7 @@ export interface Library {
   extraSeats?: number;
   isActive: boolean;
   billingMode?: 'free' | 'paid';
+  defaultTheme?: string;
   ownerUid: string;
   ownerName?: string;
   ownerPhone?: string;
@@ -31,6 +32,13 @@ export interface Library {
   paymentMode?: 'manual' | 'automatic' | 'both';
   razorpayKeyId?: string;
   razorpayKeySecret?: string;
+  branding?: {
+    logoUrl?: string;
+    primaryColor: string;
+    backgroundColorAccent: string;
+    textColor: string;
+    enableCustomTheme: boolean;
+  };
 }
 
 export interface Invoice {
@@ -39,9 +47,11 @@ export interface Invoice {
   billingMonth: string; // e.g., "April 2026"
   activeStudentCount: number;
   costPerStudent: number; // ₹10
-  totalAmount: number;
+  totalAmount: number; // Subtotal
   discountAmount: number;
-  finalAmount: number;
+  gstPercentage?: number;
+  gstAmount?: number;
+  finalAmount: number; // Grand Total
   status: 'paid' | 'pending' | 'verifying';
   transactionId?: string;
   screenshotUrl?: string;
@@ -116,9 +126,14 @@ export interface Inquiry {
   phone: string;
   source: string;
   createdAt: any;
-  status: 'pending' | 'converted' | 'cancelled';
+  status: 'pending' | 'converted' | 'rejected';
   notes?: string;
   followUpDate?: any;
+  history?: {
+    date: any;
+    comment: string;
+    type: 'follow_up' | 'convert' | 'reject' | 'create';
+  }[];
 }
 
 export interface AppNotification {
@@ -133,6 +148,18 @@ export interface AppNotification {
 
 export type SlotType = 'morning' | 'evening' | 'full_day';
 
+export interface DiscountRequest {
+  id: string;
+  invoiceId: string;
+  libraryId: string;
+  type: 'flat' | 'percent';
+  value: number;
+  note?: string;
+  status: 'pending' | 'approved' | 'rejected';
+  requestAt: any;
+  approvedAt?: any;
+}
+
 export interface Seat {
   id: string;
   libraryId: string;
@@ -140,4 +167,13 @@ export interface Seat {
   slot: SlotType;
   isOccupied: boolean;
   assignedStudentUid?: string;
+}
+
+export interface Expense {
+  id: string;
+  libraryId: string;
+  label: string;
+  amount: number;
+  date: any;
+  createdAt: any;
 }

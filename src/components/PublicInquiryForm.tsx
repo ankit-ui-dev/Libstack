@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
+import { useParams } from 'react-router-dom';
 import { db } from '../lib/firebase';
-import { collection, addDoc, serverTimestamp, query, where, getDocs } from 'firebase/firestore';
+import { doc, getDoc, collection, addDoc, serverTimestamp } from 'firebase/firestore';
 import { Library } from '../types';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from './ui/card';
 import { Button } from './ui/button';
@@ -12,25 +13,26 @@ import { Building2, Send, CheckCircle2 } from 'lucide-react';
 import { cn, validatePhone } from '../lib/utils';
 
 export function PublicInquiryForm() {
-  const [libraries, setLibraries] = useState<Library[]>([]);
-  const [selectedLibrary, setSelectedLibrary] = useState('');
+  const { libraryId } = useParams();
+  const [library, setLibrary] = useState<Library | null>(null);
   const [formData, setFormData] = useState({ name: '', phone: '', source: 'online' });
   const [submitted, setSubmitted] = useState(false);
   const [loading, setLoading] = useState(false);
   const [errors, setErrors] = useState<Record<string, string>>({});
 
   useEffect(() => {
-    const fetchLibraries = async () => {
-      const q = query(collection(db, 'libraries'), where('isActive', '==', true));
-      const snapshot = await getDocs(q);
-      setLibraries(snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() } as Library)));
+    const fetchLibrary = async () => {
+      if (!libraryId) return;
+      const snap = await getDoc(doc(db, 'libraries', libraryId));
+      if (snap.exists()) {
+        setLibrary({ id: snap.id, ...snap.data() } as Library);
+      }
     };
-    fetchLibraries();
-  }, []);
+    fetchLibrary();
+  }, [libraryId]);
 
   const validate = () => {
     const newErrors: Record<string, string> = {};
-    if (!selectedLibrary) newErrors.library = 'Please select a library';
     if (!formData.name.trim()) newErrors.name = 'Full name is required';
     if (!formData.phone.trim()) newErrors.phone = 'Phone number is required';
     else if (!validatePhone(formData.phone)) newErrors.phone = 'Enter a valid 10-digit phone number';
@@ -45,12 +47,16 @@ export function PublicInquiryForm() {
       toast.error('Please fix the errors in the form');
       return;
     }
+    if (!libraryId) {
+        toast.error('Invalid library');
+        return;
+    }
 
     setLoading(true);
     try {
       await addDoc(collection(db, 'inquiries'), {
         ...formData,
-        libraryId: selectedLibrary,
+        libraryId: libraryId,
         createdAt: serverTimestamp(),
         status: 'pending'
       });
@@ -90,40 +96,36 @@ export function PublicInquiryForm() {
   return (
     <div className="min-h-screen bg-slate-50 flex items-center justify-center p-4">
       <Card className="w-full max-w-md border-none shadow-2xl overflow-hidden">
-        <div className="h-2 bg-primary" />
+        <div className="h-2" style={{ backgroundColor: library?.branding?.enableCustomTheme ? library.branding.primaryColor : '' }} />
         <CardHeader className="space-y-1">
           <div className="flex items-center gap-2 mb-2">
-            <div className="p-2 bg-primary/10 rounded-lg">
-              <Building2 className="h-5 w-5 text-primary" />
+            {library?.branding?.logoUrl && (
+                <img src={library.branding.logoUrl} alt={library.name} className="h-10 w-10 object-contain" />
+            )}
+            <div className={cn("p-2 rounded-lg", !library?.branding?.logoUrl && "bg-primary/10")}>
+              <Building2 className="h-5 w-5 text-primary" style={{ color: library?.branding?.enableCustomTheme ? library.branding.primaryColor : '' }} />
             </div>
-            <span className="text-sm font-bold text-primary uppercase tracking-wider">Library Inquiry</span>
+            <span className="text-sm font-bold text-primary uppercase tracking-wider" style={{ color: library?.branding?.enableCustomTheme ? library.branding.primaryColor : '' }}>{library?.name || 'Library'} Inquiry</span>
           </div>
-          <CardTitle className="text-2xl font-bold">Join Our Library</CardTitle>
-          <CardDescription>Fill out the form below and we'll get back to you with seat availability and plans.</CardDescription>
+          <CardTitle className="text-2xl font-bold">Join {library?.name || 'Our Library'}</CardTitle>
+          <CardDescription>
+            Fill out the form below and we'll get back to you with seat availability and plans.
+            {library?.ownerPhone && (
+              <div className="mt-2 font-bold text-slate-800">
+                Contact: {library.ownerPhone}
+              </div>
+            )}
+          </CardDescription>
         </CardHeader>
         <CardContent>
           <form onSubmit={handleSubmit} className="space-y-4">
-            <div className="space-y-2">
-              <Label htmlFor="library" className={cn("font-semibold", errors.library && "text-red-500")}>Select Library</Label>
-              <Select value={selectedLibrary} onValueChange={setSelectedLibrary}>
-                <SelectTrigger id="library" className={cn("rounded-xl h-11", errors.library && "border-red-500")}>
-                  <SelectValue placeholder="Choose a library..." />
-                </SelectTrigger>
-                <SelectContent>
-                  {libraries.map(lib => (
-                    <SelectItem key={lib.id} value={lib.id}>{lib.name}</SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-              {errors.library && <p className="text-[10px] font-bold text-red-500 uppercase tracking-tight">{errors.library}</p>}
-            </div>
-
             <div className="space-y-2">
               <Label htmlFor="name" className={cn("font-semibold", errors.name && "text-red-500")}>Full Name</Label>
               <Input 
                 id="name" 
                 placeholder="Enter your name" 
-                className={cn("rounded-xl h-11", errors.name && "border-red-500 focus-visible:ring-red-500")}
+                className={cn("rounded-xl h-11", errors.name && "border-red-500")}
+                style={{ borderColor: errors.name ? '' : (library?.branding?.enableCustomTheme ? library.branding.primaryColor : '') }}
                 value={formData.name}
                 onChange={e => setFormData({...formData, name: e.target.value})}
               />
@@ -136,7 +138,8 @@ export function PublicInquiryForm() {
                 id="phone" 
                 type="tel" 
                 placeholder="Enter your phone number" 
-                className={cn("rounded-xl h-11", errors.phone && "border-red-500 focus-visible:ring-red-500")}
+                className={cn("rounded-xl h-11", errors.phone && "border-red-500")}
+                style={{ borderColor: errors.phone ? '' : (library?.branding?.enableCustomTheme ? library.branding.primaryColor : '') }}
                 value={formData.phone}
                 onChange={e => setFormData({...formData, phone: e.target.value})}
               />
@@ -161,7 +164,8 @@ export function PublicInquiryForm() {
 
             <Button 
               type="submit" 
-              className="w-full rounded-xl h-11 font-bold mt-4 shadow-lg shadow-primary/20"
+              className="w-full rounded-xl h-11 font-bold mt-4 shadow-lg"
+              style={{ backgroundColor: library?.branding?.enableCustomTheme ? library.branding.primaryColor : '' }}
               disabled={loading}
             >
               {loading ? 'Submitting...' : (
@@ -172,6 +176,9 @@ export function PublicInquiryForm() {
             </Button>
           </form>
         </CardContent>
+        <div className="p-4 text-center text-xs text-slate-400 border-t border-slate-100 bg-slate-50">
+          Powered by LibStack
+        </div>
       </Card>
     </div>
   );

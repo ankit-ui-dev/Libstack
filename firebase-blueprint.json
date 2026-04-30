@@ -82,6 +82,19 @@
         "libraryId": { "type": "string", "description": "Associated library for library-admin and student" }
       },
       "required": ["email", "role"]
+    },
+    "Expense": {
+      "title": "Expense",
+      "description": "Operational expense for a library.",
+      "type": "object",
+      "properties": {
+        "libraryId": { "type": "string" },
+        "label": { "type": "string" },
+        "amount": { "type": "number" },
+        "date": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["libraryId", "label", "amount", "date"]
     }
   },
   "firestore": {
@@ -90,6 +103,7 @@
     "/attendance/{recordId}": { "schema": "Attendance", "description": "Attendance logs" },
     "/payments/{paymentId}": { "schema": "Payment", "description": "Payment history" },
     "/inquiries/{inquiryId}": { "schema": "Inquiry", "description": "Leads" },
-    "/users/{userId}": { "schema": "User", "description": "User profiles" }
+    "/users/{userId}": { "schema": "User", "description": "User profiles" },
+    "/expenses/{expenseId}": { "schema": "Expense", "description": "Library expenses" }
   }
 }

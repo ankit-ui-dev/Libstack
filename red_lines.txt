@@ -1,0 +1,12 @@
+1081:        <Card className="w-full max-w-2xl border-none shadow-2xl bg-red-50 border border-red-100 relative overflow-hidden">
+1082:          <div className="absolute top-0 left-0 w-full h-2 bg-red-500" />
+1084:            <div className="mx-auto mb-4 grid h-16 w-16 place-items-center rounded-full bg-red-100 text-red-600 shadow-inner">
+1107:                        className="w-full sm:w-auto rounded-xl bg-red-600 hover:bg-red-700 font-bold shadow-md shadow-red-600/20"
+1123:              <Button onClick={() => signOut(auth)} variant="ghost" className="text-slate-600 hover:bg-red-100/50 font-bold rounded-xl h-10">
+3466:                      <Card className={cn("border-none shadow-2xl", finalProfit >= 0 ? "bg-primary text-white" : "bg-red-900 text-white")}>
+3700:                            className="h-8 w-8 text-red-500 hover:text-red-700 hover:bg-red-50 rounded-lg transition-colors border-none"
+3734:                              className="h-8 w-8 text-red-500 hover:text-red-700 hover:bg-red-50 rounded-lg transition-colors border-none"
+4000:                    <div className="bg-red-50/50 p-6 rounded-2xl border border-red-100 flex flex-col justify-between">
+4003:                          <div className="p-2 bg-red-100 rounded-xl">
+4354:                    Comment <span className="text-[10px] text-red-500 uppercase font-extrabold tracking-wider bg-red-50 px-2 py-0.5 rounded-full">Mandatory</span>
+4388:                  inquiryActionModal.type === 'reject' ? 'bg-red-500 hover:bg-red-600 shadow-red-500/20' : 
