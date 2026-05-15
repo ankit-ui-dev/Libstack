@@ -164,13 +164,29 @@ export function SuperAdminDashboard({ user, activeView = 'dashboard' }: { user: 
     if (!validateLibForm(newLib)) return;
     setIsLoading(true);
     try {
-      await addDoc(collection(db, 'libraries'), {
+      // Manual addition - we don't have an ownerUid yet unless we find it by ownerEmail
+      let targetOwnerUid = null;
+      if (newLib.ownerEmail) {
+        const userQ = query(collection(db, 'users'), where('email', '==', newLib.ownerEmail));
+        const userSnap = await getDocs(userQ);
+        if (!userSnap.empty) {
+          targetOwnerUid = userSnap.docs[0].id;
+        }
+      }
+
+      const libRef = await addDoc(collection(db, 'libraries'), {
         ...newLib,
         isActive: true,
-        ownerUid: user.uid,
+        ownerUid: targetOwnerUid,
         createdAt: serverTimestamp(),
         paymentMode: 'manual'
       });
+
+      // If we found an ownerUid, link the library back to them
+      if (targetOwnerUid) {
+        await updateDoc(doc(db, 'users', targetOwnerUid), { libraryId: libRef.id });
+      }
+
       setIsAdding(false);
       setNewLib({ 
         name: '', 
@@ -375,13 +391,71 @@ export function SuperAdminDashboard({ user, activeView = 'dashboard' }: { user: 
       );
       const snap = await getDocs(q);
 
-      if (!snap.empty) {
-        // Update existing invoice
-        const docRef = snap.docs[0].ref;
-        const existingData = snap.docs[0].data() as Invoice;
-        const newVersion = (existingData.version || 1) + 1;
-        
-        await updateDoc(docRef, {
+        const sendNotifications = async (title: string, message: string) => {
+          if (!library.id) return;
+          
+          // Fetch all staff and admins for this library to send notifications
+          const staffQ = query(collection(db, 'users'), where('libraryId', '==', library.id));
+          const staffSnap = await getDocs(staffQ);
+          
+          const notifPromises = staffSnap.docs.map(staffDoc => 
+            addDoc(collection(db, 'notifications'), {
+              user_uid: staffDoc.id,
+              title,
+              message,
+              type: 'bill',
+              read: false,
+              created_at: serverTimestamp()
+            })
+          );
+          
+          // Also try the explicit ownerUid if not in the staff list
+          if (library.ownerUid && !staffSnap.docs.some(d => d.id === library.ownerUid)) {
+            notifPromises.push(
+              addDoc(collection(db, 'notifications'), {
+                user_uid: library.ownerUid,
+                title,
+                message,
+                type: 'bill',
+                read: false,
+                created_at: serverTimestamp()
+              })
+            );
+          }
+          
+          await Promise.all(notifPromises).catch(err => console.error("Notif failed:", err));
+        };
+
+        if (!snap.empty) {
+          // Update existing invoice
+          const docRef = snap.docs[0].ref;
+          const existingData = snap.docs[0].data() as Invoice;
+          const newVersion = (existingData.version || 1) + 1;
+          
+          await updateDoc(docRef, {
+              activeStudentCount: proportionalCount,
+              costPerStudent,
+              totalAmount,
+              discountAmount,
+              gstPercentage,
+              gstAmount,
+              finalAmount,
+              status: 'pending', // recalculate required
+              updatedAt: serverTimestamp(),
+              version: newVersion,
+          });
+
+          await sendNotifications(
+            'Invoice Updated',
+            `Your invoice for ${billingMonth} has been updated. Please review and pay.`
+          );
+          
+          toast.success(`Invoice updated for ${library.name}`);
+        } else {
+          // Create new invoice
+          await addDoc(collection(db, 'invoices'), {
+            libraryId: library.id,
+            billingMonth,
             activeStudentCount: proportionalCount,
             costPerStudent,
             totalAmount,
@@ -389,53 +463,18 @@ export function SuperAdminDashboard({ user, activeView = 'dashboard' }: { user: 
             gstPercentage,
             gstAmount,
             finalAmount,
-            status: 'pending', // recalculate required
-            updatedAt: serverTimestamp(),
-            version: newVersion,
-        });
-
-        if (library.ownerUid) {
-          await addDoc(collection(db, 'notifications'), {
-             user_uid: library.ownerUid,
-             title: 'Invoice Updated',
-             message: `Your invoice for ${billingMonth} has been updated. Please review and pay.`,
-             type: 'bill',
-             read: false,
-             created_at: serverTimestamp()
+            version: 1,
+            status: 'pending',
+            createdAt: serverTimestamp()
           });
-        }
-        
-        toast.success(`Invoice updated for ${library.name}`);
-      } else {
-        // Create new invoice
-        await addDoc(collection(db, 'invoices'), {
-          libraryId: library.id,
-          billingMonth,
-          activeStudentCount: proportionalCount,
-          costPerStudent,
-          totalAmount,
-          discountAmount,
-          gstPercentage,
-          gstAmount,
-          finalAmount,
-          version: 1,
-          status: 'pending',
-          createdAt: serverTimestamp()
-        });
 
-        if (library.ownerUid) {
-          await addDoc(collection(db, 'notifications'), {
-             user_uid: library.ownerUid,
-             title: 'New Bill Generated',
-             message: `Platform invoice of ₹${finalAmount.toFixed(2)} for ${billingMonth} is due.`,
-             type: 'bill',
-             read: false,
-             created_at: serverTimestamp()
-          });
+          await sendNotifications(
+            'New Bill Generated',
+            `Platform invoice of ₹${finalAmount.toFixed(2)} for ${billingMonth} is due.`
+          );
+    
+          toast.success(`Invoice generated for ${library.name}`);
         }
-  
-        toast.success(`Invoice generated for ${library.name}`);
-      }
     } catch (error) {
       console.error('Invoice error:', error);
       toast.error('Failed to process invoice: ' + (error instanceof Error ? error.message : String(error)));
@@ -511,11 +550,11 @@ export function SuperAdminDashboard({ user, activeView = 'dashboard' }: { user: 
   
   const totalCollectedRevenue = invoices
     .filter(i => i.status === 'paid')
-    .reduce((acc, curr) => acc + curr.finalAmount, 0);
+    .reduce((acc, curr) => acc + (Number(curr.finalAmount) || 0), 0);
 
   const totalPendingRevenue = invoices
     .filter(i => i.status === 'pending')
-    .reduce((acc, curr) => acc + curr.finalAmount, 0);
+    .reduce((acc, curr) => acc + (Number(curr.finalAmount) || 0), 0);
 
   const safeGetDate = (val: any) => {
     if (!val) return null;
@@ -538,9 +577,14 @@ export function SuperAdminDashboard({ user, activeView = 'dashboard' }: { user: 
   const rawGrowth = studentsPrevMonth === 0 ? (studentsThisMonth > 0 ? 100 : 0) : ((studentsThisMonth - studentsPrevMonth) / studentsPrevMonth) * 100;
   const studentGrowth = isNaN(rawGrowth) || !isFinite(rawGrowth) ? 0 : rawGrowth;
 
+  const roundVal = (v: any) => {
+    const num = Number(v);
+    return isNaN(num) ? "0.00" : num.toFixed(2);
+  };
+
   const chartData = libraries.map(l => ({
-    name: l.name.substring(0, 10),
-    seats: l.totalSeats,
+    name: (l.name || 'Library').substring(0, 10),
+    seats: l.totalSeats || 0,
   }));
 
   const handleGenerateMonthlyBills = async () => {
@@ -627,18 +671,41 @@ export function SuperAdminDashboard({ user, activeView = 'dashboard' }: { user: 
         approvedAt: serverTimestamp()
       });
 
-      // Notification for library owner
-      const lib = libraries.find(l => l.id === inv.libraryId);
-      if (lib?.ownerUid) {
-        await addDoc(collection(db, 'notifications'), {
-          user_uid: lib.ownerUid,
-          title: 'Discount Approved',
-          message: `Your discount request for ${inv.billingMonth} has been approved! New amount: ₹${final.toFixed(2)}`,
-          type: 'bill',
-          read: false,
-          created_at: serverTimestamp()
-        });
-      }
+      // Send notifications to all staff
+      const sendDiscountNotifications = async () => {
+        if (!inv.libraryId) return;
+        const staffQ = query(collection(db, 'users'), where('libraryId', '==', inv.libraryId));
+        const staffSnap = await getDocs(staffQ);
+        
+        const notifPromises = staffSnap.docs.map(staffDoc => 
+          addDoc(collection(db, 'notifications'), {
+            user_uid: staffDoc.id,
+            title: 'Discount Approved',
+            message: `Your discount request for ${inv.billingMonth} has been approved! New amount: ₹${final.toFixed(2)}`,
+            type: 'bill',
+            read: false,
+            created_at: serverTimestamp()
+          })
+        );
+        
+        // Also the library owner if not in the staff list
+        const lib = libraries.find(l => l.id === inv.libraryId);
+        if (lib?.ownerUid && !staffSnap.docs.some(d => d.id === lib.ownerUid)) {
+          notifPromises.push(
+            addDoc(collection(db, 'notifications'), {
+              user_uid: lib.ownerUid,
+              title: 'Discount Approved',
+              message: `Your discount request for ${inv.billingMonth} has been approved! New amount: ₹${final.toFixed(2)}`,
+              type: 'bill',
+              read: false,
+              created_at: serverTimestamp()
+            })
+          );
+        }
+        await Promise.all(notifPromises).catch(err => console.error("Discount notif failed:", err));
+      };
+
+      await sendDiscountNotifications();
 
       toast.success('Discount approved and invoice updated!');
     } catch (e: any) {
@@ -679,7 +746,13 @@ export function SuperAdminDashboard({ user, activeView = 'dashboard' }: { user: 
     </div>
   );
 
-  const availableMonths = Array.from(new Set(invoices.map(i => i.billingMonth))).sort((a: string, b: string) => new Date(b).getTime() - new Date(a).getTime());
+  const availableMonths = Array.from(new Set(invoices.map(i => i.billingMonth).filter(Boolean))).sort((a: string, b: string) => {
+    try {
+      return new Date(b).getTime() - new Date(a).getTime();
+    } catch {
+      return 0;
+    }
+  });
 
   const renderMainContent = () => {
     if (activeView === 'billing') {
@@ -688,7 +761,7 @@ export function SuperAdminDashboard({ user, activeView = 'dashboard' }: { user: 
       inv.billingMonth === selectedMonth
     );
 
-    const totalRevenueForLibraryAndMonth = filteredInvoices.reduce((acc, curr) => acc + curr.finalAmount, 0);
+    const totalRevenueForLibraryAndMonth = filteredInvoices.reduce((acc, curr) => acc + (Number(curr.finalAmount) || 0), 0);
 
     const pendingRequests = discountRequests.filter(r => r.status === 'pending');
 
@@ -714,7 +787,7 @@ export function SuperAdminDashboard({ user, activeView = 'dashboard' }: { user: 
                           <span className="font-bold text-slate-900">{lib?.name || 'Unknown'}</span>
                           <Badge variant="outline" className="bg-amber-100 text-amber-700 border-none text-[10px] uppercase">{inv?.billingMonth}</Badge>
                         </div>
-                        <p className="text-xs text-slate-500 mb-2">Original: ₹{inv?.finalAmount.toFixed(2)}</p>
+                        <p className="text-xs text-slate-500 mb-2">Original: ₹{roundVal(inv?.finalAmount)}</p>
                         <div className="flex items-center gap-3">
                            <div className="bg-success/10 text-success px-3 py-1 rounded-full text-xs font-bold">
                              Proposed: {req.type === 'percent' ? `${req.value}%` : `₹${req.value}`} Off
@@ -1334,7 +1407,7 @@ export function SuperAdminDashboard({ user, activeView = 'dashboard' }: { user: 
                       <Label>Discount Type</Label>
                       <Select value={newLib.discountType} onValueChange={v => setNewLib({...newLib, discountType: v as 'flat' | 'percent'})}>
                         <SelectTrigger className="rounded-xl"><SelectValue /></SelectTrigger>
-                        <SelectContent padding="8px">
+                        <SelectContent>
                           <SelectItem value="flat">Flat Cash</SelectItem>
                           <SelectItem value="percent">Percentage %</SelectItem>
                         </SelectContent>
@@ -1356,7 +1429,7 @@ export function SuperAdminDashboard({ user, activeView = 'dashboard' }: { user: 
                     <Label className="text-[10px] uppercase font-bold text-slate-400">Monthly Bill Preview</Label>
                     <div className="flex items-baseline gap-1">
                       <span className="text-lg font-black text-slate-900 leading-none">
-                        ₹{Math.max(0, 500 - (newLib.discountType === 'percent' ? (500 * newLib.discountValue) / 100 : newLib.discountValue)).toFixed(2)}
+                        ₹{Math.max(0, 500 - (newLib.discountType === 'percent' ? (500 * Number(newLib.discountValue || 0)) / 100 : Number(newLib.discountValue || 0))).toFixed(2)}
                       </span>
                       <span className="text-[10px] font-bold text-slate-400 uppercase tracking-tighter">/ 50 seats</span>
                     </div>
@@ -1846,7 +1919,7 @@ export function SuperAdminDashboard({ user, activeView = 'dashboard' }: { user: 
                     type="number"
                     value={editingLib.discountValue} 
                     onFocus={e => e.target.select()}
-                    onChange={e => setEditingLib({...editingLib, discountValue: e.target.value})} 
+                    onChange={e => setEditingLib({...editingLib, discountValue: Number(e.target.value)})} 
                     className="rounded-xl"
                   />
                 </div>

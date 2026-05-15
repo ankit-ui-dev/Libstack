@@ -67,7 +67,12 @@ service cloud.firestore {
       allow read: if isAuthenticated() && (
         request.auth.uid == userId || 
         isSuperAdmin() || 
-        (exists(/databases/$(database)/documents/users/$(request.auth.uid)) && isLibraryStaff(get(/databases/$(database)/documents/users/$(request.auth.uid)).data.libraryId))
+        (exists(/databases/$(database)/documents/users/$(request.auth.uid)) && (
+          isLibraryStaff(get(/databases/$(database)/documents/users/$(request.auth.uid)).data.libraryId) ||
+          (get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'student' && 
+           get(/databases/$(database)/documents/users/$(request.auth.uid)).data.libraryId == resource.data.libraryId &&
+           (resource.data.role == 'library-admin' || resource.data.role == 'library-staff'))
+        ))
       );
       allow create: if isAuthenticated() && (
         request.auth.uid == userId || 
@@ -134,8 +139,8 @@ service cloud.firestore {
 
     // Rules for Student Payments
     match /student_payments/{paymentId} {
-      allow read: if isAuthenticated() && (resource != null && (isSuperAdmin() || isLibraryStaff(resource.data.libraryId)));
-      allow create: if isAuthenticated() && (isSuperAdmin() || isLibraryStaff(request.resource.data.libraryId));
+      allow read: if isAuthenticated() && (resource != null && (request.auth.uid == resource.data.studentUid || isSuperAdmin() || isLibraryStaff(resource.data.libraryId)));
+      allow create: if isAuthenticated() && (request.auth.uid == request.resource.data.studentUid || isSuperAdmin() || isLibraryStaff(request.resource.data.libraryId));
       allow update, delete: if isSuperAdmin() || (isAuthenticated() && resource != null && isLibraryStaff(resource.data.libraryId));
     }
 

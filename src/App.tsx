@@ -8,7 +8,7 @@ import { BrowserRouter, Routes, Route, Navigate, useNavigate, useLocation } from
 import { auth, db } from './lib/firebase';
 import { onAuthStateChanged, signInWithPopup, GoogleAuthProvider, signOut, signInWithEmailAndPassword, createUserWithEmailAndPassword, sendPasswordResetEmail } from 'firebase/auth';
 import { doc, getDoc, setDoc, updateDoc, getDocs, query, where, orderBy, onSnapshot, collection, addDoc, serverTimestamp } from 'firebase/firestore';
-import { UserProfile, UserRole, Library } from './types';
+import { UserProfile, UserRole, Library, AppNotification } from './types';
 import { themes } from './constants';
 import { Button } from './components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from './components/ui/card';
@@ -20,6 +20,7 @@ import { toast } from 'sonner';
 import { LibraryAdminDashboard } from './components/LibraryAdminDashboard';
 import { SuperAdminDashboard } from './components/SuperAdminDashboard';
 import { StudentDashboard } from './components/StudentDashboard';
+import { ErrorBoundary } from './components/ErrorBoundary';
 import { PublicInquiryForm } from './components/PublicInquiryForm';
 import { Loader2, LogOut, Library as LibraryIcon, LayoutDashboard, Users, Armchair, CreditCard, CalendarCheck, Settings, Mail, Lock, User, HelpCircle, CheckCircle2, Clock, Menu, Bell, X, Shield, Crown } from 'lucide-react';
 
@@ -351,7 +352,7 @@ function RegisterPage() {
   );
 }
 
-export const ThemeContext = React.createContext<{ theme: keyof typeof themes, setTheme: (t: keyof typeof themes) => void }>({ theme: 'midnight', setTheme: () => {} });
+export const ThemeContext = React.createContext<{ theme: keyof typeof themes, setTheme: (t: keyof typeof themes) => void }>({ theme: 'light', setTheme: () => {} });
 
 function MainApp() {
   const [user, setUser] = useState<UserProfile | null>(null);
@@ -362,6 +363,7 @@ function MainApp() {
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
   const [notifications, setNotifications] = useState<any[]>([]);
   const [isNotifOpen, setIsNotifOpen] = useState(false);
+  const [notificationTargetId, setNotificationTargetId] = useState<string | null>(null);
   const navigate = useNavigate();
   const location = useLocation();
 
@@ -401,13 +403,34 @@ function MainApp() {
   }, [user]);
 
   useEffect(() => {
-    if (!user) return;
-    const q = query(collection(db, 'notifications'), where('user_uid', '==', user.uid), orderBy('created_at', 'desc'));
+    if (!user?.uid) {
+      setNotifications([]);
+      return;
+    }
+    
+    // Using a simple query without orderBy to avoid index requirements
+    const q = query(
+      collection(db, 'notifications'), 
+      where('user_uid', '==', user.uid)
+    );
+    
     const unsub = onSnapshot(q, (snap) => {
-      setNotifications(snap.docs.map(doc => ({ id: doc.id, ...doc.data() })));
+      const data = snap.docs.map(doc => ({ id: doc.id, ...doc.data() } as AppNotification));
+      
+      // Sort in memory: newest first
+      data.sort((a, b) => {
+        const timeA = a.created_at?.toMillis?.() || a.created_at?.seconds * 1000 || 0;
+        const timeB = b.created_at?.toMillis?.() || b.created_at?.seconds * 1000 || 0;
+        return timeB - timeA;
+      });
+      
+      setNotifications(data);
+    }, (err) => {
+      console.error("Notifications listener error:", err);
     });
+    
     return () => unsub();
-  }, [user]);
+  }, [user?.uid]);
 
   const markNotifsRead = async () => {
     const unread = notifications.filter(n => !n.read);
@@ -768,9 +791,11 @@ function MainApp() {
         </header>
 
         <div className="flex-1 p-4 lg:p-8 bg-background overflow-y-auto">
-          {user.role === 'super-admin' && <SuperAdminDashboard user={user} activeView={activeView} />}
-          {(user.role === 'library-admin' || user.role === 'library-staff') && <LibraryAdminDashboard user={user} activeTab={activeView} onTabChange={setActiveView} />}
-          {user.role === 'student' && <StudentDashboard user={user} />}
+          <ErrorBoundary fallbackTitle="Dashboard Error">
+            {user.role === 'super-admin' && <SuperAdminDashboard user={user} activeView={activeView} />}
+            {(user.role === 'library-admin' || user.role === 'library-staff') && <LibraryAdminDashboard user={user} activeTab={activeView} onTabChange={setActiveView} targetId={notificationTargetId || undefined} />}
+            {user.role === 'student' && <StudentDashboard user={user} />}
+          </ErrorBoundary>
         </div>
       </main>
 
@@ -818,7 +843,14 @@ function MainApp() {
                           else if (n.type === 'library') setActiveView('libraries');
                           else setActiveView('dashboard');
                         } else if (user.role === 'library-admin' || user.role === 'library-staff') {
-                          if (n.type === 'bill' || n.type === 'payment') setActiveView('payments');
+                          if (n.type === 'bill' || n.type === 'payment') {
+                            setActiveView('payments');
+                            if (n.targetId || n.billId) {
+                              setNotificationTargetId(n.targetId || n.billId);
+                              // Clear after a delay to allow LibraryAdminDashboard to process it
+                              setTimeout(() => setNotificationTargetId(null), 1000);
+                            }
+                          }
                           else if (n.type === 'student') setActiveView('students');
                           else if (n.type === 'staff') setActiveView('staff');
                           else setActiveView('dashboard');

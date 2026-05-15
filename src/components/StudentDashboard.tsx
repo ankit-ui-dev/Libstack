@@ -1,6 +1,6 @@
 import { useState, useEffect } from 'react';
 import { db } from '../lib/firebase';
-import { collection, onSnapshot, query, where, doc, getDoc, updateDoc, serverTimestamp, addDoc } from 'firebase/firestore';
+import { collection, onSnapshot, query, where, doc, getDoc, updateDoc, serverTimestamp, addDoc, getDocs } from 'firebase/firestore';
 import { Student, UserProfile, AttendanceLog, Library, Bill, PaymentRecord } from '../types';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from './ui/card';
 import { Badge } from './ui/badge';
@@ -86,8 +86,15 @@ export function StudentDashboard({ user }: { user: UserProfile }) {
     );
   }
 
-  const daysRemaining = Math.ceil((student.expiryDate.toDate().getTime() - new Date().getTime()) / (1000 * 3600 * 24));
-  const pendingBills = bills.filter(b => b.status === 'pending');
+  const getExpiryDate = () => {
+    if (!student.expiryDate) return null;
+    if (typeof student.expiryDate.toDate === 'function') return student.expiryDate.toDate();
+    return new Date(student.expiryDate);
+  };
+
+  const expiryDate = getExpiryDate();
+  const daysRemaining = expiryDate ? Math.ceil((expiryDate.getTime() - new Date().getTime()) / (1000 * 3600 * 24)) : 0;
+  const pendingBills = bills.filter(b => b.status === 'pending' || b.status === 'rejected');
   const verifyingBills = bills.filter(b => b.status === 'verifying');
 
   const handleSubmitManualPayment = async () => {
@@ -104,30 +111,92 @@ export function StudentDashboard({ user }: { user: UserProfile }) {
       // 1. Mark bill as verifying
       await updateDoc(doc(db, 'bills', payingBill.id), {
         status: 'verifying',
-        transactionId: transactionId || null,
-        screenshotUrl: screenshot || null
+        transactionId: transactionId.trim() || null,
+        screenshotUrl: screenshot || null,
+        updatedAt: serverTimestamp()
       });
 
-      // Add to student_payments as pending
-      await addDoc(collection(db, 'student_payments'), {
+      // 2. Add to student_payments as pending
+      const paymentRef = await addDoc(collection(db, 'student_payments'), {
         studentUid: student.id,
+        studentName: student.name,
         libraryId: library?.id,
         amount: payingBill.amount,
         method: 'manual',
         status: 'verifying',
         billId: payingBill.id,
-        transactionId: transactionId || null,
+        transactionId: transactionId.trim() || null,
         screenshotUrl: screenshot || null,
         createdAt: serverTimestamp()
       });
       
-      toast.success(`Payment details submitted for verification!`);
+      // 3. Notify library owner, admin and staff
+      const notifyUuids = new Set<string>();
+      
+      // Add owner explicitly
+      if (library?.ownerUid) {
+        notifyUuids.add(library.ownerUid);
+      }
+      
+      // Fetch all admins and staff for this library
+      if (library?.id) {
+        try {
+          const qAdmins = query(
+            collection(db, 'users'), 
+            where('libraryId', '==', library.id)
+          );
+          const adminSnaps = await getDocs(qAdmins);
+          adminSnaps.docs.forEach(d => {
+            const data = d.data();
+            if (data.role === 'library-admin' || data.role === 'library-staff') {
+              notifyUuids.add(d.id);
+            }
+          });
+        } catch (adminErr) {
+          console.warn("Could not fetch admin list for notifications:", adminErr);
+        }
+      }
+      
+      // Notification details
+      const notifData = {
+        title: 'New Payment Verification',
+        message: `${student.name} submitted ₹${payingBill.amount} for verification.`,
+        type: 'bill',
+        created_at: serverTimestamp(),
+        read: false,
+        billId: payingBill.id,
+        targetId: payingBill.id,
+        paymentId: paymentRef.id
+      };
+
+      // Send notifications to collected UIDs
+      const notifPromises = Array.from(notifyUuids).map(targetUid => 
+        addDoc(collection(db, 'notifications'), {
+          ...notifData,
+          user_uid: targetUid
+        })
+      );
+
+      // Also notify the student themselves for confirmation
+      notifPromises.push(addDoc(collection(db, 'notifications'), {
+        user_uid: student.id,
+        title: 'Payment Submitted',
+        message: `Your payment of ₹${payingBill.amount} is now under verification.`,
+        type: 'bill',
+        created_at: serverTimestamp(),
+        read: false
+      }));
+
+      await Promise.allSettled(notifPromises);
+
+      toast.success('Payment submitted successfully! Review pending with admin.');
       setPayingBill(null);
       setPaymentMethod(null);
       setTransactionId('');
       setScreenshot(null);
-    } catch (error) {
-      toast.error('Submission failed. Try again.');
+    } catch (error: any) {
+      console.error("Submission error:", error);
+      toast.error('Submission failed. ' + (error.message?.includes('permission') ? 'Insufficient permissions' : 'Try again.'));
     } finally {
       setIsPaymentSimulating(false);
     }
@@ -425,26 +494,64 @@ export function StudentDashboard({ user }: { user: UserProfile }) {
                       <IndianRupee size={28} />
                     </div>
                     <div className="flex-1">
-                      <h3 className="text-lg font-bold text-slate-900">Pending Bill</h3>
+                      <div className="flex items-center gap-2">
+                        <h3 className="text-lg font-bold text-slate-900">{bill.status === 'rejected' ? 'Payment Rejected' : 'Pending Bill'}</h3>
+                        {bill.status === 'rejected' && <Badge className="bg-red-500 text-white border-none">Action Required</Badge>}
+                      </div>
                       <p className="text-sm font-medium text-slate-600">
                         Amount Due: ₹{bill.amount} <br />
-                        Date Generated: {bill.createdAt ? format(bill.createdAt.toDate(), 'MMM dd, yyyy') : '...'}
+                        {bill.status === 'rejected' ? (
+                          <div className="mt-1 space-y-1">
+                            <span className="text-red-500 font-bold block">Payment Rejected</span>
+                            {bill.rejectionReason && (
+                              <p className="text-xs font-medium text-red-600 bg-red-50 p-2 rounded-lg border border-red-100">
+                                <span className="font-bold">Reason:</span> {bill.rejectionReason}
+                              </p>
+                            )}
+                            <p className="text-[10px] text-slate-500 italic">Please re-verify your transaction or pay again.</p>
+                          </div>
+                        ) : (
+                          `Date Generated: ${bill.createdAt ? format(bill.createdAt.toDate(), 'MMM dd, yyyy') : '...'}`
+                        )}
                       </p>
                     </div>
                     
                     <Dialog open={payingBill?.id === bill.id} onOpenChange={(open) => { if(!open) { setPayingBill(null); setPaymentMethod(null); } }}>
-                      <DialogTrigger asChild>
-                         <Button onClick={() => setPayingBill(bill)} className="rounded-xl px-6 font-bold shadow-md bg-orange-500 hover:bg-orange-600 text-white">
-                           Pay ₹{bill.amount}
+                      <DialogTrigger render={
+                         <Button onClick={() => setPayingBill(bill)} className={`rounded-xl px-6 font-bold shadow-md ${bill.status === 'rejected' ? 'bg-red-500 hover:bg-red-600' : 'bg-orange-500 hover:bg-orange-600'} text-white`}>
+                           {bill.status === 'rejected' ? 'Pay / Re-verify' : `Pay ₹${bill.amount}`}
                          </Button>
-                       </DialogTrigger>
+                       } />
                        <DialogContent className="sm:max-w-md rounded-3xl p-0 overflow-hidden">
                          <div className="max-h-[85vh] overflow-y-auto p-6">
                           <DialogHeader className="text-center pb-4">
-                            <DialogTitle className="text-2xl font-bold">Select Payment Method</DialogTitle>
+                            <DialogTitle className="text-2xl font-bold">{payingBill?.status === 'rejected' ? 'Retry Payment' : 'Select Payment Method'}</DialogTitle>
                             <DialogDescription>
-                              Choose how you would like to pay ₹{bill.amount}
+                              {payingBill?.status === 'rejected' ? 
+                                (
+                                  <div className="space-y-2">
+                                    <p className="text-red-500 font-bold uppercase text-[10px] tracking-widest">Action Required</p>
+                                    <p>Your previous proof was rejected. Please re-submit correctly.</p>
+                                    {payingBill.rejectionReason && (
+                                      <p className="text-xs p-2 bg-red-50 text-red-700 rounded-lg border border-red-100 italic">
+                                        Admin Reason: "{payingBill.rejectionReason}"
+                                      </p>
+                                    )}
+                                  </div>
+                                ) : 
+                                `Choose how you would like to pay ₹${payingBill?.amount}`
+                              }
                             </DialogDescription>
+                            {payingBill?.status === 'rejected' && (
+                              <div className="mt-4 p-4 bg-red-50 rounded-2xl border border-red-100 text-left">
+                                <p className="text-xs font-bold text-red-700 uppercase tracking-wider mb-2">Options Available:</p>
+                                <ul className="text-xs text-red-600 space-y-1 list-disc pl-4 font-medium">
+                                  <li>Re-submit Transaction ID / Screenshot</li>
+                                  <li>Contact admin for manual walk-in verification</li>
+                                  <li>Retry payment via Online / UPI</li>
+                                </ul>
+                              </div>
+                            )}
                           </DialogHeader>
 
                           {!paymentMethod ? (
@@ -561,7 +668,34 @@ export function StudentDashboard({ user }: { user: UserProfile }) {
                                          if (file) {
                                            const reader = new FileReader();
                                            reader.onloadend = () => {
-                                             setScreenshot(reader.result as string);
+                                             const img = new Image();
+                                             img.onload = () => {
+                                                const canvas = document.createElement('canvas');
+                                                const MAX_WIDTH = 800;
+                                                const MAX_HEIGHT = 800;
+                                                let width = img.width;
+                                                let height = img.height;
+
+                                                if (width > height) {
+                                                  if (width > MAX_WIDTH) {
+                                                    height *= MAX_WIDTH / width;
+                                                    width = MAX_WIDTH;
+                                                  }
+                                                } else {
+                                                  if (height > MAX_HEIGHT) {
+                                                    width *= MAX_HEIGHT / height;
+                                                    height = MAX_HEIGHT;
+                                                  }
+                                                }
+                                                canvas.width = width;
+                                                canvas.height = height;
+                                                const ctx = canvas.getContext('2d');
+                                                if (ctx) {
+                                                  ctx.drawImage(img, 0, 0, width, height);
+                                                  setScreenshot(canvas.toDataURL('image/jpeg', 0.6));
+                                                }
+                                             };
+                                             img.src = reader.result as string;
                                            };
                                            reader.readAsDataURL(file);
                                          }

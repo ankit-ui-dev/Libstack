@@ -77,7 +77,9 @@ export interface Student {
   planType: 'monthly' | 'weekly' | 'quarterly' | 'custom_date';
   status: 'active' | 'expired' | 'pending';
   uid?: string;
+  amount?: number;
   lastPayment?: any;
+  lastBillingAutomation?: any;
 }
 
 export interface AttendanceLog {
@@ -85,10 +87,12 @@ export interface AttendanceLog {
   studentId: string;
   libraryId: string;
   loginTime: any;
-  logoutTime: any | null; // null means they are currently logged in
-  dateString: string; // e.g. "2026-04-18" to help find today's log easily
+  logoutTime: any | null; 
+  dateString: string; 
   status: 'active' | 'completed';
   durationMinutes?: number;
+  type?: string;
+  timestamp?: any;
 }
 
 export interface PaymentRecord {
@@ -97,26 +101,34 @@ export interface PaymentRecord {
   libraryId: string;
   amount: number;
   method: 'manual' | 'automatic' | 'cash';
-  status: 'paid' | 'pending' | 'verifying';
+  status: 'paid' | 'pending' | 'verifying' | 'rejected';
   paidAt?: any;
   createdAt: any;
   razorpayPaymentId?: string;
   transactionId?: string;
   screenshotUrl?: string;
   billId?: string;
+  date?: any;
 }
 
 export interface Bill {
-  id: string; // bill_id
+  id: string; 
   studentUid: string;
   libraryId: string;
   amount: number;
-  status: 'pending' | 'paid' | 'verifying';
+  status: 'pending' | 'paid' | 'verifying' | 'rejected';
   transactionId?: string;
   screenshotUrl?: string;
   dueDate?: any;
   createdAt: any;
   paidAt?: any;
+  rejectionReason?: string;
+  date?: any;
+  billingMonth?: string;
+  rejectionHistory?: {
+    reason: string;
+    date: any;
+  }[];
 }
 
 export interface Inquiry {
@@ -141,9 +153,11 @@ export interface AppNotification {
   user_uid: string;
   title: string;
   message: string;
-  type: 'bill' | 'reminder' | 'system';
+  type: 'bill' | 'reminder' | 'system' | 'payment' | 'student';
   read: boolean;
   created_at: any;
+  link?: string;
+  targetId?: string;
 }
 
 export type SlotType = 'morning' | 'evening' | 'full_day';

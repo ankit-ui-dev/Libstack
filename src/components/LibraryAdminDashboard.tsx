@@ -72,7 +72,9 @@ import {
   startOfMonth, 
   endOfMonth,
   isWithinInterval,
-  differenceInMinutes
+  differenceInMinutes,
+  differenceInDays,
+  subDays
 } from 'date-fns';
 import { Html5QrcodeScanner } from 'html5-qrcode';
 import jsPDF from 'jspdf';
@@ -82,11 +84,13 @@ import { cn, validatePhone, validateGST, validateEmail, copyToClipboard, formatD
 export function LibraryAdminDashboard({ 
   user, 
   activeTab: propActiveTab, 
-  onTabChange 
+  onTabChange,
+  targetId
 }: { 
   user: UserProfile; 
   activeTab?: string; 
   onTabChange?: (tab: string) => void; 
+  targetId?: string;
 }) {
   const [library, setLibrary] = useState<Library | null>(null);
   const [students, setStudents] = useState<Student[]>([]);
@@ -146,6 +150,54 @@ export function LibraryAdminDashboard({
       onTabChange(viewMap[value] || 'dashboard');
     }
   };
+
+  useEffect(() => {
+    if (targetId && bills.length > 0) {
+      const billToVerify = bills.find(b => b.id === targetId);
+      if (billToVerify) {
+        const student = students.find(s => s.uid === billToVerify.studentUid || s.id === billToVerify.studentUid);
+        if (student) {
+          setVerifyingBill({ bill: billToVerify, student });
+        }
+      }
+    }
+  }, [targetId, bills, students]);
+
+  useEffect(() => {
+    if (students.length > 0 && library) {
+      checkExpiryAndNotify();
+    }
+  }, [students, library]);
+
+  const checkExpiryAndNotify = async () => {
+    for (const student of students) {
+        if (student.status !== 'active') continue;
+        const expiry = toJSDate(student.expiryDate);
+        if (!expiry) continue;
+        
+        const diff = differenceInDays(expiry, new Date());
+        
+        if (diff === 3) {
+            const q = query(collection(db, 'notifications'), 
+                where('user_uid', '==', user.uid),
+                where('title', '==', `Expiry Reminder: ${student.name}`),
+                where('created_at', '>=', startOfToday())
+            );
+            const snap = await getDocs(q);
+            if (snap.empty) {
+                await addDoc(collection(db, 'notifications'), {
+                    user_uid: user.uid,
+                    title: `Expiry Reminder: ${student.name}`,
+                    message: `${student.name}'s membership is expiring in 3 days.`,
+                    type: 'reminder',
+                    read: false,
+                    created_at: serverTimestamp()
+                });
+            }
+        }
+    }
+  };
+
   const [isAddingStudent, setIsAddingStudent] = useState(false);
   const [isAddingStaff, setIsAddingStaff] = useState(false);
   const [isAddingInquiry, setIsAddingInquiry] = useState(false);
@@ -158,7 +210,7 @@ export function LibraryAdminDashboard({
     name: '', 
     email: '', 
     phone: '', 
-    planType: 'monthly' as const, 
+    planType: 'monthly' as 'monthly' | 'weekly' | 'quarterly' | 'daily' | 'custom_date', 
     seatNumber: 0,
     startDate: format(new Date(), 'yyyy-MM-dd'),
     endDate: format(addMonths(new Date(), 1), 'yyyy-MM-dd'),
@@ -184,6 +236,7 @@ export function LibraryAdminDashboard({
   const [isProcessingApprove, setIsProcessingApprove] = useState(false);
   const [isProcessingReject, setIsProcessingReject] = useState(false);
   const [verifyingBill, setVerifyingBill] = useState<{bill: Bill, student: Student} | null>(null);
+  const [rejectionReason, setRejectionReason] = useState('');
   const [isDeleting, setIsDeleting] = useState(false);
   const [payingInvoice, setPayingInvoice] = useState<Invoice | null>(null);
   const [invoiceTxId, setInvoiceTxId] = useState('');
@@ -213,6 +266,7 @@ export function LibraryAdminDashboard({
   const [studentSubTab, setStudentSubTab] = useState('people');
   const [inquirySubTab, setInquirySubTab] = useState('inquiries');
   const [officeSubTab, setOfficeSubTab] = useState('staff');
+  const [expiryDaysFilter, setExpiryDaysFilter] = useState(3);
 
   const [inquiryActionModal, setInquiryActionModal] = useState<{
     open: boolean;
@@ -523,9 +577,13 @@ export function LibraryAdminDashboard({
         seatNumber: 0, 
         startDate: format(new Date(), 'yyyy-MM-dd'),
         endDate: format(addMonths(new Date(), 1), 'yyyy-MM-dd'),
-        amount: 0,
-        paymentMethod: 'cash',
-        paymentStatus: 'pending'
+        baseAmount: '',
+        discountType: 'flat',
+        discountValue: '',
+        amount: '',
+        paymentMethod: '',
+        paymentStatus: 'pending',
+        planDuration: '6h'
       });
       setFormErrors({});
       toast.success(`Student registered! Temp Password: ${tempPassword}`, { duration: 10000 });
@@ -595,6 +653,55 @@ export function LibraryAdminDashboard({
     }
   };
 
+  const handleSendReminderAll = async () => {
+    const expiringStudents = students.filter(s => {
+      const daysLeft = toJSDate(s.expiryDate) ? differenceInDays(toJSDate(s.expiryDate)!, new Date()) : -1;
+      return daysLeft >= 0 && daysLeft <= expiryDaysFilter;
+    });
+
+    if (expiringStudents.length === 0) {
+      toast.error('No students found to remind in this period');
+      return;
+    }
+
+    if (!confirm(`Are you sure you want to send reminders to ${expiringStudents.length} students?`)) return;
+
+    try {
+      setIsProcessing(true);
+      for (const student of expiringStudents) {
+        await addDoc(collection(db, 'notifications'), {
+          user_uid: student.id || student.uid,
+          title: 'Membership Expiry Reminder',
+          message: `Your membership at ${library?.name} is expiring soon (within ${expiryDaysFilter} days). Please renew it to continue using our services.`,
+          type: 'reminder',
+          created_at: serverTimestamp(),
+          read: false
+        });
+      }
+      toast.success(`Reminders sent to ${expiringStudents.length} students`);
+    } catch (e) {
+      toast.error('Failed to send reminders');
+    } finally {
+      setIsProcessing(false);
+    }
+  };
+
+  const handleSendReminder = async (student: Student) => {
+    try {
+      await addDoc(collection(db, 'notifications'), {
+        user_uid: student.id || student.uid,
+        title: 'Membership Expiry Reminder',
+        message: `Your membership at ${library?.name} is expiring soon. Please renew it to continue using the services.`,
+        type: 'reminder',
+        created_at: serverTimestamp(),
+        read: false
+      });
+      toast.success(`Reminder sent to ${student.name}`);
+    } catch (e) {
+      toast.error('Failed to send reminder');
+    }
+  };
+
   const handleGenerateMonthlyBills = async () => {
     if (!library) return;
     setIsProcessing(true);
@@ -609,11 +716,12 @@ export function LibraryAdminDashboard({
           continue;
         }
 
-        // Check if bill already exists for this month
+        // Check if bill already exists (any status) for this month OR is pending/rejected
         const hasBill = bills.some(b => 
           (b.studentUid === student.id || b.studentUid === student.uid) && 
           (b.billingMonth === currentMonthLabel || 
-           (b.createdAt && toJSDate(b.createdAt) && isSameMonth(toJSDate(b.createdAt)!, new Date())))
+           (b.createdAt && toJSDate(b.createdAt) && isSameMonth(toJSDate(b.createdAt)!, new Date())) ||
+           b.status === 'pending' || b.status === 'rejected')
         );
 
         if (!hasBill) {
@@ -625,6 +733,17 @@ export function LibraryAdminDashboard({
             billingMonth: currentMonthLabel,
             createdAt: serverTimestamp()
           });
+
+          // Notify student
+          await addDoc(collection(db, 'notifications'), {
+            user_uid: student.id || student.uid,
+            title: 'Monthly Bill Generated',
+            message: `Please pay your bill.`,
+            type: 'bill',
+            created_at: serverTimestamp(),
+            read: false
+          });
+
           createdCount++;
         } else {
           skippedCount++;
@@ -637,6 +756,100 @@ export function LibraryAdminDashboard({
       toast.error('Failed to generate monthly bills');
     } finally {
       setIsProcessing(false);
+    }
+  };
+
+  const handleBatchRenewAllDue = async () => {
+    if (!library || !confirm('Are you sure you want to generate renewal bills for all students whose membership has expired?')) return;
+    setIsProcessing(true);
+    let createdCount = 0;
+    try {
+        for (const student of students) {
+            const expiry = toJSDate(student.expiryDate);
+            if (expiry && expiry <= new Date()) {
+                await addDoc(collection(db, 'bills'), {
+                    studentUid: student.id || student.uid,
+                    libraryId: library.id,
+                    amount: student.amount || 0,
+                    status: 'pending',
+                    billingMonth: format(new Date(), 'MMMM yyyy'),
+                    createdAt: serverTimestamp(),
+                    isRenewal: true
+                });
+
+                // Notify student
+                await addDoc(collection(db, 'notifications'), {
+                    user_uid: student.id || student.uid,
+                    title: 'Membership Expired',
+                    message: 'Please pay your bill.',
+                    type: 'bill',
+                    created_at: serverTimestamp(),
+                    read: false
+                });
+
+                createdCount++;
+            }
+        }
+        toast.success(`Generated ${createdCount} renewal bills.`);
+    } catch (e) {
+        toast.error('Failed to batch generate renewal bills');
+    } finally {
+        setIsProcessing(false);
+    }
+  };
+
+  const handleGenerateRenewalBill = async (student: Student) => {
+    if (!library) return;
+    
+    // Check if advance bill is needed vs renewal
+    const isExpired = student.status === 'expired' || (student.expiryDate && toJSDate(student.expiryDate) < new Date());
+    
+    if (!isExpired) {
+        if (!confirm('Student is still active. Do you want to create an advance invoice?')) {
+            return;
+        }
+    }
+
+    try {
+      // Check if a pending or rejected bill already exists
+      const existingBill = bills.find(b => 
+        (b.studentUid === student.id || b.studentUid === student.uid) && 
+        (b.status === 'pending' || b.status === 'rejected')
+      );
+
+      if (existingBill) {
+        await updateDoc(doc(db, 'bills', existingBill.id), {
+          status: 'pending',
+          transactionId: null,
+          screenshotUrl: null,
+          createdAt: serverTimestamp(), // Refreshing date
+          isRenewal: true
+        });
+        toast.success(`Existing bill updated for ${student.name}`);
+      } else {
+        await addDoc(collection(db, 'bills'), {
+          studentUid: student.id || student.uid,
+          libraryId: library.id,
+          amount: student.amount || 500,
+          status: 'pending',
+          billingMonth: format(new Date(), 'MMMM yyyy'),
+          createdAt: serverTimestamp(),
+          isRenewal: true
+        });
+        toast.success(`Renewal bill generated for ${student.name}`);
+      }
+
+      // Notify student
+      await addDoc(collection(db, 'notifications'), {
+        user_uid: student.id || student.uid,
+        title: 'New Bill Generated',
+        message: 'Please pay your bill.',
+        type: 'bill',
+        created_at: serverTimestamp(),
+        read: false
+      });
+    } catch (e) {
+      toast.error('Failed to generate renewal bill');
     }
   };
 
@@ -867,8 +1080,7 @@ export function LibraryAdminDashboard({
           setNewStudent({
             ...newStudent,
             name: inq.name,
-            phone: inq.phone,
-            source: inq.source
+            phone: inq.phone
           });
           toast.info('Complete the student registration to finish conversion');
         }
@@ -1135,6 +1347,14 @@ export function LibraryAdminDashboard({
   const expiredStudents = students.filter(s => s.status === 'expired');
   const occupiedSeats = students.filter(s => s.status === 'active').length;
 
+  if (!library) {
+    return (
+      <div className="flex h-screen items-center justify-center bg-slate-50">
+        <Loader2 className="h-8 w-8 animate-spin text-primary" />
+      </div>
+    );
+  }
+
   const overtimeStudents = students.filter(student => {
     const planLimitHours = student.planDuration ? parseInt(student.planDuration) : 0;
     if (planLimitHours <= 0) return false;
@@ -1242,11 +1462,11 @@ export function LibraryAdminDashboard({
               setFormErrors({});
             }
           }}>
-            <DialogTrigger asChild>
+            <DialogTrigger render={
               <Button className="h-11 gap-2 rounded-xl bg-primary px-6 font-bold shadow-xl">
                 <UserPlus size={18} /> New Student
               </Button>
-            </DialogTrigger>
+            } />
             <DialogContent className="rounded-3xl">
               <DialogHeader>
                 <DialogTitle>Register New Member</DialogTitle>
@@ -1389,7 +1609,7 @@ export function LibraryAdminDashboard({
                       onFocus={e => e.target.select()}
                       onChange={e => {
                         const base = e.target.value === '' ? 0 : Number(e.target.value);
-                        const disc = newStudent.discountType === 'percent' ? (base * newStudent.discountValue) / 100 : newStudent.discountValue;
+                        const disc = newStudent.discountType === 'percent' ? (base * Number(newStudent.discountValue)) / 100 : Number(newStudent.discountValue);
                         setNewStudent({...newStudent, baseAmount: base, amount: Math.max(0, base - disc)});
                       }} 
                     />
@@ -1400,8 +1620,8 @@ export function LibraryAdminDashboard({
                       <Select 
                         value={newStudent.discountType} 
                         onValueChange={(v: any) => {
-                          const disc = v === 'percent' ? (newStudent.baseAmount * newStudent.discountValue) / 100 : newStudent.discountValue;
-                          setNewStudent({...newStudent, discountType: v, amount: Math.max(0, newStudent.baseAmount - disc)});
+                          const disc = v === 'percent' ? (Number(newStudent.baseAmount) * Number(newStudent.discountValue)) / 100 : Number(newStudent.discountValue);
+                          setNewStudent({...newStudent, discountType: v, amount: Math.max(0, Number(newStudent.baseAmount) - disc)});
                         }}
                       >
                         <SelectTrigger className="rounded-lg h-9 w-[70px] text-[10px]">
@@ -1441,7 +1661,7 @@ export function LibraryAdminDashboard({
                     />
                   </div>
                   <div className="grid gap-1.5 text-[10px] text-slate-400 font-bold flex flex-col justify-center pt-5">
-                     <span>Savings: ₹{Math.max(0, newStudent.baseAmount - newStudent.amount)}</span>
+                     <span>Savings: ₹{Math.max(0, Number(newStudent.baseAmount) - Number(newStudent.amount))}</span>
                   </div>
                 </div>
 
@@ -1707,7 +1927,7 @@ export function LibraryAdminDashboard({
                   <CardDescription>People to contact today</CardDescription>
                 </div>
                 <Badge className="bg-primary/10 text-primary border-none">
-                  {inquiries.filter(inq => inq.followUpDate && toJSDate(inq.followUpDate) && isSameDay(toJSDate(inq.followUpDate)!, startOfToday()) && inq.status !== 'converted' && inq.status !== 'completed').length} Pending
+                  {inquiries.filter(inq => inq.followUpDate && toJSDate(inq.followUpDate) && isSameDay(toJSDate(inq.followUpDate)!, startOfToday()) && inq.status !== 'converted').length} Pending
                 </Badge>
               </CardHeader>
               <CardContent>
@@ -1787,25 +2007,46 @@ export function LibraryAdminDashboard({
             </Card>
 
             <Card className="border-none shadow-xl">
-              <CardHeader>
-                <CardTitle className="text-lg font-bold">Expiring Soon</CardTitle>
-                <CardDescription>Memberships ending in next 3 days</CardDescription>
+              <CardHeader className="flex flex-row items-center justify-between pb-2">
+                <div className="flex flex-col gap-1">
+                  <CardTitle className="text-lg font-bold">Expiring Soon</CardTitle>
+                  <CardDescription>Memberships ending in next {expiryDaysFilter} days</CardDescription>
+                </div>
+                <div className="flex items-center gap-2">
+                  <Select value={expiryDaysFilter.toString()} onValueChange={(v) => setExpiryDaysFilter(Number(v))}>
+                    <SelectTrigger className="w-24 h-8 rounded-lg font-bold text-xs">
+                       <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="0">Today</SelectItem>
+                      <SelectItem value="3">3 Days</SelectItem>
+                      <SelectItem value="5">5 Days</SelectItem>
+                      <SelectItem value="7">7 Days</SelectItem>
+                    </SelectContent>
+                  </Select>
+                  <Button size="sm" variant="secondary" className="rounded-lg h-8 font-bold text-xs" onClick={handleSendReminderAll} disabled={isProcessing}>Remind All</Button>
+                </div>
               </CardHeader>
               <CardContent>
                 <div className="space-y-3">
                   {students.filter(s => {
-                    const daysLeft = toJSDate(s.expiryDate) ? (toJSDate(s.expiryDate)!.getTime() - new Date().getTime()) / (1000 * 3600 * 24) : 0;
-                    return daysLeft > 0 && daysLeft <= 3;
+                    const daysLeft = toJSDate(s.expiryDate) ? differenceInDays(toJSDate(s.expiryDate)!, new Date()) : -1;
+                    return daysLeft >= 0 && daysLeft <= expiryDaysFilter;
                   }).map((s) => (
                     <div key={s.id} className="flex items-center justify-between rounded-2xl border border-orange-100 bg-orange-50/30 p-4">
                       <div>
                         <p className="font-bold text-slate-900">{s.name}</p>
-                        <p className="text-xs font-semibold text-orange-600">Expires in {toJSDate(s.expiryDate) ? Math.ceil((toJSDate(s.expiryDate)!.getTime() - new Date().getTime()) / (1000 * 3600 * 24)) : '--'} days</p>
+                        <p className="text-xs font-semibold text-orange-600">
+                          {toJSDate(s.expiryDate) && differenceInDays(toJSDate(s.expiryDate)!, new Date()) === 0 ? 'Expires today' : `Expires in ${toJSDate(s.expiryDate) ? differenceInDays(toJSDate(s.expiryDate)!, new Date()) : '--'} days`}
+                        </p>
                       </div>
-                      <Button size="sm" variant="outline" className="rounded-xl bg-white font-bold text-xs shadow-sm">Remind</Button>
+                      <Button size="sm" variant="outline" className="rounded-xl bg-white font-bold text-xs shadow-sm" onClick={() => handleSendReminder(s)}>Remind</Button>
                     </div>
                   ))}
-                  {students.length === 0 && <p className="text-center text-sm text-slate-400 py-8">No memberships expiring soon</p>}
+                  {students.filter(s => {
+                    const daysLeft = toJSDate(s.expiryDate) ? differenceInDays(toJSDate(s.expiryDate)!, new Date()) : -1;
+                    return daysLeft >= 0 && daysLeft <= expiryDaysFilter;
+                  }).length === 0 && <p className="text-center text-sm text-slate-400 py-8">No memberships expiring soon</p>}
                 </div>
               </CardContent>
             </Card>
@@ -1866,7 +2107,7 @@ export function LibraryAdminDashboard({
                       </div>
                       <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-50">
                           <Dialog open={!!editingStudent} onOpenChange={(open) => !open && setEditingStudent(null)}>
-                            <DialogTrigger asChild>
+                            <DialogTrigger render={
                               <Button 
                                 variant="ghost" 
                                 size="sm" 
@@ -1875,7 +2116,7 @@ export function LibraryAdminDashboard({
                               >
                                 Edit
                               </Button>
-                            </DialogTrigger>
+                            } />
                           {editingStudent && (
                             <DialogContent className="rounded-3xl max-w-sm max-h-[90vh] overflow-y-auto">
                               <DialogHeader>
@@ -2062,13 +2303,14 @@ export function LibraryAdminDashboard({
                                           className="rounded-xl" 
                                           value={editingStudent.amount === 0 ? '' : editingStudent.amount || ''} 
                                           onFocus={e => e.target.select()}
+                                          disabled={editingStudent.status === 'active'}
                                           onChange={e => setEditingStudent({...editingStudent, amount: e.target.value === '' ? 0 : parseInt(e.target.value) || 0})} 
                                           placeholder="Renewal Amount (₹)"
                                         />
                                       </div>
                                       <div className="grid gap-2">
                                         <Label>Payment Method</Label>
-                                        <Select value={editingStudent.paymentMethod || 'cash'} onValueChange={(v: any) => setEditingStudent({...editingStudent, paymentMethod: v})}>
+                                        <Select disabled={editingStudent.status === 'active'} value={editingStudent.paymentMethod || 'cash'} onValueChange={(v: any) => setEditingStudent({...editingStudent, paymentMethod: v})}>
                                           <SelectTrigger className="rounded-xl">
                                             <SelectValue />
                                           </SelectTrigger>
@@ -2100,6 +2342,18 @@ export function LibraryAdminDashboard({
                             )}
                           </Dialog>
 
+                          {user.role === 'library-admin' && (
+                            <Button 
+                              variant="ghost" 
+                              size="sm"
+                              className="rounded-lg font-bold text-xs h-8 text-slate-600 hover:bg-slate-100 border-none"
+                              onClick={() => handleGenerateRenewalBill(s)}
+                              title="Renew Membership"
+                            >
+                              <Receipt className="h-3.5 w-3.5 mr-1" />
+                              Renew
+                            </Button>
+                          )}
                           {user.role === 'library-admin' && (
                             <Button 
                               variant="ghost" 
@@ -2692,11 +2946,11 @@ export function LibraryAdminDashboard({
                   <Copy className="mr-2 h-4 w-4" /> Copy Form Link
                 </Button>
                 <Dialog open={isAddingInquiry} onOpenChange={setIsAddingInquiry}>
-                  <DialogTrigger asChild>
+                  <DialogTrigger render={
                     <Button className="rounded-xl font-bold shadow-lg shadow-primary/20">
                       <Plus className="mr-2 h-4 w-4" /> New Inquiry
                     </Button>
-                  </DialogTrigger>
+                  } />
                   <DialogContent className="sm:max-w-[425px]">
                     <DialogHeader>
                       <DialogTitle>Add New Inquiry</DialogTitle>
@@ -3258,6 +3512,14 @@ export function LibraryAdminDashboard({
                         Generate Monthly Bills
                       </Button>
                       <Button 
+                        className="gap-2 rounded-xl bg-slate-900 text-white h-11 px-6 font-bold shadow-lg shadow-slate-900/10 w-full md:w-auto"
+                        onClick={handleBatchRenewAllDue}
+                        disabled={isProcessing}
+                      >
+                        {isProcessing ? <Loader2 className="h-4 w-4 animate-spin" /> : <Receipt className="h-4 w-4" />}
+                        Batch Renew All Due
+                      </Button>
+                      <Button 
                         variant="outline" 
                         className="gap-2 rounded-xl h-11 px-6 font-bold w-full md:w-auto border-slate-200"
                         onClick={() => {
@@ -3325,17 +3587,8 @@ export function LibraryAdminDashboard({
                                     {bill.status === 'pending' && canManagePayments && (
                                       <div className="flex flex-col gap-2">
                                         <Button size="sm" className="flex-1 h-9 rounded-lg bg-slate-900 border-none font-bold text-white shadow-sm"
-                                          onClick={async () => {
-                                            try {
-                                              await updateDoc(doc(db, 'bills', bill.id), { status: 'paid', paidAt: serverTimestamp() });
-                                              if (student?.id) {
-                                                await updateDoc(doc(db, 'students', student.id), { lastPayment: serverTimestamp(), status: 'active' });
-                                                await addDoc(collection(db, 'student_payments'), { studentUid: student.id, libraryId: library?.id, amount: bill.amount, method: 'cash', status: 'paid', paidAt: serverTimestamp(), billId: bill.id, createdAt: serverTimestamp() });
-                                              }
-                                              toast.success('Marked as paid!');
-                                            } catch (e) { toast.error('Payment verification failed'); }
-                                          }}
-                                        >Mark Paid</Button>
+                                          onClick={() => setVerifyingBill({bill, student: student!})}
+                                        >Verify Payment</Button>
                                         <Button size="sm" variant="destructive" className="flex-1 h-9 rounded-lg font-bold text-white shadow-sm"
                                             onClick={async () => {
                                               if (confirm('Are you sure you want to delete this bill?')) {
@@ -3407,36 +3660,16 @@ export function LibraryAdminDashboard({
                                           className="h-8 rounded-xl bg-blue-50 text-blue-600 border-blue-100"
                                           onClick={() => setVerifyingBill({bill, student})}
                                         >
-                                          Review
+                                          Verify Payment
                                         </Button>
                                       )}
                                       {bill.status === 'pending' && canManagePayments && (
                                         <Button
                                           size="sm"
-                                          className="h-8 rounded-xl bg-slate-900 border-none px-4"
-                                          onClick={async () => {
-                                            try {
-                                              await updateDoc(doc(db, 'bills', bill.id), { status: 'paid', paidAt: serverTimestamp() });
-                                              if (student?.id) {
-                                                await updateDoc(doc(db, 'students', student.id), { lastPayment: serverTimestamp(), status: 'active' });
-                                                await addDoc(collection(db, 'student_payments'), {
-                                                  studentUid: student.id,
-                                                  libraryId: library?.id,
-                                                  amount: bill.amount,
-                                                  method: 'cash',
-                                                  status: 'paid',
-                                                  paidAt: serverTimestamp(),
-                                                  billId: bill.id,
-                                                  createdAt: serverTimestamp()
-                                                });
-                                              }
-                                              toast.success('Marked as paid!');
-                                            } catch (e) {
-                                              toast.error('Payment verification failed');
-                                            }
-                                          }}
+                                          className="h-8 rounded-xl bg-slate-900 border-none px-4 text-white"
+                                          onClick={() => setVerifyingBill({bill, student: student!})}
                                         >
-                                          Mark Paid
+                                          Verify Payment
                                         </Button>
                                       )}
                                       {bill.status === 'pending' && canManagePayments && (
@@ -3719,9 +3952,9 @@ export function LibraryAdminDashboard({
                   <CardDescription>Manage your library staff</CardDescription>
                 </div>
               <Dialog open={isAddingStaff} onOpenChange={setIsAddingStaff}>
-                <DialogTrigger asChild>
+                <DialogTrigger render={
                   <Button className="rounded-xl"><Plus className="mr-2 h-4 w-4" /> Add Staff</Button>
-                </DialogTrigger>
+                } />
                 <DialogContent className="rounded-3xl">
                   <DialogHeader>
                     <DialogTitle>Add New Staff</DialogTitle>
@@ -4266,98 +4499,258 @@ export function LibraryAdminDashboard({
       </Dialog>
       
       {/* REVIEW PAYMENT DIALOG */}
-      <Dialog open={!!verifyingBill} onOpenChange={(open) => !open && setVerifyingBill(null)}>
-        <DialogContent className="rounded-3xl max-w-sm">
-          <DialogHeader>
-            <DialogTitle>Verify Payment Proof</DialogTitle>
-            <DialogDescription className="text-xs">
-              Reviewing payment for <span className="font-bold text-slate-900">{verifyingBill?.student?.name}</span> for amount <span className="font-bold text-success">₹{verifyingBill?.bill.amount}</span>
-            </DialogDescription>
-          </DialogHeader>
-          <div className="space-y-4">
-            {verifyingBill?.bill.transactionId && (
-              <div>
-                <Label className="text-xs font-bold text-slate-500">Transaction ID</Label>
-                <p className="font-mono text-sm">{verifyingBill.bill.transactionId}</p>
-              </div>
-            )}
-            {verifyingBill?.bill.screenshotUrl && (
-              <div className="space-y-3 pt-2 border-t border-slate-100">
-                <div>
-                  <h4 className="text-[10px] font-black text-slate-400 uppercase tracking-[0.2em] mb-1">Proof</h4>
-                  <Label className="text-xs font-bold text-slate-700">Payment Screenshot</Label>
-                </div>
-                <div className="relative group overflow-hidden rounded-2xl border border-slate-200 bg-slate-50 shadow-inner">
-                  <img 
-                    src={verifyingBill.bill.screenshotUrl} 
-                    alt="Payment screenshot" 
-                    className="w-full h-auto object-contain max-h-[400px] transition-transform duration-300 group-hover:scale-[1.02] cursor-pointer"
-                    onClick={() => window.open(verifyingBill.bill.screenshotUrl!, '_blank')}
-                  />
-                  <div className="absolute bottom-3 right-3 opacity-0 group-hover:opacity-100 transition-opacity pointer-events-none">
-                    <p className="text-[10px] font-bold text-slate-700 bg-white/90 backdrop-blur-sm px-3 py-1.5 rounded-full shadow-sm border border-slate-200">
-                      Click to expand
-                    </p>
+      <Dialog open={!!verifyingBill} onOpenChange={(open) => {
+        if (!open) {
+          setVerifyingBill(null);
+          setRejectionReason('');
+        }
+      }}>
+        <DialogContent className="rounded-3xl max-w-md overflow-hidden p-0">
+          {verifyingBill && (
+            <>
+              <DialogHeader className="bg-slate-50 p-6 border-b border-slate-100">
+                <DialogTitle className="text-xl font-bold">Payment Verification</DialogTitle>
+                <DialogDescription className="text-xs">
+                  Reviewing payment for <span className="font-bold text-slate-900">{verifyingBill.student?.name || 'Student'}</span> for amount <span className="font-bold text-success">₹{verifyingBill.bill.amount}</span>
+                </DialogDescription>
+              </DialogHeader>
+              
+              <ScrollArea className="max-h-[60vh]">
+                <div className="p-6 space-y-6">
+                  <div className="grid gap-4">
+                    {verifyingBill.bill.transactionId && (
+                      <div className="bg-slate-50 p-4 rounded-2xl border border-slate-100">
+                        <Label className="text-[10px] font-black text-slate-400 uppercase tracking-widest mb-1 block">Transaction ID / UTR</Label>
+                        <div className="flex items-center justify-between">
+                          <p className="font-mono text-sm font-bold text-slate-800 tracking-tight">{verifyingBill.bill.transactionId}</p>
+                          <Button 
+                            variant="ghost" 
+                            size="icon-xs" 
+                            onClick={() => {
+                              copyToClipboard(verifyingBill.bill.transactionId!);
+                              toast.success('ID copied');
+                            }}
+                          >
+                            <Copy className="h-3 w-3" />
+                          </Button>
+                        </div>
+                      </div>
+                    )}
+                    
+                    {verifyingBill.bill.screenshotUrl ? (
+                      <div className="space-y-2">
+                        <Label className="text-[10px] font-black text-slate-400 uppercase tracking-widest block">Payment Receipt</Label>
+                        <div className="relative group overflow-hidden rounded-2xl border border-slate-200 bg-black/5 flex items-center justify-center min-h-[200px]">
+                          <img 
+                            src={verifyingBill.bill.screenshotUrl} 
+                            alt="Payment screenshot" 
+                            className="max-w-full h-auto object-contain max-h-[500px] transition-transform duration-500 group-hover:scale-105"
+                          />
+                          <div className="absolute inset-0 bg-black/40 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center">
+                            <Button 
+                              variant="secondary" 
+                              size="sm" 
+                              className="rounded-full font-bold shadow-xl"
+                              onClick={() => {
+                                const a = document.createElement('a');
+                                a.href = verifyingBill.bill.screenshotUrl!;
+                                a.download = `receipt_${verifyingBill.student?.name || 'student'}.jpg`;
+                                a.click();
+                              }}
+                            >
+                              <ExternalLink className="w-4 h-4 mr-2" />
+                              Download Receipt
+                            </Button>
+                          </div>
+                        </div>
+                      </div>
+                    ) : (
+                      <div className="bg-slate-50 p-4 rounded-2xl border border-slate-100 flex items-center gap-3">
+                        <div className="p-2 bg-orange-100 rounded-lg text-orange-600">
+                           <Clock className="w-5 h-5" />
+                        </div>
+                        <div>
+                          <p className="text-sm font-bold text-slate-800">No Payment Receipt Provided</p>
+                          <p className="text-[10px] text-slate-500 font-medium">Verify via bank statement or cash collection.</p>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+
+                  {verifyingBill.bill.rejectionHistory && verifyingBill.bill.rejectionHistory.length > 0 && (
+                    <div className="bg-red-50/50 p-4 rounded-2xl border border-red-100 space-y-3">
+                       <p className="text-[10px] font-black text-red-400 uppercase tracking-widest">Rejection History</p>
+                       <div className="space-y-2">
+                         {verifyingBill.bill.rejectionHistory.map((h, i) => (
+                           <div key={i} className="text-xs text-red-700 bg-white p-2 rounded-lg border border-red-50 flex justify-between gap-4">
+                             <span>{h.reason}</span>
+                             <span className="text-[10px] text-red-300 font-bold whitespace-nowrap">{h.date ? format(new Date(h.date), 'MMM dd') : '--'}</span>
+                           </div>
+                         ))}
+                       </div>
+                    </div>
+                  )}
+
+                  <div className="pt-6 border-t border-dashed border-slate-200 space-y-4">
+                    <div className="space-y-2">
+                      <div className="flex items-center justify-between">
+                        <Label htmlFor="rejection-reason" className="text-sm font-bold text-slate-700">Rejection Reason</Label>
+                        <span className="text-[10px] font-bold text-red-500 uppercase bg-red-50 px-2 py-0.5 rounded-full">Required for rejection</span>
+                      </div>
+                      <Select onValueChange={(val) => setRejectionReason(val)} value={rejectionReason}>
+                        <SelectTrigger className="rounded-xl border-slate-200 h-11">
+                          <SelectValue placeholder="Select or type a reason..." />
+                        </SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="Invalid Transaction ID">Invalid Transaction ID</SelectItem>
+                          <SelectItem value="Payment Failed / Not Received">Payment Failed / Not Received</SelectItem>
+                          <SelectItem value="Incorrect Amount">Incorrect Amount</SelectItem>
+                          <SelectItem value="Blurry / Unclear Receipt">Blurry / Unclear Receipt</SelectItem>
+                          <SelectItem value="Payment Timeout">Payment Timeout</SelectItem>
+                        </SelectContent>
+                      </Select>
+                      <Input 
+                        placeholder="Enter custom reason if needed..."
+                        value={rejectionReason}
+                        onChange={(e) => setRejectionReason(e.target.value)}
+                        className="rounded-xl border-slate-200 mt-2"
+                      />
+                    </div>
                   </div>
                 </div>
-                <p className="text-[10px] text-center text-slate-400 font-medium">Tap image to view full size</p>
-              </div>
-            )}
-          </div>
-          <DialogFooter>
-            <Button
-              variant="outline"
-              className="rounded-xl"
-              onClick={async () => {
-                setIsProcessingReject(true);
-                try {
-                  await updateDoc(doc(db, 'bills', verifyingBill!.bill.id), { status: 'rejected', transactionId: null, screenshotUrl: null });
-                  const q = query(collection(db, 'student_payments'), where('billId', '==', verifyingBill!.bill.id));
-                  const pSnap = await getDocs(q);
-                  if (!pSnap.empty) {
-                    await deleteDoc(doc(db, 'student_payments', pSnap.docs[0].id));
-                  }
-                  toast.success('Payment Rejected');
-                  setTimeout(() => setVerifyingBill(null), 500);
-                } catch (e) {
-                  handleFirestoreError(e, OperationType.UPDATE, 'bills/student_payments');
-                  toast.error('Could not reject');
-                } finally {
-                  setIsProcessingReject(false);
-                }
-              }}
-              disabled={isProcessingReject || isProcessingApprove}
-            >
-              {isProcessingReject ? 'Rejecting...' : 'Reject'}
-            </Button>
-            <Button
-              className="rounded-xl"
-              onClick={async () => {
-                setIsProcessingApprove(true);
-                try {
-                  await updateDoc(doc(db, 'bills', verifyingBill!.bill.id), { status: 'paid', paidAt: serverTimestamp() });
-                  const q = query(collection(db, 'student_payments'), where('billId', '==', verifyingBill!.bill.id));
-                  const pSnap = await getDocs(q);
-                  if (!pSnap.empty) {
-                    await updateDoc(doc(db, 'student_payments', pSnap.docs[0].id), { status: 'paid', paidAt: serverTimestamp() });
-                  }
-                  if (verifyingBill!.student?.id) {
-                    await updateDoc(doc(db, 'students', verifyingBill!.student.id), { lastPayment: serverTimestamp(), status: 'active' });
-                  }
-                  toast.success('Payment Approved');
-                  setTimeout(() => setVerifyingBill(null), 500);
-                } catch (e) {
-                  handleFirestoreError(e, OperationType.UPDATE, 'bills/student_payments/students');
-                  toast.error('Could not approve');
-                } finally {
-                  setIsProcessingApprove(false);
-                }
-              }}
-              disabled={isProcessingReject || isProcessingApprove}
-            >
-              {isProcessingApprove ? 'Approving...' : 'Approve'}
-            </Button>
-          </DialogFooter>
+              </ScrollArea>
+
+              <DialogFooter className="p-6 bg-slate-50 border-t border-slate-100 flex-row sm:justify-between gap-3">
+                <Button
+                  variant="outline"
+                  className="flex-1 rounded-2xl h-12 font-bold border-2 border-red-100 text-red-600 hover:bg-red-50 hover:text-red-700 hover:border-red-200 shadow-sm"
+                  onClick={async () => {
+                    if (!rejectionReason.trim()) {
+                      toast.error('Rejection reason is compulsory');
+                      return;
+                    }
+                    setIsProcessingReject(true);
+                    try {
+                      const billRef = doc(db, 'bills', verifyingBill.bill.id);
+                      const existingHistory = verifyingBill.bill.rejectionHistory || [];
+                      
+                      await updateDoc(billRef, { 
+                        status: 'rejected', 
+                        transactionId: null, 
+                        screenshotUrl: null,
+                        rejectionReason: rejectionReason,
+                        rejectionHistory: [
+                          ...existingHistory,
+                          { reason: rejectionReason, date: new Date().toISOString() }
+                        ]
+                      });
+
+                      const q = query(collection(db, 'student_payments'), where('billId', '==', verifyingBill.bill.id));
+                      const pSnap = await getDocs(q);
+                      if (!pSnap.empty) {
+                        await updateDoc(doc(db, 'student_payments', pSnap.docs[0].id), {
+                          status: 'rejected',
+                          rejectionReason: rejectionReason
+                        });
+                      }
+
+                      toast.success('Status updated successfully.');
+                      
+                      if (verifyingBill.student?.id || verifyingBill.student?.uid) {
+                        await addDoc(collection(db, 'notifications'), {
+                          user_uid: (verifyingBill.student.id || verifyingBill.student.uid)!,
+                          title: 'Payment Rejected',
+                          message: `Payment rejected due to: ${rejectionReason}`,
+                          type: 'bill',
+                          created_at: serverTimestamp(),
+                          read: false
+                        }).catch(err => console.error("Notification failed:", err));
+                      }
+
+                      setVerifyingBill(null);
+                      setRejectionReason('');
+                    } catch (e) {
+                      handleFirestoreError(e, OperationType.UPDATE, 'bills/rejection');
+                      toast.error('Something went wrong. Please try again.');
+                    } finally {
+                      setIsProcessingReject(false);
+                    }
+                  }}
+                  disabled={isProcessingReject || isProcessingApprove}
+                >
+                  {isProcessingReject ? <span className="flex items-center gap-2"><Loader2 className="w-4 h-4 animate-spin" /> Processing...</span> : 'Reject'}
+                </Button>
+                <Button
+                  className="flex-1 rounded-2xl h-12 font-bold bg-slate-900 hover:bg-slate-800 text-white shadow-xl"
+                  onClick={async () => {
+                    setIsProcessingApprove(true);
+                    try {
+                      await updateDoc(doc(db, 'bills', verifyingBill.bill.id), { 
+                        status: 'paid', 
+                        paidAt: serverTimestamp(),
+                        rejectionReason: null 
+                      });
+
+                      const q = query(collection(db, 'student_payments'), where('billId', '==', verifyingBill.bill.id));
+                      const pSnap = await getDocs(q);
+                      if (!pSnap.empty) {
+                        await updateDoc(doc(db, 'student_payments', pSnap.docs[0].id), { 
+                          status: 'paid', 
+                          paidAt: serverTimestamp() 
+                        });
+                      } else if (verifyingBill.bill.status === 'pending') {
+                        // Create payment record if it doesn't exist (e.g. cash walk-in)
+                        await addDoc(collection(db, 'student_payments'), {
+                          studentUid: verifyingBill.student.id,
+                          studentName: verifyingBill.student.name,
+                          libraryId: library?.id,
+                          amount: verifyingBill.bill.amount,
+                          method: 'cash',
+                          status: 'paid',
+                          paidAt: serverTimestamp(),
+                          billId: verifyingBill.bill.id,
+                          createdAt: serverTimestamp()
+                        });
+                      }
+
+                      if (verifyingBill.student?.id) {
+                        const currentExpiry = (verifyingBill.student.expiryDate?.toDate ? verifyingBill.student.expiryDate.toDate() : (verifyingBill.student.expiryDate instanceof Date ? verifyingBill.student.expiryDate : new Date())) || new Date();
+                        const newExpiry = addMonths(currentExpiry, 1);
+                        await updateDoc(doc(db, 'students', verifyingBill.student.id), { 
+                          lastPayment: serverTimestamp(), 
+                          status: 'active',
+                          expiryDate: newExpiry 
+                        });
+
+                        // Send notification within same scope where newExpiry is available
+                        await addDoc(collection(db, 'notifications'), {
+                          user_uid: (verifyingBill.student.id || verifyingBill.student.uid)!,
+                          title: 'Payment Verified',
+                          message: `Payment verified successfully.`,
+                          type: 'bill',
+                          created_at: serverTimestamp(),
+                          read: false
+                        }).catch(err => console.error("Notification failed:", err));
+                      }
+
+                      toast.success('Status updated successfully.');
+
+                      setVerifyingBill(null);
+                      setRejectionReason('');
+                    } catch (e) {
+                      handleFirestoreError(e, OperationType.UPDATE, 'bills/approval');
+                      toast.error('Something went wrong. Please try again.');
+                    } finally {
+                      setIsProcessingApprove(false);
+                    }
+                  }}
+                  disabled={isProcessingReject || isProcessingApprove}
+                >
+                  {isProcessingApprove ? <span className="flex items-center gap-2"><Loader2 className="w-4 h-4 animate-spin" /> Processing...</span> : 'Mark as Done'}
+                </Button>
+              </DialogFooter>
+            </>
+          )}
         </DialogContent>
       </Dialog>
 

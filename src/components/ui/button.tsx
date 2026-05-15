@@ -45,7 +45,6 @@ function Button({
   className,
   variant = "default",
   size = "default",
-  asChild,
   isLoading,
   children,
   disabled,
