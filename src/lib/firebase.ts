@@ -1,6 +1,6 @@
 import { initializeApp } from 'firebase/app';
 import { getAuth } from 'firebase/auth';
-import { getFirestore, doc, getDocFromServer } from 'firebase/firestore';
+import { getFirestore, doc, getDocFromServer, collection, addDoc, serverTimestamp } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
 
 const app = initializeApp(firebaseConfig);
@@ -37,9 +37,15 @@ export interface FirestoreErrorInfo {
   }
 }
 
-export function handleFirestoreError(error: unknown, operationType: OperationType, path: string | null) {
+import { logError } from './logger';
+
+export function handleFirestoreError(error: unknown, operationType: OperationType, path: string | null, shouldThrow = true) {
+  const errMessage = error instanceof Error ? error.message : String(error);
+  
+  logError('Firestore', operationType, error, { path }).catch(e => console.error('Failed to log firestore error:', e));
+
   const errInfo: FirestoreErrorInfo = {
-    error: error instanceof Error ? error.message : String(error),
+    error: errMessage,
     authInfo: {
       userId: auth.currentUser?.uid,
       email: auth.currentUser?.email,
@@ -54,8 +60,12 @@ export function handleFirestoreError(error: unknown, operationType: OperationTyp
     operationType,
     path
   };
-  console.error('Firestore Error: ', JSON.stringify(errInfo));
-  throw new Error(JSON.stringify(errInfo));
+
+  if (shouldThrow) {
+    throw new Error(JSON.stringify(errInfo));
+  } else {
+    console.error("Firestore error (suppressed throw):", errInfo);
+  }
 }
 
 // Test connection to Firestore
@@ -68,4 +78,4 @@ async function testConnection() {
     }
   }
 }
-testConnection();
+testConnection().catch(err => console.error("testConnection unhandled error:", err));

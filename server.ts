@@ -3,8 +3,22 @@ import { createServer as createViteServer } from "vite";
 import path from "path";
 import Razorpay from "razorpay";
 import dotenv from "dotenv";
+import fs from "fs";
+import * as admin from "firebase-admin";
+import { getFirestore } from "firebase-admin/firestore";
 
 dotenv.config();
+
+// Initialize Firebase Admin in the backend
+const firebaseConfig = JSON.parse(
+  fs.readFileSync(path.join(process.cwd(), "firebase-applet-config.json"), "utf8")
+);
+
+admin.initializeApp({
+  projectId: firebaseConfig.projectId,
+});
+
+const db = getFirestore(firebaseConfig.firestoreDatabaseId);
 
 const razorpay = new Razorpay({
   key_id: process.env.RAZORPAY_KEY_ID || "",

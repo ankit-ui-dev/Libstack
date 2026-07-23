@@ -1,5 +1,6 @@
 import React from 'react';
 import { AlertTriangle, RefreshCcw } from 'lucide-react';
+import { logError } from '../lib/logger';
 
 interface ErrorBoundaryProps {
   children?: React.ReactNode;
@@ -22,7 +23,7 @@ export class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoun
   }
 
   componentDidCatch(error: Error, errorInfo: any) {
-    console.error('ErrorBoundary caught:', error, errorInfo);
+    logError('ErrorBoundary', 'caught', error, { errorInfo }).catch(e => console.error('Failed to log error from boundary:', e));
   }
 
   render() {

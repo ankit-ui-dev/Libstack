@@ -9,23 +9,27 @@ import { Input } from './ui/input';
 import { Label } from './ui/label';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from './ui/select';
 import { toast } from 'sonner';
-import { Building2, Send, CheckCircle2 } from 'lucide-react';
-import { cn, validatePhone } from '../lib/utils';
+import { Building2, Send, CheckCircle2, Phone } from 'lucide-react';
+import { cn, validatePhone, validateEmail } from '../lib/utils';
 
 export function PublicInquiryForm() {
   const { libraryId } = useParams();
   const [library, setLibrary] = useState<Library | null>(null);
-  const [formData, setFormData] = useState({ name: '', phone: '', source: 'online' });
+  const [formData, setFormData] = useState({ name: '', phone: '', email: '', source: 'online' });
   const [submitted, setSubmitted] = useState(false);
   const [loading, setLoading] = useState(false);
   const [errors, setErrors] = useState<Record<string, string>>({});
 
   useEffect(() => {
     const fetchLibrary = async () => {
-      if (!libraryId) return;
-      const snap = await getDoc(doc(db, 'libraries', libraryId));
-      if (snap.exists()) {
-        setLibrary({ id: snap.id, ...snap.data() } as Library);
+      try {
+        if (!libraryId) return;
+        const snap = await getDoc(doc(db, 'libraries', libraryId));
+        if (snap.exists()) {
+          setLibrary({ id: snap.id, ...snap.data() } as Library);
+        }
+      } catch (err) {
+        console.error("fetchLibrary error:", err);
       }
     };
     fetchLibrary();
@@ -36,6 +40,10 @@ export function PublicInquiryForm() {
     if (!formData.name.trim()) newErrors.name = 'Full name is required';
     if (!formData.phone.trim()) newErrors.phone = 'Phone number is required';
     else if (!validatePhone(formData.phone)) newErrors.phone = 'Enter a valid 10-digit phone number';
+    
+    if (formData.email.trim() && !validateEmail(formData.email)) {
+      newErrors.email = 'Enter a valid email address';
+    }
     
     setErrors(newErrors);
     return Object.keys(newErrors).length === 0;
@@ -54,12 +62,26 @@ export function PublicInquiryForm() {
 
     setLoading(true);
     try {
-      await addDoc(collection(db, 'inquiries'), {
+      const inquiryRef = await addDoc(collection(db, 'inquiries'), {
         ...formData,
         libraryId: libraryId,
         createdAt: serverTimestamp(),
         status: 'pending'
       });
+
+      // Notify the library owner/admin
+      if (library?.ownerUid) {
+        await addDoc(collection(db, 'notifications'), {
+          user_uid: library.ownerUid,
+          title: '📞 New Inquiry Received',
+          message: `${formData.name} submitted a new inquiry for ${library.name}.`,
+          type: 'inquiry',
+          targetId: inquiryRef.id,
+          read: false,
+          created_at: serverTimestamp()
+        });
+      }
+
       setSubmitted(true);
       setErrors({});
       toast.success('Inquiry submitted successfully!');
@@ -97,28 +119,46 @@ export function PublicInquiryForm() {
     <div className="min-h-screen bg-slate-50 flex items-center justify-center p-4">
       <Card className="w-full max-w-md border-none shadow-2xl overflow-hidden">
         <div className="h-2" style={{ backgroundColor: library?.branding?.enableCustomTheme ? library.branding.primaryColor : '' }} />
-        <CardHeader className="space-y-1">
-          <div className="flex items-center gap-2 mb-2">
-            {library?.branding?.logoUrl && (
-                <img src={library.branding.logoUrl} alt={library.name} className="h-10 w-10 object-contain" />
-            )}
-            <div className={cn("p-2 rounded-lg", !library?.branding?.logoUrl && "bg-primary/10")}>
-              <Building2 className="h-5 w-5 text-primary" style={{ color: library?.branding?.enableCustomTheme ? library.branding.primaryColor : '' }} />
+        <CardHeader className="space-y-1 pb-6 text-center">
+          {library?.branding?.logoUrl ? (
+            <div className="flex justify-center mb-4">
+              <img src={library.branding.logoUrl} alt={library.name} className="h-16 w-16 object-contain" />
             </div>
-            <span className="text-sm font-bold text-primary uppercase tracking-wider" style={{ color: library?.branding?.enableCustomTheme ? library.branding.primaryColor : '' }}>{library?.name || 'Library'} Inquiry</span>
-          </div>
-          <CardTitle className="text-2xl font-bold">Join {library?.name || 'Our Library'}</CardTitle>
-          <CardDescription>
+          ) : (
+            <div className="mx-auto w-16 h-16 bg-primary/10 rounded-2xl flex items-center justify-center mb-4">
+              <Building2 className="h-8 w-8 text-primary" style={{ color: library?.branding?.enableCustomTheme ? library.branding.primaryColor : '' }} />
+            </div>
+          )}
+          <CardTitle className="text-3xl font-extrabold tracking-tight">
+            {library?.name || 'Join Our Library'}
+          </CardTitle>
+          <CardDescription className="text-base pt-2">
             Fill out the form below and we'll get back to you with seat availability and plans.
-            {library?.ownerPhone && (
-              <div className="mt-2 font-bold text-slate-800">
-                Contact: {library.ownerPhone}
-              </div>
-            )}
           </CardDescription>
+          {library?.ownerPhone && (
+            <div className="mt-4 inline-flex items-center gap-2 bg-slate-100 px-4 py-1.5 rounded-full text-xs font-bold text-slate-600">
+              <Phone className="h-3 w-3" /> Call us: {library.ownerPhone}
+            </div>
+          )}
         </CardHeader>
         <CardContent>
           <form onSubmit={handleSubmit} className="space-y-4">
+            <div className="space-y-2">
+              <Label htmlFor="source" className="font-semibold">How did you hear about us?</Label>
+              <Select value={formData.source} onValueChange={v => setFormData({...formData, source: v})}>
+                <SelectTrigger id="source" className="rounded-xl h-11 border-slate-200">
+                  <SelectValue placeholder="Select source" />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="online">Online Search / Google</SelectItem>
+                  <SelectItem value="social">Social Media (Instagram/Facebook)</SelectItem>
+                  <SelectItem value="friend">Friend / Referral</SelectItem>
+                  <SelectItem value="banner">Banner / Poster / Newspaper</SelectItem>
+                  <SelectItem value="other">Other</SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
+
             <div className="space-y-2">
               <Label htmlFor="name" className={cn("font-semibold", errors.name && "text-red-500")}>Full Name</Label>
               <Input 
@@ -133,6 +173,20 @@ export function PublicInquiryForm() {
             </div>
 
             <div className="space-y-2">
+              <Label htmlFor="email" className={cn("font-semibold", errors.email && "text-red-500")}>Email Address</Label>
+              <Input 
+                id="email" 
+                type="email"
+                placeholder="Enter your email address" 
+                className={cn("rounded-xl h-11", errors.email && "border-red-500")}
+                style={{ borderColor: errors.email ? '' : (library?.branding?.enableCustomTheme ? library.branding.primaryColor : '') }}
+                value={formData.email}
+                onChange={e => setFormData({...formData, email: e.target.value})}
+              />
+              {errors.email && <p className="text-[10px] font-bold text-red-500 uppercase tracking-tight">{errors.email}</p>}
+            </div>
+
+            <div className="space-y-2">
               <Label htmlFor="phone" className={cn("font-semibold", errors.phone && "text-red-500")}>Phone Number</Label>
               <Input 
                 id="phone" 
@@ -144,22 +198,6 @@ export function PublicInquiryForm() {
                 onChange={e => setFormData({...formData, phone: e.target.value})}
               />
               {errors.phone && <p className="text-[10px] font-bold text-red-500 uppercase tracking-tight">{errors.phone}</p>}
-            </div>
-
-            <div className="space-y-2">
-              <Label htmlFor="source">How did you hear about us?</Label>
-              <Select value={formData.source} onValueChange={v => setFormData({...formData, source: v})}>
-                <SelectTrigger id="source" className="rounded-xl h-11">
-                  <SelectValue placeholder="Select source" />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="google">Google Search</SelectItem>
-                  <SelectItem value="social">Social Media</SelectItem>
-                  <SelectItem value="friend">Friend/Referral</SelectItem>
-                  <SelectItem value="banner">Banner/Poster</SelectItem>
-                  <SelectItem value="other">Other</SelectItem>
-                </SelectContent>
-              </Select>
             </div>
 
             <Button 

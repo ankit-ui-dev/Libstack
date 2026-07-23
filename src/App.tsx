@@ -7,9 +7,10 @@ import React, { useState, useEffect, useContext } from 'react';
 import { BrowserRouter, Routes, Route, Navigate, useNavigate, useLocation } from 'react-router-dom';
 import { auth, db } from './lib/firebase';
 import { onAuthStateChanged, signInWithPopup, GoogleAuthProvider, signOut, signInWithEmailAndPassword, createUserWithEmailAndPassword, sendPasswordResetEmail } from 'firebase/auth';
-import { doc, getDoc, setDoc, updateDoc, getDocs, query, where, orderBy, onSnapshot, collection, addDoc, serverTimestamp } from 'firebase/firestore';
+import { doc, getDoc, setDoc, updateDoc, getDocs, query, where, orderBy, onSnapshot, collection, addDoc, serverTimestamp, deleteField } from 'firebase/firestore';
 import { UserProfile, UserRole, Library, AppNotification } from './types';
 import { themes } from './constants';
+import { cn } from './lib/utils';
 import { Button } from './components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from './components/ui/card';
 import { Input } from './components/ui/input';
@@ -22,7 +23,7 @@ import { SuperAdminDashboard } from './components/SuperAdminDashboard';
 import { StudentDashboard } from './components/StudentDashboard';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { PublicInquiryForm } from './components/PublicInquiryForm';
-import { Loader2, LogOut, Library as LibraryIcon, LayoutDashboard, Users, Armchair, CreditCard, CalendarCheck, Settings, Mail, Lock, User, HelpCircle, CheckCircle2, Clock, Menu, Bell, X, Shield, Crown } from 'lucide-react';
+import { Loader2, LogOut, Library as LibraryIcon, LayoutDashboard, Users, Armchair, CreditCard, CalendarCheck, Settings, Mail, Lock, User, HelpCircle, CheckCircle2, XCircle, Clock, Menu, Bell, X, Shield, Crown, Terminal } from 'lucide-react';
 
 function ProtectedRoute({ user, role, children }: { user: UserProfile | null, role?: UserRole | 'any', children: React.ReactNode }) {
   if (!user) {
@@ -33,7 +34,7 @@ function ProtectedRoute({ user, role, children }: { user: UserProfile | null, ro
   }
   
   if (role && role !== 'any' && user.role !== role && user.role !== 'super-admin') {
-    signOut(auth);
+    signOut(auth).catch(err => console.error("Signout error in ProtectedRoute:", err));
     toast.error("You are not authorized for this area.");
     return <Navigate to="/" replace />;
   }
@@ -255,6 +256,7 @@ function LandingPage() {
 function RegisterPage() {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [passwordError, setPasswordError] = useState('');
   const [name, setName] = useState('');
   const [libName, setLibName] = useState('');
   const [gst, setGst] = useState('');
@@ -262,8 +264,21 @@ function RegisterPage() {
   const [isSubmitting, setIsSubmitting] = useState(false);
   const navigate = useNavigate();
 
+  const handlePasswordChange = (val: string) => {
+    setPassword(val);
+    if (val && val.length < 6) {
+      setPasswordError('Password must be at least 6 characters long.');
+    } else {
+      setPasswordError('');
+    }
+  };
+
   const handleRegister = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (password.length < 6) {
+      setPasswordError('Password must be at least 6 characters long.');
+      return;
+    }
     setIsSubmitting(true);
     try {
       // Create auth user
@@ -276,6 +291,8 @@ function RegisterPage() {
         role: 'library-admin',
         name: name,
         approvalStatus: 'pending',
+        verificationStatus: 'pending',
+        accountStatus: 'inactive',
         registrationDetails: {
           libraryName: libName,
           gstNumber: gst,
@@ -290,6 +307,26 @@ function RegisterPage() {
         ...newUser,
         createdAt: serverTimestamp()
       });
+
+      // Notify Super Admin
+      try {
+        const superAdminQ = query(collection(db, 'users'), where('role', '==', 'super-admin'));
+        const superAdminSnap = await getDocs(superAdminQ);
+        const notifyPromises = superAdminSnap.docs.map(saDoc => 
+          addDoc(collection(db, 'notifications'), {
+            user_uid: saDoc.id,
+            title: 'New Library Registration',
+            message: `New library "${libName}" registered by ${name}. Approval pending.`,
+            type: 'system',
+            read: false,
+            created_at: serverTimestamp(),
+            link: '/admin/dashboard'
+          })
+        );
+        await Promise.all(notifyPromises);
+      } catch (notifErr) {
+        console.error('Failed to notify super admin:', notifErr);
+      }
       
       toast.success('Registration request submitted! Please wait for Super Admin approval.');
       // Keep them signed in so they get cleanly routed to the pending screen.
@@ -305,6 +342,8 @@ function RegisterPage() {
       }
     }
   };
+
+  const isFormValid = libName && phone && name && email && password && password.length >= 6;
 
   return (
     <div className="flex min-h-screen flex-col items-center justify-center bg-slate-50 p-4">
@@ -339,9 +378,17 @@ function RegisterPage() {
             </div>
             <div className="space-y-2">
               <Label>Password</Label>
-              <Input type="password" placeholder="••••••••" value={password} onChange={e => setPassword(e.target.value)} required className="rounded-xl" />
+              <Input 
+                type="password" 
+                placeholder="••••••••" 
+                value={password} 
+                onChange={e => handlePasswordChange(e.target.value)} 
+                required 
+                className={cn("rounded-xl", passwordError && "border-red-500 focus-visible:ring-red-500")} 
+              />
+              {passwordError && <p className="text-xs text-red-500 font-medium">{passwordError}</p>}
             </div>
-            <Button type="submit" className="w-full h-11 rounded-xl font-bold mt-4" disabled={isSubmitting}>
+            <Button type="submit" className="w-full h-11 rounded-xl font-bold mt-4" disabled={isSubmitting || !isFormValid}>
               {isSubmitting && <Loader2 className="animate-spin h-4 w-4 mr-2" />} Submit Request
             </Button>
             <Button variant="ghost" onClick={() => navigate('/admin/login')} className="w-full h-11 rounded-xl">Back to Login</Button>
@@ -363,6 +410,14 @@ function MainApp() {
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
   const [notifications, setNotifications] = useState<any[]>([]);
   const [isNotifOpen, setIsNotifOpen] = useState(false);
+  
+  const toggleNotifPanel = async (open: boolean) => {
+    if (!open && isNotifOpen) {
+      // Closing the panel, mark all as read
+      await markNotifsRead();
+    }
+    setIsNotifOpen(open);
+  };
   const [notificationTargetId, setNotificationTargetId] = useState<string | null>(null);
   const navigate = useNavigate();
   const location = useLocation();
@@ -382,21 +437,25 @@ function MainApp() {
     }
 
     const fetchLibrary = async () => {
-      let q;
-      if (user.role === 'library-admin') {
-        q = query(collection(db, 'libraries'), where('ownerUid', '==', user.uid));
-      } else if (user.role === 'library-staff') {
-        q = query(collection(db, 'libraries'), where('id', '==', user.libraryId));
-      } else if (user.role === 'student' && user.libraryId) {
-        q = query(collection(db, 'libraries'), where('id', '==', user.libraryId));
-      }
-
-      if (q) {
-        const snap = await getDocs(q);
-        if (!snap.empty) {
-          const data = snap.docs[0].data() as Record<string, any>;
-          setLibrary({ id: snap.docs[0].id, ...data } as Library);
+      try {
+        let q;
+        if (user.role === 'library-admin') {
+          q = query(collection(db, 'libraries'), where('ownerUid', '==', user.uid));
+        } else if (user.role === 'library-staff') {
+          q = query(collection(db, 'libraries'), where('id', '==', user.libraryId));
+        } else if (user.role === 'student' && user.libraryId) {
+          q = query(collection(db, 'libraries'), where('id', '==', user.libraryId));
         }
+
+        if (q) {
+          const snap = await getDocs(q);
+          if (!snap.empty) {
+            const data = snap.docs[0].data() as Record<string, any>;
+            setLibrary({ id: snap.docs[0].id, ...data } as Library);
+          }
+        }
+      } catch (err) {
+        console.error("fetchLibrary error:", err);
       }
     };
     fetchLibrary();
@@ -417,6 +476,41 @@ function MainApp() {
     const unsub = onSnapshot(q, (snap) => {
       const data = snap.docs.map(doc => ({ id: doc.id, ...doc.data() } as AppNotification));
       
+      // Trigger toasts for new added notifications
+      snap.docChanges().forEach((change) => {
+        if (change.type === 'added') {
+          const notif = change.doc.data() as AppNotification;
+          // Only toast if it's new (created in the last minute) to avoid old notifs on load
+          const createdAt = notif.created_at?.toMillis?.() || notif.created_at?.seconds * 1000 || 0;
+          if (Date.now() - createdAt < 60000) {
+            toast(notif.title, {
+              description: notif.message,
+              action: notif.targetId || notif.type === 'inquiry' ? {
+                label: 'View',
+                onClick: () => {
+                  if (notif.type === 'inquiry' || notif.type === 'follow_up') {
+                    setActiveView('inquiry_group');
+                    // We might need a way to pass the targetId to the dashboard
+                    setNotificationTargetId(notif.targetId || null);
+                  } else if (notif.type === 'platform_billing') {
+                    setActiveView('payments');
+                    setNotificationTargetId(notif.targetId || null);
+                  }
+                }
+              } : undefined,
+              duration: 10000,
+            });
+            
+            // Optional: Notification sound
+            try {
+              const audio = new Audio('https://assets.mixkit.co/active_storage/sfx/2869/2869-preview.mp3');
+              audio.volume = 0.5;
+              audio.play().catch(() => {}); // Browser might block auto-play
+            } catch (e) {}
+          }
+        }
+      });
+
       // Sort in memory: newest first
       data.sort((a, b) => {
         const timeA = a.created_at?.toMillis?.() || a.created_at?.seconds * 1000 || 0;
@@ -433,9 +527,13 @@ function MainApp() {
   }, [user?.uid]);
 
   const markNotifsRead = async () => {
-    const unread = notifications.filter(n => !n.read);
-    for (const n of unread) {
-      await updateDoc(doc(db, 'notifications', n.id), { read: true });
+    try {
+      const unread = notifications.filter(n => !n.read);
+      for (const n of unread) {
+        await updateDoc(doc(db, 'notifications', n.id), { read: true });
+      }
+    } catch (err) {
+      console.error("markNotifsRead error:", err);
     }
   };
 
@@ -458,6 +556,18 @@ function MainApp() {
           const userDoc = await getDoc(doc(db, 'users', firebaseUser.uid));
           if (userDoc.exists()) {
             const userData = userDoc.data() as UserProfile;
+            
+            // Block staff if not active or not assigned to a library
+            if (userData.role === 'library-staff') {
+              if (userData.accountStatus === 'released' || !userData.libraryId) {
+                await signOut(auth);
+                setUser(null);
+                setLoading(false);
+                toast.error("Your staff account is currently not assigned to any library. Please contact your library administrator.");
+                return;
+              }
+            }
+
             setUser({ uid: firebaseUser.uid, ...userData });
           } else {
             // Check if Super Admin hardcoding
@@ -514,13 +624,18 @@ function MainApp() {
   }
 
   const handleLogout = async () => {
-    const role = user?.role;
-    await signOut(auth);
-    setUser(null);
-    toast.success('Logged out successfully');
-    if (role === 'library-admin') navigate('/admin/login');
-    else if (role === 'super-admin') navigate('/super-admin/login');
-    else navigate('/student/login');
+    try {
+      const role = user?.role;
+      await signOut(auth);
+      setUser(null);
+      toast.success('Logged out successfully');
+      if (role === 'library-admin') navigate('/admin/login');
+      else if (role === 'super-admin') navigate('/super-admin/login');
+      else navigate('/student/login');
+    } catch (err) {
+      console.error("Logout error:", err);
+      toast.error('Failed to logout');
+    }
   };
 
   if (!user) {
@@ -537,8 +652,58 @@ function MainApp() {
     );
   }
 
+  const handleRequestReVerification = async () => {
+    if (!user) return;
+    try {
+      const updates = {
+        approvalStatus: 'pending' as const,
+        verificationStatus: 'pending' as const,
+        rejectionReason: deleteField()
+      };
+      await updateDoc(doc(db, 'users', user.uid), updates);
+      setUser(prev => prev ? { ...prev, ...updates, rejectionReason: undefined } : null);
+      toast.success('Re-verification requested');
+    } catch (err) {
+      console.error("Re-verification error:", err);
+      toast.error('Failed to request re-verification');
+    }
+  };
+
   // BLOCKED STATES
-  if (user.role === 'library-admin' && user.approvalStatus === 'pending') {
+  const isSuspended = library && (library.accountStatus === 'suspended' || library.accountStatus === 'inactive' || user.accountStatus === 'suspended');
+  
+  if (isSuspended && user.role !== 'super-admin') {
+    return (
+      <div className="flex min-h-screen flex-col items-center justify-center bg-slate-50 p-6">
+        <Card className="w-full max-w-md border-none shadow-2xl overflow-hidden bg-slate-900 text-white">
+          <CardHeader className="text-center pb-4">
+            <div className="mx-auto mb-4 grid h-16 w-16 place-items-center rounded-full bg-red-500/10 text-red-500">
+              <Shield className="w-8 h-8" />
+            </div>
+            <CardTitle className="text-xl font-bold">Library Access Suspended</CardTitle>
+          </CardHeader>
+          <CardContent className="text-center px-8 pb-8 space-y-6">
+            <p className="text-slate-300">
+              Library access is currently suspended. Please contact your Library Administrator.
+            </p>
+            {library && (
+              <div className="bg-white/5 border border-white/10 rounded-xl p-4">
+                <p className="text-[10px] font-bold text-slate-500 uppercase tracking-wider mb-1">Library Administrator Email</p>
+                <p className="text-sm font-mono text-primary-foreground">{library.ownerEmail || 'Contact Support'}</p>
+              </div>
+            )}
+            <div className="pt-4 border-t border-white/10">
+              <Button onClick={handleLogout} variant="outline" className="w-full font-bold h-11 rounded-xl bg-transparent border-white/20 hover:bg-white/5 text-white">
+                <LogOut className="w-4 h-4 mr-2" /> Sign Out
+              </Button>
+            </div>
+          </CardContent>
+        </Card>
+      </div>
+    );
+  }
+
+  if (user.role === 'library-admin' && (user.approvalStatus === 'pending' || user.verificationStatus === 'pending')) {
     return (
       <div className="flex min-h-screen flex-col items-center justify-center bg-slate-50 p-6">
         <Card className="w-full max-w-md border-none shadow-2xl overflow-hidden bg-orange-50 border border-orange-100">
@@ -566,33 +731,43 @@ function MainApp() {
     );
   }
 
-  if (user.approvalStatus === 'rejected') {
+  if (user.approvalStatus === 'rejected' || user.verificationStatus === 'rejected') {
     return (
       <div className="flex min-h-screen flex-col items-center justify-center bg-slate-50 p-6">
         <Card className="w-full max-w-md border-none shadow-2xl overflow-hidden bg-red-50 border border-red-100">
           <CardHeader className="text-center pb-4">
             <div className="mx-auto mb-4 grid h-16 w-16 place-items-center rounded-full bg-red-100 text-red-600">
-              <div className="text-3xl font-bold">❌</div>
+              <XCircle className="w-8 h-8" />
             </div>
-            <CardTitle className="text-xl font-bold text-red-900">Access Denied</CardTitle>
+            <CardTitle className="text-xl font-bold text-red-900">Registration Rejected</CardTitle>
           </CardHeader>
           <CardContent className="text-center px-8 pb-8 space-y-6">
-            <p className="text-red-700 font-medium">
-              Your registration request has been rejected by the administrator.
-            </p>
-            <div className="bg-white p-4 rounded-xl text-sm text-slate-700 font-medium space-y-2 border border-red-100">
-              <p>Please contact support for more details:</p>
-              <div className="flex items-center justify-center gap-2">
-                <span className="text-lg">📞</span> Phone: +91-XXXXXXXXXX
-              </div>
-              <div className="flex items-center justify-center gap-2">
-                <span className="text-lg">📧</span> Email: support@libstack.com
-              </div>
+            <div className="space-y-2">
+              <p className="text-red-700 font-medium">
+                Your registration request has been rejected by the administrator.
+              </p>
+              {user.rejectionReason && (
+                <div className="bg-white/50 border border-red-200 rounded-xl p-4 mt-4 text-left">
+                  <p className="text-[10px] font-bold text-red-800 uppercase tracking-wider mb-1">Reason for Rejection</p>
+                  <p className="text-sm text-slate-700 italic">"{user.rejectionReason}"</p>
+                </div>
+              )}
             </div>
-            <div className="pt-4 border-t border-red-100/50">
-              <Button onClick={handleLogout} variant="outline" className="w-full font-bold">
+            
+            <div className="pt-2 flex flex-col gap-3">
+              <Button onClick={handleRequestReVerification} className="w-full h-11 rounded-xl font-bold shadow-lg shadow-primary/20">
+                Request Re-Verification
+              </Button>
+              <Button onClick={handleLogout} variant="outline" className="w-full font-bold h-11 rounded-xl">
                 <LogOut className="w-4 h-4 mr-2" /> Sign Out
               </Button>
+            </div>
+
+            <div className="bg-white/50 p-4 rounded-xl text-xs text-slate-500 space-y-2 border border-red-50/50">
+              <p>Need help? Contact support:</p>
+              <div className="flex items-center justify-center gap-2 font-bold text-primary">
+                <Mail className="w-3 h-3" /> support@libstack.com
+              </div>
             </div>
           </CardContent>
         </Card>
@@ -614,7 +789,7 @@ function MainApp() {
           </div>
         </div>
         <div className="flex items-center gap-2">
-          <Button variant="ghost" size="icon" className="relative" onClick={() => setIsNotifOpen(true)}>
+          <Button variant="ghost" size="icon" className="relative" onClick={() => toggleNotifPanel(true)}>
             <Bell className="h-5 w-5 text-slate-600" />
             {notifications.some(n => !n.read) && (
               <span className="absolute top-1.5 right-1.5 h-2.5 w-2.5 rounded-full bg-red-500 border-2 border-white"></span>
@@ -685,6 +860,9 @@ function MainApp() {
                   <div onClick={() => { setActiveView('settings'); setIsMobileMenuOpen(false); }} className={`flex cursor-pointer items-center gap-3 rounded-xl px-4 py-3 transition-all ${activeView === 'settings' ? 'bg-primary text-white shadow-lg shadow-primary/20' : 'text-sidebar-muted hover:bg-white/5 hover:text-white'}`}>
                     <Settings size={20} /><span className="font-medium">Settings</span>
                   </div>
+                  <div onClick={() => { setActiveView('logs'); setIsMobileMenuOpen(false); }} className={`flex cursor-pointer items-center gap-3 rounded-xl px-4 py-3 transition-all ${activeView === 'logs' ? 'bg-primary text-white shadow-lg shadow-primary/20' : 'text-sidebar-muted hover:bg-white/5 hover:text-white'}`}>
+                    <Terminal size={20} /><span className="font-medium">System Logs</span>
+                  </div>
                 </>
               )}
             </nav>
@@ -745,6 +923,9 @@ function MainApp() {
               <div onClick={() => setActiveView('settings')} className={`flex cursor-pointer items-center gap-3 rounded-xl px-4 py-3 transition-all ${activeView === 'settings' ? 'bg-primary text-primary-foreground shadow-lg' : 'text-sidebar-foreground/70 hover:bg-sidebar-foreground/10 hover:text-sidebar-foreground'}`}>
                 <Settings size={20} /><span className="font-medium">Settings</span>
               </div>
+              <div onClick={() => setActiveView('logs')} className={`flex cursor-pointer items-center gap-3 rounded-xl px-4 py-3 transition-all ${activeView === 'logs' ? 'bg-primary text-primary-foreground shadow-lg' : 'text-sidebar-foreground/70 hover:bg-sidebar-foreground/10 hover:text-sidebar-foreground'}`}>
+                <Terminal size={20} /><span className="font-medium">System Logs</span>
+              </div>
             </>
           )}
         </nav>
@@ -778,7 +959,7 @@ function MainApp() {
                 ))}
               </SelectContent>
             </Select>
-            <Button variant="outline" className="relative gap-2 rounded-xl" onClick={() => setIsNotifOpen(true)}>
+            <Button variant="outline" className="relative gap-2 rounded-xl" onClick={() => toggleNotifPanel(true)}>
               <Bell className="h-4 w-4" />
               Notifications
               {notifications.some(n => !n.read) && (
@@ -792,7 +973,7 @@ function MainApp() {
 
         <div className="flex-1 p-4 lg:p-8 bg-background overflow-y-auto">
           <ErrorBoundary fallbackTitle="Dashboard Error">
-            {user.role === 'super-admin' && <SuperAdminDashboard user={user} activeView={activeView} />}
+            {user.role === 'super-admin' && <SuperAdminDashboard user={user} activeView={activeView} onViewChange={setActiveView} targetId={notificationTargetId || undefined} />}
             {(user.role === 'library-admin' || user.role === 'library-staff') && <LibraryAdminDashboard user={user} activeTab={activeView} onTabChange={setActiveView} targetId={notificationTargetId || undefined} />}
             {user.role === 'student' && <StudentDashboard user={user} />}
           </ErrorBoundary>
@@ -801,7 +982,7 @@ function MainApp() {
 
       {/* Notifications Panel */}
       {isNotifOpen && (
-        <div className="fixed inset-0 z-50 flex items-start justify-end bg-black/20 p-4 sm:p-6" onClick={() => setIsNotifOpen(false)}>
+        <div className="fixed inset-0 z-50 flex items-start justify-end bg-black/20 p-4 sm:p-6" onClick={() => toggleNotifPanel(false)}>
           <div className="w-full max-w-sm rounded-2xl bg-white shadow-2xl overflow-hidden flex flex-col max-h-[90vh]" onClick={e => e.stopPropagation()}>
             <div className="flex items-center justify-between p-4 border-b">
               <h3 className="font-bold text-lg flex items-center gap-2">
@@ -813,7 +994,7 @@ function MainApp() {
                     Mark all read
                   </Button>
                 )}
-                <Button variant="ghost" size="icon" className="h-8 w-8" onClick={() => setIsNotifOpen(false)}>
+                <Button variant="ghost" size="icon" className="h-8 w-8" onClick={() => toggleNotifPanel(false)}>
                   <X className="h-4 w-4" />
                 </Button>
               </div>
@@ -830,20 +1011,24 @@ function MainApp() {
                     key={n.id} 
                     className={`p-4 rounded-xl border cursor-pointer hover:bg-slate-50 transition ${n.read ? 'bg-slate-50 border-slate-100' : 'bg-primary/5 border-primary/20'}`}
                     onClick={async () => {
-                      if (!n.read) {
-                        await updateDoc(doc(db, 'notifications', n.id), { read: true });
+                      try {
+                        if (!n.read) {
+                          await updateDoc(doc(db, 'notifications', n.id), { read: true });
+                        }
+                      } catch (err) {
+                        console.error("Failed to mark notification as read:", err);
                       }
-                      setIsNotifOpen(false);
+                      toggleNotifPanel(false);
                       
                       if (n.url) {
                         navigate(n.url);
                       } else if (n.type) {
                         if (user.role === 'super-admin') {
-                          if (n.type === 'bill' || n.type === 'payment') setActiveView('billing');
+                          if (n.type === 'bill' || n.type === 'payment' || n.type === 'platform_billing') setActiveView('billing');
                           else if (n.type === 'library') setActiveView('libraries');
                           else setActiveView('dashboard');
                         } else if (user.role === 'library-admin' || user.role === 'library-staff') {
-                          if (n.type === 'bill' || n.type === 'payment') {
+                          if (n.type === 'bill' || n.type === 'payment' || n.type === 'platform_billing') {
                             setActiveView('payments');
                             if (n.targetId || n.billId) {
                               setNotificationTargetId(n.targetId || n.billId);

@@ -1,6 +1,6 @@
 import { useState, useEffect } from 'react';
 import { db } from '../lib/firebase';
-import { collection, onSnapshot, query, where, doc, getDoc, updateDoc, serverTimestamp, addDoc, getDocs } from 'firebase/firestore';
+import { collection, onSnapshot, query, where, doc, getDoc, updateDoc, serverTimestamp, addDoc, getDocs, writeBatch } from 'firebase/firestore';
 import { Student, UserProfile, AttendanceLog, Library, Bill, PaymentRecord } from '../types';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from './ui/card';
 import { Badge } from './ui/badge';
@@ -29,7 +29,8 @@ export function StudentDashboard({ user }: { user: UserProfile }) {
   const [isPaymentSimulating, setIsPaymentSimulating] = useState(false);
 
   useEffect(() => {
-    // Fetch student record specifically by checking their UID document match in the 'students' table
+    let unsubs: (() => void)[] = [];
+
     const fetchStudent = async () => {
       try {
         const studentDoc = await getDoc(doc(db, 'students', user.uid));
@@ -38,43 +39,46 @@ export function StudentDashboard({ user }: { user: UserProfile }) {
           setStudent(sData);
           
           // Fetch library info (realtime) to detect payment mode changes
-          const unsubLib = onSnapshot(doc(db, 'libraries', sData.libraryId), (lSnap) => {
-            if (lSnap.exists()) {
-              setLibrary({ id: lSnap.id, ...lSnap.data() } as Library);
-            }
-          });
+          if (sData.libraryId) {
+            const unsubLib = onSnapshot(doc(db, 'libraries', sData.libraryId), (lSnap) => {
+              if (lSnap.exists()) {
+                setLibrary({ id: lSnap.id, ...lSnap.data() } as Library);
+              }
+            }, (err) => console.error("Library listener error:", err));
+            unsubs.push(unsubLib);
+          }
 
           // Fetch attendance logs (realtime)
           const qA = query(collection(db, 'attendance_logs'), where('studentId', '==', sData.id));
           const unsubA = onSnapshot(qA, (aSnap) => {
             setAttendance(aSnap.docs.map(d => ({ id: d.id, ...d.data() } as AttendanceLog)));
-          });
+          }, (err) => console.error("Attendance listener error:", err));
+          unsubs.push(unsubA);
 
           // Fetch bills (realtime)
           const qB = query(collection(db, 'bills'), where('studentUid', '==', sData.id));
           const unsubB = onSnapshot(qB, (bSnap) => {
             setBills(bSnap.docs.map(d => ({ id: d.id, ...d.data() } as Bill)));
-          });
+          }, (err) => console.error("Bills listener error:", err));
+          unsubs.push(unsubB);
 
           // Fetch payments (realtime)
           const qP = query(collection(db, 'student_payments'), where('studentUid', '==', sData.id));
           const unsubP = onSnapshot(qP, (pSnap) => {
             setPayments(pSnap.docs.map(d => ({ id: d.id, ...d.data() } as PaymentRecord)));
-          });
-
-          return () => {
-            unsubLib();
-            unsubA();
-            unsubB();
-            unsubP();
-          };
+          }, (err) => console.error("Payments listener error:", err));
+          unsubs.push(unsubP);
         }
       } catch (error) {
         console.error("Error fetching student profile", error);
       }
     };
-    fetchStudent();
-  }, [user]);
+    fetchStudent().catch(err => console.error("fetchStudent error in useEffect:", err));
+
+    return () => {
+      unsubs.forEach(unsub => unsub());
+    };
+  }, [user.uid]);
 
   if (!student) {
     return (
@@ -108,29 +112,67 @@ export function StudentDashboard({ user }: { user: UserProfile }) {
     setIsPaymentSimulating(true);
     
     try {
-      // 1. Mark bill as verifying
-      await updateDoc(doc(db, 'bills', payingBill.id), {
+      // 1. Fetch student_payments first to see if document exists
+      const qP = query(
+        collection(db, 'student_payments'), 
+        where('billId', '==', payingBill.id),
+        where('studentUid', '==', student.id)
+      );
+      const pSnap = await getDocs(qP);
+      
+      let paymentDocId = null;
+      let finalPaymentRef;
+      if (!pSnap.empty) {
+        paymentDocId = pSnap.docs[0].id;
+        finalPaymentRef = doc(db, 'student_payments', paymentDocId);
+      } else {
+        finalPaymentRef = doc(collection(db, 'student_payments'));
+      }
+
+      const batch = writeBatch(db);
+
+      // 2. Mark bill as verifying
+      const billRef = doc(db, 'bills', payingBill.id);
+      batch.update(billRef, {
         status: 'verifying',
         transactionId: transactionId.trim() || null,
         screenshotUrl: screenshot || null,
         updatedAt: serverTimestamp()
       });
 
-      // 2. Add to student_payments as pending
-      const paymentRef = await addDoc(collection(db, 'student_payments'), {
-        studentUid: student.id,
-        studentName: student.name,
-        libraryId: library?.id,
-        amount: payingBill.amount,
-        method: 'manual',
-        status: 'verifying',
-        billId: payingBill.id,
-        transactionId: transactionId.trim() || null,
-        screenshotUrl: screenshot || null,
-        createdAt: serverTimestamp()
+      // 3. Mark student's paymentStatus as verifying
+      const studentDocRef = doc(db, 'students', student.id);
+      batch.update(studentDocRef, {
+        paymentStatus: 'verifying'
       });
+
+      // 4. Update or create student_payments
+      if (paymentDocId) {
+        batch.update(finalPaymentRef, {
+          status: 'verifying',
+          transactionId: transactionId.trim() || null,
+          screenshotUrl: screenshot || null,
+          updatedAt: serverTimestamp()
+        });
+      } else {
+        batch.set(finalPaymentRef, {
+          studentUid: student.id,
+          studentName: student.name,
+          libraryId: library?.id,
+          amount: payingBill.amount,
+          method: 'manual',
+          status: 'verifying',
+          billId: payingBill.id,
+          transactionId: transactionId.trim() || null,
+          screenshotUrl: screenshot || null,
+          createdAt: serverTimestamp()
+        });
+      }
+
+      // Commit the batch atomically
+      await batch.commit();
       
-      // 3. Notify library owner, admin and staff
+      // 5. Notify library owner, admin and staff
       const notifyUuids = new Set<string>();
       
       // Add owner explicitly
@@ -138,19 +180,17 @@ export function StudentDashboard({ user }: { user: UserProfile }) {
         notifyUuids.add(library.ownerUid);
       }
       
-      // Fetch all admins and staff for this library
+      // Fetch all admins and staff for this library (filtering by role to satisfy security rules)
       if (library?.id) {
         try {
           const qAdmins = query(
             collection(db, 'users'), 
-            where('libraryId', '==', library.id)
+            where('libraryId', '==', library.id),
+            where('role', 'in', ['library-admin', 'library-staff'])
           );
           const adminSnaps = await getDocs(qAdmins);
           adminSnaps.docs.forEach(d => {
-            const data = d.data();
-            if (data.role === 'library-admin' || data.role === 'library-staff') {
-              notifyUuids.add(d.id);
-            }
+            notifyUuids.add(d.id);
           });
         } catch (adminErr) {
           console.warn("Could not fetch admin list for notifications:", adminErr);
@@ -166,7 +206,7 @@ export function StudentDashboard({ user }: { user: UserProfile }) {
         read: false,
         billId: payingBill.id,
         targetId: payingBill.id,
-        paymentId: paymentRef.id
+        paymentId: finalPaymentRef.id
       };
 
       // Send notifications to collected UIDs
@@ -228,21 +268,39 @@ export function StudentDashboard({ user }: { user: UserProfile }) {
             paymentMethod: 'automatic'
           });
 
-          // Create payment record in student_payments
-          await addDoc(collection(db, 'student_payments'), {
-            studentUid: student.id,
-            libraryId: library.id,
-            amount: payingBill.amount,
-            method: 'automatic',
-            status: 'paid',
-            paidAt: serverTimestamp(),
-            razorpayPaymentId: response.razorpay_payment_id,
-            billId: payingBill.id,
-            createdAt: serverTimestamp()
-          });
+          // Create or update payment record in student_payments
+          const qP = query(
+            collection(db, 'student_payments'), 
+            where('billId', '==', payingBill.id),
+            where('studentUid', '==', student.id)
+          );
+          const pSnap = await getDocs(qP);
+          if (!pSnap.empty) {
+            await updateDoc(doc(db, 'student_payments', pSnap.docs[0].id), {
+              status: 'paid',
+              paidAt: serverTimestamp(),
+              razorpayPaymentId: response.razorpay_payment_id || null,
+              method: 'automatic',
+              updatedAt: serverTimestamp()
+            });
+          } else {
+            await addDoc(collection(db, 'student_payments'), {
+              studentUid: student.id,
+              libraryId: library.id,
+              amount: payingBill.amount,
+              method: 'automatic',
+              status: 'paid',
+              paidAt: serverTimestamp(),
+              razorpayPaymentId: response.razorpay_payment_id,
+              billId: payingBill.id,
+              createdAt: serverTimestamp()
+            });
+          }
           
           await updateDoc(doc(db, 'students', student.id), {
-            lastPayment: serverTimestamp()
+            lastPayment: serverTimestamp(),
+            paymentStatus: 'paid',
+            status: 'active'
           });
 
           toast.success('Automatic Payment Successful!');
@@ -469,10 +527,11 @@ export function StudentDashboard({ user }: { user: UserProfile }) {
                       <ShieldCheck size={28} />
                     </div>
                     <div className="flex-1">
-                      <h3 className="text-lg font-bold text-slate-900">Payment Verifying</h3>
+                      <h3 className="text-lg font-bold text-slate-900">Waiting for Verification</h3>
                       <p className="text-sm font-medium text-slate-600">
                         Amount: ₹{bill.amount} <br />
-                        Transaction ID: {bill.transactionId}
+                        Reference ID: <span className="font-mono text-xs font-bold text-slate-700 bg-slate-100 px-1 py-0.5 rounded">{bill.id.substring(0, 8)}</span> <br />
+                        Transaction ID: {bill.transactionId || '--'}
                       </p>
                     </div>
                     <Badge className="bg-blue-500/10 text-blue-600 border-none px-4 py-2 rounded-xl font-bold uppercase tracking-wider">
@@ -500,6 +559,7 @@ export function StudentDashboard({ user }: { user: UserProfile }) {
                       </div>
                       <p className="text-sm font-medium text-slate-600">
                         Amount Due: ₹{bill.amount} <br />
+                        Reference ID: <span className="font-mono text-xs font-bold text-slate-700 bg-slate-100 px-1 py-0.5 rounded">{bill.id.substring(0, 8)}</span> <br />
                         {bill.status === 'rejected' ? (
                           <div className="mt-1 space-y-1">
                             <span className="text-red-500 font-bold block">Payment Rejected</span>
@@ -519,7 +579,7 @@ export function StudentDashboard({ user }: { user: UserProfile }) {
                     <Dialog open={payingBill?.id === bill.id} onOpenChange={(open) => { if(!open) { setPayingBill(null); setPaymentMethod(null); } }}>
                       <DialogTrigger render={
                          <Button onClick={() => setPayingBill(bill)} className={`rounded-xl px-6 font-bold shadow-md ${bill.status === 'rejected' ? 'bg-red-500 hover:bg-red-600' : 'bg-orange-500 hover:bg-orange-600'} text-white`}>
-                           {bill.status === 'rejected' ? 'Pay / Re-verify' : `Pay ₹${bill.amount}`}
+                           {bill.status === 'rejected' ? 'Pay / Re-verify' : 'Pay Now'}
                          </Button>
                        } />
                        <DialogContent className="sm:max-w-md rounded-3xl p-0 overflow-hidden">
@@ -597,54 +657,68 @@ export function StudentDashboard({ user }: { user: UserProfile }) {
                              )}
                            </div>
                          ) : (
-                           paymentMethod === 'manual' && library?.upiId ? (
+                           paymentMethod === 'manual' ? (
                            <>
                              <div className="flex flex-col items-center justify-center p-6 space-y-6">
                                <div className="w-full space-y-4">
-                                 <Button 
-                                   onClick={() => {
-                                     const cleanName = (library.paymentAccountName || library.name).replace(/[^a-zA-Z0-9 ]/g, '').trim();
-                                     const upiLink = `upi://pay?pa=${library.upiId}&pn=${encodeURIComponent(cleanName)}&am=${bill.amount}&cu=INR`;
-                                     window.location.href = upiLink;
-                                     toast.info('Opening UPI app...');
-                                   }}
-                                   className="w-full flex items-center justify-center gap-3 p-4 bg-primary hover:bg-primary/90 text-white rounded-2xl font-bold transition-all shadow-lg shadow-primary/20 group h-auto py-4"
-                                 >
-                                   <ExternalLink className="w-5 h-5 group-hover:scale-110 transition-transform" />
-                                   Pay Now (Open UPI App)
-                                 </Button>
- 
-                                 <div className="relative py-2">
-                                   <div className="absolute inset-0 flex items-center"><span className="w-full border-t border-slate-100" /></div>
-                                   <div className="relative flex justify-center text-xs uppercase"><span className="bg-white px-4 text-slate-400 font-bold tracking-widest">or scan QR</span></div>
-                                 </div>
+                                 {library?.upiId ? (
+                                   <>
+                                     <Button 
+                                       onClick={() => {
+                                         const cleanName = (library.paymentAccountName || library.name).replace(/[^a-zA-Z0-9 ]/g, '').trim();
+                                         const upiLink = `upi://pay?pa=${library.upiId}&pn=${encodeURIComponent(cleanName)}&am=${payingBill?.amount || bill.amount}&cu=INR`;
+                                         window.location.href = upiLink;
+                                         toast.info('Opening UPI app...');
+                                       }}
+                                       className="w-full flex items-center justify-center gap-3 p-4 bg-primary hover:bg-primary/90 text-white rounded-2xl font-bold transition-all shadow-lg shadow-primary/20 group h-auto py-4"
+                                     >
+                                       <ExternalLink className="w-5 h-5 group-hover:scale-110 transition-transform" />
+                                       Pay Now (Open UPI App)
+                                     </Button>
+
+                                     <div className="relative py-2">
+                                       <div className="absolute inset-0 flex items-center"><span className="w-full border-t border-slate-100" /></div>
+                                       <div className="relative flex justify-center text-xs uppercase"><span className="bg-white px-4 text-slate-400 font-bold tracking-widest">or scan QR</span></div>
+                                     </div>
+
+                                     <div className="flex justify-center">
+                                       <div className="bg-white p-4 rounded-3xl shadow-xl ring-8 ring-slate-50 border border-slate-100">
+                                         <QRCode 
+                                           value={`upi://pay?pa=${library.upiId}&pn=${encodeURIComponent((library.paymentAccountName || library.name).replace(/[^a-zA-Z0-9 ]/g, '').trim())}&am=${payingBill?.amount || bill.amount}&cu=INR`} 
+                                           size={180} 
+                                         />
+                                       </div>
+                                     </div>
+
+                                     <div className="w-full bg-slate-50 p-4 rounded-2xl border border-slate-100 flex items-center justify-between group">
+                                       <div className="overflow-hidden">
+                                         <p className="text-[10px] font-bold uppercase text-slate-400 tracking-wider">UPI ID</p>
+                                         <p className="font-mono text-sm font-bold text-slate-600 truncate">{library.upiId}</p>
+                                       </div>
+                                       <Button 
+                                         variant="ghost" 
+                                         size="icon" 
+                                         className="rounded-xl hover:bg-white hover:shadow-sm h-8 w-8"
+                                         onClick={async () => {
+                                           try {
+                                             const success = await copyToClipboard(library.upiId);
+                                             if (success) toast.success('UPI ID copied to clipboard');
+                                           } catch (err) {
+                                             console.error("Copy error:", err);
+                                           }
+                                         }}
+                                       >
+                                         <Copy className="w-4 h-4 text-slate-400" />
+                                       </Button>
+                                     </div>
+                                   </>
+                                 ) : (
+                                   <div className="bg-slate-50 p-4 rounded-2xl border border-slate-100 text-center">
+                                     <p className="text-xs font-medium text-slate-600">Please pay ₹{payingBill?.amount || bill.amount} manually and submit the transaction reference details below for verification.</p>
+                                   </div>
+                                 )}
                                </div>
- 
-                               <div className="bg-white p-4 rounded-3xl shadow-xl ring-8 ring-slate-50 border border-slate-100">
-                                 <QRCode 
-                                   value={`upi://pay?pa=${library.upiId}&pn=${encodeURIComponent((library.paymentAccountName || library.name).replace(/[^a-zA-Z0-9 ]/g, '').trim())}&am=${bill.amount}&cu=INR`} 
-                                   size={180} 
-                                 />
-                               </div>
- 
-                               <div className="w-full bg-slate-50 p-4 rounded-2xl border border-slate-100 flex items-center justify-between group">
-                                 <div className="overflow-hidden">
-                                   <p className="text-[10px] font-bold uppercase text-slate-400 tracking-wider">UPI ID</p>
-                                   <p className="font-mono text-sm font-bold text-slate-600 truncate">{library.upiId}</p>
-                                 </div>
-                                 <Button 
-                                   variant="ghost" 
-                                   size="icon-sm" 
-                                   className="rounded-xl hover:bg-white hover:shadow-sm"
-                                   onClick={async () => {
-                                     const success = await copyToClipboard(library.upiId);
-                                     if (success) toast.success('UPI ID copied to clipboard');
-                                   }}
-                                 >
-                                   <Copy className="w-4 h-4 text-slate-400" />
-                                 </Button>
-                               </div>
-                                 <Button variant="link" size="sm" onClick={() => setPaymentMethod(null)} className="text-slate-400 text-[10px] uppercase font-bold">← Back to methods</Button>
+                               <Button variant="link" size="sm" onClick={() => setPaymentMethod(null)} className="text-slate-400 text-[10px] uppercase font-bold">← Back to methods</Button>
                                
                                  <div className="w-full space-y-4 px-2 pt-4">
                                    <div className="space-y-2">
@@ -799,11 +873,11 @@ export function StudentDashboard({ user }: { user: UserProfile }) {
                             payment.status === 'verifying' ? 'bg-blue-500/10 text-blue-600' : 
                             'bg-orange-500/10 text-orange-600'
                           }`}>
-                            {payment.status}
+                            {payment.status === 'verifying' ? 'Waiting for Verification' : payment.status}
                           </Badge>
                         </TableCell>
                         <TableCell className="text-slate-400 font-mono text-[10px] pr-6">
-                          {payment.razorpayPaymentId || payment.id.substring(0, 8)}
+                          {payment.billId?.substring(0, 8) || payment.id.substring(0, 8)}
                         </TableCell>
                       </TableRow>
                     ))}
@@ -836,19 +910,17 @@ export function StudentDashboard({ user }: { user: UserProfile }) {
                           payment.status === 'verifying' ? 'bg-blue-100 text-blue-700' :
                           'bg-orange-100 text-orange-700'
                         }`}>
-                          {payment.status}
+                          {payment.status === 'verifying' ? 'Waiting for Verification' : payment.status}
                         </Badge>
                         <Badge variant="outline" className="capitalize text-[8px] bg-slate-50 text-slate-500 border-none font-bold">
                           {payment.method}
                         </Badge>
                       </div>
                     </div>
-                    {(payment.razorpayPaymentId || payment.id) && (
-                      <div className="bg-slate-50 p-2 rounded-lg border border-slate-100 text-[10px] font-mono text-slate-500 break-all">
-                        <span className="font-bold uppercase tracking-wider text-[8px] mr-1 block text-slate-400">Ref ID</span>
-                        {payment.razorpayPaymentId || payment.id.substring(0, 8)}
-                      </div>
-                    )}
+                    <div className="bg-slate-50 p-2 rounded-lg border border-slate-100 text-[10px] font-mono text-slate-500 break-all">
+                      <span className="font-bold uppercase tracking-wider text-[8px] mr-1 block text-slate-400">Ref ID</span>
+                      {payment.billId?.substring(0, 8) || payment.id.substring(0, 8)}
+                    </div>
                   </div>
                 ))}
                 {payments.length === 0 && (

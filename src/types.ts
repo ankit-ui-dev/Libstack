@@ -6,7 +6,10 @@ export interface UserProfile {
   role: UserRole;
   libraryId?: string;
   name?: string;
-  approvalStatus?: 'pending' | 'approved' | 'rejected';
+  approvalStatus?: 'pending' | 'approved' | 'rejected' | 'disabled'; // Legacy
+  verificationStatus?: 'pending' | 'approved' | 'rejected';
+  accountStatus?: 'active' | 'inactive' | 'suspended' | 'released';
+  rejectionReason?: string;
   registrationDetails?: any;
 }
 
@@ -17,6 +20,15 @@ export interface Library {
   totalSeats: number;
   extraSeats?: number;
   isActive: boolean;
+  verificationStatus?: 'pending' | 'approved' | 'rejected';
+  accountStatus?: 'active' | 'inactive' | 'suspended' | 'closed';
+  subscriptionStatus?: 'active' | 'payment_due' | 'grace_period' | 'suspended' | 'closed';
+  perStudentMonthlyCharge?: number;
+  totalOutstanding?: number;
+  nextBillingDate?: any;
+  lastPaymentDate?: any;
+  gracePeriodEnds?: any;
+  rejectionReason?: string;
   billingMode?: 'free' | 'paid';
   defaultTheme?: string;
   ownerUid: string;
@@ -44,19 +56,22 @@ export interface Library {
 export interface Invoice {
   id: string;
   libraryId: string;
-  billingMonth: string; // e.g., "April 2026"
+  billingMonth: string; // e.g., "July 2026"
+  invoiceNumber: string; // e.g., "INV-2026-07-LIBID"
   activeStudentCount: number;
-  costPerStudent: number; // ₹10
+  costPerStudent: number; // ₹10, ₹15, etc.
   totalAmount: number; // Subtotal
   discountAmount: number;
   gstPercentage?: number;
   gstAmount?: number;
   finalAmount: number; // Grand Total
-  status: 'paid' | 'pending' | 'verifying';
+  status: 'paid' | 'pending' | 'overdue' | 'verifying' | 'cancelled';
+  paymentMethod?: string;
   transactionId?: string;
   screenshotUrl?: string;
   createdAt: any;
   updatedAt?: any;
+  dueDate: any;
   paidAt?: any;
   version?: number;
 }
@@ -75,7 +90,7 @@ export interface Student {
   endDate?: any;
   planDuration?: '6h' | '12h' | '24h';
   planType: 'monthly' | 'weekly' | 'quarterly' | 'custom_date';
-  status: 'active' | 'expired' | 'pending';
+  status: 'active' | 'expired' | 'pending' | 'disabled';
   uid?: string;
   amount?: number;
   lastPayment?: any;
@@ -136,10 +151,12 @@ export interface Inquiry {
   libraryId: string;
   name: string;
   phone: string;
+  email?: string;
   source: string;
   createdAt: any;
-  status: 'pending' | 'converted' | 'rejected';
+  status: 'pending' | 'converted' | 'rejected' | 'closed';
   notes?: string;
+  closingReason?: string;
   followUpDate?: any;
   history?: {
     date: any;
@@ -153,7 +170,7 @@ export interface AppNotification {
   user_uid: string;
   title: string;
   message: string;
-  type: 'bill' | 'reminder' | 'system' | 'payment' | 'student';
+  type: 'bill' | 'reminder' | 'system' | 'payment' | 'student' | 'inquiry' | 'follow_up' | 'platform_billing';
   read: boolean;
   created_at: any;
   link?: string;
@@ -190,4 +207,36 @@ export interface Expense {
   amount: number;
   date: any;
   createdAt: any;
+}
+
+export interface SystemLog {
+  id: string;
+  libraryId?: string;
+  libraryName?: string;
+  userId?: string;
+  userName?: string;
+  userEmail?: string;
+  userRole?: string;
+  page: string;
+  route?: string;
+  component?: string;
+  module: string;
+  action: string;
+  message: string;
+  stack?: string;
+  level: 'info' | 'warn' | 'error';
+  // API specific
+  apiEndpoint?: string;
+  httpMethod?: string;
+  statusCode?: number;
+  requestPayload?: any;
+  responsePayload?: any;
+  // Environment
+  browser?: string;
+  os?: string;
+  device?: string;
+  sessionId?: string;
+  requestId?: string;
+  timestamp: any;
+  metadata?: any;
 }
