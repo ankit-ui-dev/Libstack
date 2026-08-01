@@ -1,9 +1,30 @@
 import React, { useState, useEffect, useContext, useMemo } from 'react';
 import { ThemeContext } from '../App';
 import { themes } from '../constants';
-import { db, handleFirestoreError, OperationType } from '../lib/firebase';
-import { collection, onSnapshot, query, doc, updateDoc, setDoc, addDoc, deleteDoc, serverTimestamp, getDocs, getDoc, where, orderBy } from 'firebase/firestore';
+import { db, auth, handleFirestoreError, OperationType } from '../lib/firebase';
+import { logAudit } from '../lib/logger';
+import { 
+  collection, 
+  onSnapshot, 
+  query, 
+  doc, 
+  updateDoc, 
+  setDoc, 
+  addDoc, 
+  deleteDoc, 
+  serverTimestamp, 
+  getDocs, 
+  getDoc, 
+  where, 
+  orderBy, 
+  limit, 
+  startAfter, 
+  getCountFromServer, 
+  getAggregateFromServer, 
+  sum 
+, writeBatch, Timestamp } from 'firebase/firestore';
 import { Library, UserProfile, Student, Invoice, AttendanceLog, Bill, DiscountRequest, SystemLog } from '../types';
+import { InvoiceModernView } from './InvoiceModernView';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from './ui/card';
 import { Button } from './ui/button';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from './ui/table';
@@ -13,13 +34,13 @@ import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, Di
 import { Label } from './ui/label';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from './ui/select';
 import { toast } from 'sonner';
-import { Users, Building2, IndianRupee, TrendingUp, Plus, Search, Trash2, Edit2, FileText, Download, CheckCircle2, Clock, AlertTriangle, CreditCard, ShieldCheck, ChevronUp, ChevronDown, Loader2, ExternalLink, Terminal, History, Filter, Copy, FileJson, RefreshCcw, X, User, Globe, Cpu, Laptop, Smartphone } from 'lucide-react';
+import { Users, Building2, IndianRupee, TrendingUp, Plus, Search, Trash2, Edit2, FileText, Download, CheckCircle2, Clock, AlertTriangle, CreditCard, ShieldCheck, ChevronUp, ChevronDown, Loader2, ExternalLink, Terminal, History, Filter, Copy, FileJson, RefreshCcw, X, User, Globe, Cpu, Laptop, Smartphone, Phone, Check, Eye as EyeIcon, UserPlus, ArrowRight, Wallet, TrendingDown } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer } from 'recharts';
 import { format, startOfMonth, subMonths, endOfMonth, getDaysInMonth } from 'date-fns';
 import jsPDF from 'jspdf';
 import autoTable from 'jspdf-autotable';
-import { cn, validatePhone, validateGST } from '../lib/utils';
+import { cn, validatePhone, normalizePhone, validateGST } from '../lib/utils';
 import { Pagination } from './Pagination';
 
 const safeGetDate = (val: any) => {
@@ -89,6 +110,7 @@ export function SuperAdminDashboard({ user, activeView: propActiveView = 'dashbo
   const [adminToReject, setAdminToReject] = useState<string | null>(null);
   const [resetConfirmationText, setResetConfirmationText] = useState('');
   const [expandedLibraryIds, setExpandedLibraryIds] = useState<Set<string>>(new Set());
+  const [viewingInvoice, setViewingInvoice] = useState<{ invoice: Invoice, library: Library } | null>(null);
 
   // Pagination states
   const [libsPage, setLibsPage] = useState(1);
@@ -114,6 +136,19 @@ export function SuperAdminDashboard({ user, activeView: propActiveView = 'dashbo
   const [selectedLog, setSelectedLog] = useState<SystemLog | null>(null);
   const [logSearchTerm, setLogSearchTerm] = useState('');
   const [logLevelFilter, setLogLevelFilter] = useState('all');
+
+  // New Pagination States for Scalability
+  const [lastVisibleStudent, setLastVisibleStudent] = useState<any>(null);
+  const [lastVisibleLog, setLastVisibleLog] = useState<any>(null);
+  const [lastVisiblePayment, setLastVisiblePayment] = useState<any>(null);
+  const [lastVisibleAttendance, setLastVisibleAttendance] = useState<any>(null);
+  const [hasMoreStudents, setHasMoreStudents] = useState(true);
+  const [hasMoreLogs, setHasMoreLogs] = useState(true);
+  const [hasMorePayments, setHasMorePayments] = useState(true);
+  const [hasMoreAttendance, setHasMoreAttendance] = useState(true);
+  const [lastVisibleLibrary, setLastVisibleLibrary] = useState<any>(null);
+  const [hasMoreLibraries, setHasMoreLibraries] = useState(true);
+  const [isFetchingMore, setIsFetchingMore] = useState(false);
 
   const lastSixMonths = () => {
     const months = [];
@@ -192,68 +227,179 @@ export function SuperAdminDashboard({ user, activeView: propActiveView = 'dashbo
 
   useEffect(() => {
     const runSystemMaintenance = async () => {
-      if (libraries.length === 0 || isLoading) return;
+      if (user.role !== 'super-admin') return;
       
-      const today = new Date();
-      const isLastDay = today.getDate() === getDaysInMonth(today);
-      const currentMonthStr = format(today, 'MMMM yyyy');
+      try {
+        const today = new Date();
+        const librariesSnap = await getDocs(collection(db, "libraries"));
+        let updatesCount = 0;
 
-      for (const lib of libraries) {
-        // 1. Auto Bill Generation check
-        if (isLastDay && lib.billingMode === 'paid' && (lib.accountStatus === 'active' || lib.isActive)) {
-           await generateInvoice(lib, currentMonthStr);
-        }
+        for (const libDoc of librariesSnap.docs) {
+          const lib = { id: libDoc.id, ...libDoc.data() } as any;
+          
+          const invoicesSnap = await getDocs(
+            query(collection(db, "invoices"), where("libraryId", "==", lib.id), where("status", "not-in", ["paid", "cancelled"]))
+          );
+          
+          const unpaidInvoices = invoicesSnap.docs.map(d => d.data());
+          let newSubStatus = "active";
 
-        // 2. Status & Suspension Logic
-        const unpaidInvoices = invoices.filter(i => i.libraryId === lib.id && i.status !== 'paid' && i.status !== 'cancelled');
-        
-        let newSubStatus = 'active';
-        if (unpaidInvoices.length > 0) {
-          let hasSuspensionLevel = false;
-          let hasGraceLevel = false;
-          let hasDueLevel = false;
+          if (unpaidInvoices.length > 0) {
+            let hasSuspensionLevel = false;
+            let hasGraceLevel = false;
+            let hasDueLevel = false;
 
-          for (const inv of unpaidInvoices) {
-            const dueDate = safeGetDate(inv.dueDate);
-            if (dueDate) {
-              const gracePeriodEnd = new Date(dueDate);
-              gracePeriodEnd.setDate(gracePeriodEnd.getDate() + 7);
+            for (const inv of unpaidInvoices) {
+              const dueDate = inv.dueDate?.toDate ? inv.dueDate.toDate() : new Date(inv.dueDate);
+              if (dueDate) {
+                const gracePeriodEnd = new Date(dueDate);
+                gracePeriodEnd.setDate(gracePeriodEnd.getDate() + 7);
 
-              if (today > gracePeriodEnd) hasSuspensionLevel = true;
-              else if (today > dueDate) hasGraceLevel = true;
-              else hasDueLevel = true;
+                if (today > gracePeriodEnd) hasSuspensionLevel = true;
+                else if (today > dueDate) hasGraceLevel = true;
+                else hasDueLevel = true;
+              }
+            }
+
+            if (hasSuspensionLevel) newSubStatus = "suspended";
+            else if (hasGraceLevel) newSubStatus = "grace_period";
+            else if (hasDueLevel) newSubStatus = "payment_due";
+          }
+
+          if (newSubStatus !== lib.subscriptionStatus && lib.subscriptionStatus !== "closed") {
+            await updateDoc(doc(db, "libraries", lib.id), {
+              subscriptionStatus: newSubStatus,
+              accountStatus: newSubStatus === "suspended" ? "suspended" : (lib.accountStatus === "suspended" ? "active" : lib.accountStatus),
+              updatedAt: serverTimestamp()
+            });
+
+            if (newSubStatus === "suspended") {
+              await addDoc(collection(db, "audit_logs"), {
+                action: "AUTO_SUSPENSION",
+                details: { libraryId: lib.id, reason: "Payment overdue beyond grace period" },
+                timestamp: serverTimestamp(),
+                userId: user.uid,
+                userRole: "super-admin"
+              });
+            }
+            updatesCount++;
+          }
+          
+          // Check student expiry
+          const studentsSnap = await getDocs(
+            query(collection(db, "students"), where("libraryId", "==", lib.id), where("status", "in", ["active", "pending"]))
+          );
+          
+          for (const studentDoc of studentsSnap.docs) {
+            const student = studentDoc.data();
+            if (student.expiryDate) {
+              const expDate = student.expiryDate.toDate ? student.expiryDate.toDate() : new Date(student.expiryDate);
+              if (today > expDate && student.status !== 'expired') {
+                await updateDoc(doc(db, "students", studentDoc.id), {
+                  status: 'expired',
+                  updatedAt: serverTimestamp()
+                });
+                updatesCount++;
+              }
             }
           }
-
-          if (hasSuspensionLevel) newSubStatus = 'suspended';
-          else if (hasGraceLevel) newSubStatus = 'grace_period';
-          else if (hasDueLevel) newSubStatus = 'payment_due';
         }
-
-        if (newSubStatus !== lib.subscriptionStatus && lib.subscriptionStatus !== 'closed') {
-          await updateDoc(doc(db, 'libraries', lib.id), { 
-            subscriptionStatus: newSubStatus,
-            accountStatus: newSubStatus === 'suspended' ? 'suspended' : (lib.accountStatus === 'suspended' ? 'active' : lib.accountStatus)
-          });
-          
-          if (newSubStatus === 'suspended') {
-            await addDoc(collection(db, 'audit_logs'), {
-              action: 'AUTO_SUSPENSION',
-              details: { libraryId: lib.id, reason: 'Payment overdue beyond grace period' },
-              timestamp: serverTimestamp(),
-              userId: 'system',
-              userRole: 'system'
-            });
-          }
+        
+        if (updatesCount > 0) {
+          console.log(`System maintenance: ${updatesCount} updates performed.`);
         }
+      } catch (err) {
+        console.error("Maintenance task error:", err);
       }
     };
 
     if (user.role === 'super-admin') {
-      const timer = setTimeout(runSystemMaintenance, 5000); // Delay slightly to avoid initial load heavy lifting
+      const timer = setTimeout(runSystemMaintenance, 5000); 
       return () => clearTimeout(timer);
     }
-  }, [libraries.length, invoices.length, user.role]);
+  }, [user.role]);
+
+  const [stats, setStats] = useState({
+    totalStudents: 0,
+    activeLibraries: 0,
+    totalRevenue: 0,
+    pendingRevenue: 0,
+    totalInquiries: 0,
+    pendingUsers: 0
+  });
+
+  useEffect(() => {
+    const fetchStats = async () => {
+      try {
+        const fetchCount = async (collName: string, q?: any) => {
+          try {
+            const snap = await getCountFromServer(q || collection(db, collName));
+            return snap.data().count;
+          } catch (e: any) {
+            console.warn(`Server count failed for ${collName}, falling back to getDocs:`, e);
+            try {
+              const snap = await getDocs(q || collection(db, collName));
+              return snap.size;
+            } catch (fallbackErr: any) {
+              console.error(`Fallback count failed for ${collName}:`, fallbackErr);
+              return 0;
+            }
+          }
+        };
+
+        const fetchSum = async (collName: string, q: any, field: string) => {
+          try {
+            const snap = await getAggregateFromServer(q, { total: sum(field) });
+            return snap.data().total || 0;
+          } catch (e: any) {
+            console.warn(`Server sum failed for ${field} in ${collName}, falling back to getDocs:`, e);
+            try {
+              const snap = await getDocs(q);
+              return snap.docs.reduce((acc, doc) => acc + (Number((doc.data() as any)[field]) || 0), 0);
+            } catch (fallbackErr: any) {
+              console.error(`Fallback sum failed for ${field} in ${collName}:`, fallbackErr);
+              return 0;
+            }
+          }
+        };
+
+        const [
+          studentsCount,
+          activeLibsCount,
+          paidRev,
+          pendingRev,
+          inquiriesCount,
+          pendingUsersCount
+        ] = await Promise.all([
+          fetchCount('students'),
+          fetchCount('libraries', query(collection(db, 'libraries'), where('isActive', '==', true))),
+          fetchSum('invoices', query(collection(db, 'invoices'), where('status', '==', 'paid')), 'finalAmount'),
+          fetchSum('invoices', query(collection(db, 'invoices'), where('status', 'in', ['pending', 'overdue', 'verifying'])), 'finalAmount'),
+          fetchCount('inquiries'),
+          fetchCount('users', query(collection(db, 'users'), where('approvalStatus', '==', 'pending')))
+        ]);
+
+        setStats({
+          totalStudents: studentsCount,
+          activeLibraries: activeLibsCount,
+          totalRevenue: paidRev,
+          pendingRevenue: pendingRev,
+          totalInquiries: inquiriesCount,
+          pendingUsers: pendingUsersCount
+        });
+      } catch (err) {
+        console.error("General error in fetchStats:", err);
+      }
+    };
+
+    fetchStats();
+    // Run cleanup duplicates on mount
+    fetch('/api/admin/cleanup-duplicates', { method: 'POST' }).catch(() => {});
+
+    // Refresh stats every 5 minutes in background
+    const interval = setInterval(fetchStats, 5 * 60 * 1000);
+    return () => clearInterval(interval);
+  }, []);
 
   useEffect(() => {
     // Platform Config subscription
@@ -263,69 +409,158 @@ export function SuperAdminDashboard({ user, activeView: propActiveView = 'dashbo
       }
     }, (err) => console.error("Config listener error:", err));
 
-    // Libraries subscription
-    const qLibs = query(collection(db, 'libraries'));
-    const unsubLibs = onSnapshot(qLibs, (snapshot) => {
-      setLibraries(snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() } as Library)));
-    }, (err) => console.error("Libraries listener error:", err));
-
-    const qPending = query(collection(db, 'users'), where('approvalStatus', '==', 'pending'));
-    const unsubPending = onSnapshot(qPending, (snapshot) => {
-      setPendingUsers(snapshot.docs.map(doc => ({ uid: doc.id, ...doc.data() } as UserProfile)));
-    }, (err) => console.error("Pending users listener error:", err));
-
-    // Global Students subscription (for metrics)
-    const qStudents = query(collection(db, 'students'));
-    const unsubStudents = onSnapshot(qStudents, (snapshot) => {
-      setStudents(snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() } as Student)));
-    }, (err) => console.error("Students metrics listener error:", err));
-
-    // Invoices subscription
-    const qInvoices = query(collection(db, 'invoices'), orderBy('createdAt', 'desc'));
+    const qInvoices = query(collection(db, 'invoices'), orderBy('createdAt', 'desc'), limit(50));
     const unsubInvoices = onSnapshot(qInvoices, (snapshot) => {
       setInvoices(snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() } as Invoice)));
     }, (err) => console.error("Invoices listener error:", err));
 
-    const unsubDiscountReqs = onSnapshot(query(collection(db, 'discount_requests'), orderBy('requestAt', 'desc')), (snapshot) => {
+    const unsubDiscountReqs = onSnapshot(query(collection(db, 'discount_requests'), orderBy('requestAt', 'desc'), limit(20)), (snapshot) => {
       setDiscountRequests(snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() } as DiscountRequest)));
     }, (err) => console.error("Discount requests listener error:", err));
 
+    const qPendingUsers = query(collection(db, 'users'), where('approvalStatus', '==', 'pending'));
+    const unsubPendingUsers = onSnapshot(qPendingUsers, (snapshot) => {
+      const usersList = snapshot.docs.map(doc => ({ uid: doc.id, ...doc.data() } as UserProfile));
+      setPendingUsers(usersList);
+    }, (err) => {
+      console.error("Pending users listener error:", err);
+      const qAll = query(collection(db, 'users'));
+      getDocs(qAll).then(snap => {
+        const filtered = snap.docs
+          .map(d => ({ uid: d.id, ...d.data() } as UserProfile))
+          .filter(u => u.approvalStatus === 'pending');
+        setPendingUsers(filtered);
+      }).catch(e => console.error("Fallback error:", e));
+    });
+
     return () => {
       unsubConfig();
-      unsubLibs();
-      unsubPending();
-      unsubStudents();
       unsubInvoices();
       unsubDiscountReqs();
+      unsubPendingUsers();
     };
   }, []);
 
+  // Paginated View Loaders
   useEffect(() => {
-    if (activeView === 'students') {
-      const q = query(collection(db, 'students'));
-      return onSnapshot(q, (snapshot) => {
-        setStudents(snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() } as Student)));
-      }, (err) => console.error("Students view listener error:", err));
+    if (activeView === 'students' && students.length === 0) {
+      fetchMoreStudents(true);
     }
-    if (activeView === 'attendance') {
-      const q = query(collection(db, 'attendance_logs'));
-      return onSnapshot(q, (snapshot) => {
-        setAttendance(snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() } as AttendanceLog)));
-      }, (err) => console.error("Attendance view listener error:", err));
+    if (activeView === 'attendance' && attendance.length === 0) {
+      fetchMoreAttendance(true);
     }
-    if (activeView === 'payments') {
-      const q = query(collection(db, 'bills'));
-      return onSnapshot(q, (snapshot) => {
-        setPayments(snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() } as Bill)));
-      }, (err) => console.error("Payments view listener error:", err));
+    if (activeView === 'payments' && payments.length === 0) {
+      fetchMorePayments(true);
     }
-    if (activeView === 'logs') {
-      const q = query(collection(db, 'system_logs'), orderBy('timestamp', 'desc'));
-      return onSnapshot(q, (snapshot) => {
-        setSystemLogs(snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() } as SystemLog)));
-      }, (err) => console.error("Logs view listener error:", err));
+    if (activeView === 'logs' && systemLogs.length === 0) {
+      fetchMoreLogs(true);
+    }
+    if (activeView === 'libraries' && libraries.length === 0) {
+      fetchMoreLibraries(true);
     }
   }, [activeView]);
+
+  const fetchMoreLibraries = async (isFirst = false) => {
+    if (isFetchingMore || (!hasMoreLibraries && !isFirst)) return;
+    setIsFetchingMore(true);
+    try {
+      let q = query(collection(db, 'libraries'), orderBy('createdAt', 'desc'), limit(50));
+      if (!isFirst && lastVisibleLibrary) {
+        q = query(collection(db, 'libraries'), orderBy('createdAt', 'desc'), startAfter(lastVisibleLibrary), limit(50));
+      }
+      const snap = await getDocs(q);
+      const newItems = snap.docs.map(d => ({ id: d.id, ...d.data() } as Library));
+      setLibraries(prev => isFirst ? newItems : [...prev, ...newItems]);
+      setLastVisibleLibrary(snap.docs[snap.docs.length - 1]);
+      setHasMoreLibraries(snap.docs.length === 50);
+    } catch (err) {
+      console.error("Error fetching libraries:", err);
+    } finally {
+      setIsFetchingMore(false);
+    }
+  };
+
+  const fetchMoreStudents = async (isFirst = false) => {
+    if (isFetchingMore || (!hasMoreStudents && !isFirst)) return;
+    setIsFetchingMore(true);
+    try {
+      let q = query(collection(db, 'students'), orderBy('name'), limit(studentsPageSize));
+      if (!isFirst && lastVisibleStudent) {
+        q = query(collection(db, 'students'), orderBy('name'), startAfter(lastVisibleStudent), limit(studentsPageSize));
+      }
+      const snap = await getDocs(q);
+      const newItems = snap.docs.map(d => ({ id: d.id, ...d.data() } as Student));
+      setStudents(prev => isFirst ? newItems : [...prev, ...newItems]);
+      setLastVisibleStudent(snap.docs[snap.docs.length - 1]);
+      setHasMoreStudents(snap.docs.length === studentsPageSize);
+    } catch (err) {
+      console.error("Error fetching students:", err);
+      toast.error("Failed to load students");
+    } finally {
+      setIsFetchingMore(false);
+    }
+  };
+
+  const fetchMoreLogs = async (isFirst = false) => {
+    if (isFetchingMore || (!hasMoreLogs && !isFirst)) return;
+    setIsFetchingMore(true);
+    try {
+      let q = query(collection(db, 'system_logs'), orderBy('timestamp', 'desc'), limit(logsPageSize));
+      if (!isFirst && lastVisibleLog) {
+        q = query(collection(db, 'system_logs'), orderBy('timestamp', 'desc'), startAfter(lastVisibleLog), limit(logsPageSize));
+      }
+      const snap = await getDocs(q);
+      const newItems = snap.docs.map(d => ({ id: d.id, ...d.data() } as SystemLog));
+      setSystemLogs(prev => isFirst ? newItems : [...prev, ...newItems]);
+      setLastVisibleLog(snap.docs[snap.docs.length - 1]);
+      setHasMoreLogs(snap.docs.length === logsPageSize);
+    } catch (err) {
+      console.error("Error fetching logs:", err);
+      toast.error("Failed to load logs");
+    } finally {
+      setIsFetchingMore(false);
+    }
+  };
+
+  const fetchMorePayments = async (isFirst = false) => {
+    if (isFetchingMore || (!hasMorePayments && !isFirst)) return;
+    setIsFetchingMore(true);
+    try {
+      let q = query(collection(db, 'bills'), orderBy('createdAt', 'desc'), limit(paymentsPageSize));
+      if (!isFirst && lastVisiblePayment) {
+        q = query(collection(db, 'bills'), orderBy('createdAt', 'desc'), startAfter(lastVisiblePayment), limit(paymentsPageSize));
+      }
+      const snap = await getDocs(q);
+      const newItems = snap.docs.map(d => ({ id: d.id, ...d.data() } as Bill));
+      setPayments(prev => isFirst ? newItems : [...prev, ...newItems]);
+      setLastVisiblePayment(snap.docs[snap.docs.length - 1]);
+      setHasMorePayments(snap.docs.length === paymentsPageSize);
+    } catch (err) {
+      console.error("Error fetching payments:", err);
+    } finally {
+      setIsFetchingMore(false);
+    }
+  };
+
+  const fetchMoreAttendance = async (isFirst = false) => {
+    if (isFetchingMore || (!hasMoreAttendance && !isFirst)) return;
+    setIsFetchingMore(true);
+    try {
+      let q = query(collection(db, 'attendance_logs'), orderBy('loginTime', 'desc'), limit(attendancePageSize));
+      if (!isFirst && lastVisibleAttendance) {
+        q = query(collection(db, 'attendance_logs'), orderBy('loginTime', 'desc'), startAfter(lastVisibleAttendance), limit(attendancePageSize));
+      }
+      const snap = await getDocs(q);
+      const newItems = snap.docs.map(d => ({ id: d.id, ...d.data() } as AttendanceLog));
+      setAttendance(prev => isFirst ? newItems : [...prev, ...newItems]);
+      setLastVisibleAttendance(snap.docs[snap.docs.length - 1]);
+      setHasMoreAttendance(snap.docs.length === attendancePageSize);
+    } catch (err) {
+      console.error("Error fetching attendance:", err);
+    } finally {
+      setIsFetchingMore(false);
+    }
+  };
 
   useEffect(() => {
     if (targetId && invoices.length > 0) {
@@ -371,7 +606,6 @@ export function SuperAdminDashboard({ user, activeView: propActiveView = 'dashbo
   const validateLibForm = (data: any) => {
     const errors: Record<string, string> = {};
     if (!data.name.trim()) errors.name = 'Library name is required';
-    if (!data.address.trim()) errors.address = 'Address is required';
     if (!data.ownerName?.trim()) errors.ownerName = 'Owner name is required';
     if (data.totalSeats < 1) errors.totalSeats = 'Must have at least 1 seat';
     if (data.ownerPhone && !validatePhone(data.ownerPhone)) errors.ownerPhone = 'Enter a valid 10-digit phone number';
@@ -385,6 +619,18 @@ export function SuperAdminDashboard({ user, activeView: propActiveView = 'dashbo
     if (!validateLibForm(newLib)) return;
     setIsLoading(true);
     try {
+      // Phone Uniqueness Check
+      if (newLib.ownerPhone) {
+        const qPhone = query(collection(db, 'users'), where('phone', '==', newLib.ownerPhone.trim()));
+        const snapPhone = await getDocs(qPhone);
+        if (!snapPhone.empty) {
+          toast.error('This mobile number is already associated with another account.');
+          logAudit('admin_creation_failed_duplicate_phone', { phone: newLib.ownerPhone });
+          setIsLoading(false);
+          return;
+        }
+      }
+
       // Manual addition - we don't have an ownerUid yet unless we find it by ownerEmail
       let targetOwnerUid = null;
       if (newLib.ownerEmail) {
@@ -395,8 +641,14 @@ export function SuperAdminDashboard({ user, activeView: propActiveView = 'dashbo
         }
       }
 
+      const baseName = newLib.name;
+      const slug = baseName.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)/g, '');
+      const code = (baseName.replace(/[^a-zA-Z]/g, '').substring(0, 3).toUpperCase() || 'LIB') + Math.floor(100 + Math.random() * 900);
+
       const libRef = await addDoc(collection(db, 'libraries'), {
         ...newLib,
+        slug,
+        code,
         isActive: true,
         ownerUid: targetOwnerUid,
         createdAt: serverTimestamp(),
@@ -439,16 +691,44 @@ export function SuperAdminDashboard({ user, activeView: propActiveView = 'dashbo
   const handleApproveAdmin = async (uid: string, targetUser: UserProfile) => {
     setProcessingAdminUid(uid);
     try {
+      // Clean up any secondary duplicate accounts or phone clashes via consolidation API
+      try {
+        await fetch('/api/admin/consolidate-user', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            primaryUid: uid,
+            phone: targetUser.phone,
+            email: targetUser.email
+          })
+        });
+      } catch (consolidationErr) {
+        console.warn("Consolidation before approval error:", consolidationErr);
+      }
+
       // 1. Approve User
       await updateDoc(doc(db, 'users', uid), { 
         approvalStatus: 'approved',
         verificationStatus: 'approved',
         accountStatus: 'active'
       });
+
+      // Also clean up or mark admin_requests as approved
+      const qAdminReq = query(collection(db, 'admin_requests'), where('uid', '==', uid));
+      const snapAdminReq = await getDocs(qAdminReq);
+      for (const reqDoc of snapAdminReq.docs) {
+        await deleteDoc(doc(db, 'admin_requests', reqDoc.id));
+      }
       
+      const baseName = targetUser.registrationDetails?.libraryName || 'New Library';
+      const slug = baseName.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)/g, '');
+      const code = (baseName.replace(/[^a-zA-Z]/g, '').substring(0, 3).toUpperCase() || 'LIB') + Math.floor(100 + Math.random() * 900);
+
       // 2. Automatically Create Library
       const libData = {
-        name: targetUser.registrationDetails?.libraryName || 'New Library',
+        name: baseName,
+        slug,
+        code,
         address: '',
         totalSeats: 50,
         ownerName: targetUser.name || 'Admin',
@@ -506,26 +786,45 @@ export function SuperAdminDashboard({ user, activeView: propActiveView = 'dashbo
     setIsWiping(true);
     try {
       toast.info('Starting full database wipe...', { duration: 5000 });
-      const collectionsToWipe = ['libraries', 'students', 'attendance_logs', 'student_payments', 'invoices', 'inquiries', 'bills', 'audit_logs'];
       
-      // Delete all documents in standard collections
-      for (const colName of collectionsToWipe) {
-        const q = query(collection(db, colName));
-        const snap = await getDocs(q);
-        const deletePromises = snap.docs.map(docSnap => deleteDoc(doc(db, colName, docSnap.id)));
-        await Promise.all(deletePromises);
+      const collections = ["libraries", "students", "attendance_logs", "student_payments", "invoices", "inquiries", "bills", "audit_logs", "system_logs"];
+            
+      for (const col of collections) {
+        const snap = await getDocs(collection(db, col));
+        let batch = writeBatch(db);
+        let count = 0;
+        for (const docSnapshot of snap.docs) {
+          batch.delete(docSnapshot.ref);
+          count++;
+          if (count === 500) {
+            await batch.commit();
+            batch = writeBatch(db);
+            count = 0;
+          }
+        }
+        if (count > 0) {
+          await batch.commit();
+        }
       }
 
-      // Delete all users EXCEPT the current super admin
-      const usersQ = query(collection(db, 'users'));
-      const usersSnap = await getDocs(usersQ);
-      const userDeletePromises = usersSnap.docs.map(docSnap => {
-        if (docSnap.id !== user.uid) { // Keep current super admin logged in
-          return deleteDoc(doc(db, 'users', docSnap.id));
+      // Delete users except current super admin
+      const usersSnap = await getDocs(collection(db, "users"));
+      let userBatch = writeBatch(db);
+      let count = 0;
+      for (const docSnapshot of usersSnap.docs) {
+        if (docSnapshot.id !== user.uid) {
+          userBatch.delete(docSnapshot.ref);
+          count++;
+          if (count === 500) {
+            await userBatch.commit();
+            userBatch = writeBatch(db);
+            count = 0;
+          }
         }
-        return Promise.resolve();
-      });
-      await Promise.all(userDeletePromises);
+      }
+      if (count > 0) {
+        await userBatch.commit();
+      }
 
       toast.success('Database has been completely wiped!');
       setIsResetDialogOpen(false);
@@ -586,17 +885,53 @@ export function SuperAdminDashboard({ user, activeView: propActiveView = 'dashbo
   const handleDeleteLibrary = async (libId: string) => {
     setIsDeleting(true);
     try {
-      // Clean up related data (In real app, use a cloud function for this)
-      const collections = ['students', 'attendance_logs', 'student_payments', 'inquiries', 'bills', 'invoices', 'users'];
+      const collections = ["students", "attendance_logs", "student_payments", "inquiries", "bills", "invoices", "users", "expenses", "discount_requests"];
+      
       for (const col of collections) {
-        const q = query(collection(db, col), where('libraryId', '==', libId));
-        const snap = await getDocs(q);
-        for (const d of snap.docs) {
-          await deleteDoc(doc(db, col, d.id));
+        const snap = await getDocs(query(collection(db, col), where("libraryId", "==", libId)));
+        let batch = writeBatch(db);
+        let count = 0;
+        for (const docSnapshot of snap.docs) {
+          batch.delete(docSnapshot.ref);
+          count++;
+          if (count === 500) {
+            await batch.commit();
+            batch = writeBatch(db);
+            count = 0;
+          }
+        }
+        if (count > 0) {
+          await batch.commit();
         }
       }
+
+      // Delete invitations which use senderLibraryId
+      const inviteSnap = await getDocs(query(collection(db, "invitations"), where("senderLibraryId", "==", libId)));
+      let inviteBatch = writeBatch(db);
+      let inviteCount = 0;
+      for (const docSnapshot of inviteSnap.docs) {
+        inviteBatch.delete(docSnapshot.ref);
+        inviteCount++;
+        if (inviteCount === 500) {
+          await inviteBatch.commit();
+          inviteBatch = writeBatch(db);
+          inviteCount = 0;
+        }
+      }
+      if (inviteCount > 0) {
+        await inviteBatch.commit();
+      }
       
-      await deleteDoc(doc(db, 'libraries', libId));
+      await deleteDoc(doc(db, "libraries", libId));
+      
+      await addDoc(collection(db, "audit_logs"), {
+        action: "DELETE_LIBRARY",
+        details: { libraryId: libId },
+        timestamp: serverTimestamp(),
+        userId: user.uid,
+        userRole: "super-admin"
+      });
+
       setIsDeleting(false);
       setLibToDelete(null);
       toast.success('Library and all associated data deleted');
@@ -618,8 +953,49 @@ export function SuperAdminDashboard({ user, activeView: propActiveView = 'dashbo
     setIsLoading(true);
 
     try {
+      // Phone Uniqueness Check
+      if (editingLib.ownerPhone) {
+        const qPhone = query(collection(db, 'users'), where('phone', '==', editingLib.ownerPhone.trim()));
+        const snapPhone = await getDocs(qPhone);
+        if (!snapPhone.empty) {
+          const conflict = snapPhone.docs[0].data();
+          if (conflict.uid !== editingLib.ownerUid) {
+            toast.error('This mobile number is already associated with another account.');
+            logAudit('admin_update_failed_duplicate_phone', { phone: editingLib.ownerPhone, uid: editingLib.ownerUid });
+            setIsLoading(false);
+            return;
+          }
+        }
+      }
+
       const { id, ...data } = editingLib;
+      // Ensure address is captured as string
+      data.address = data.address || '';
       await updateDoc(doc(db, 'libraries', id), data);
+      
+      // Synchronize owner details (Library Admin) to 'users' collection
+      if (editingLib.ownerUid) {
+        const userRef = doc(db, 'users', editingLib.ownerUid);
+        const userUpdates: any = {};
+        
+        if (editingLib.ownerName) userUpdates.name = editingLib.ownerName;
+        if (editingLib.ownerEmail) userUpdates.email = editingLib.ownerEmail;
+        if (editingLib.ownerPhone) userUpdates.phone = editingLib.ownerPhone;
+        
+        const userSnap = await getDoc(userRef);
+        if (userSnap.exists()) {
+          const userData = userSnap.data() as UserProfile;
+          const memberships = userData.memberships || {};
+          if (memberships[id]) {
+            memberships[id] = {
+              ...memberships[id],
+              libraryName: editingLib.name
+            };
+            userUpdates.memberships = memberships;
+          }
+          await updateDoc(userRef, userUpdates);
+        }
+      }
       
       // Sync pending invoice if billing mode is paid
       if (data.billingMode === 'paid') {
@@ -628,7 +1004,7 @@ export function SuperAdminDashboard({ user, activeView: propActiveView = 'dashbo
       
       setEditingLib(null);
       setFormErrors({});
-      toast.success('Library details updated and billing synchronized');
+      toast.success('Library and Admin details updated successfully');
     } catch (error: any) {
       console.error(error);
       toast.error('Failed to update library: ' + error.message);
@@ -658,393 +1034,271 @@ export function SuperAdminDashboard({ user, activeView: propActiveView = 'dashbo
 
   const generateInvoice = async (library: Library, targetMonth: string, forceRegenerate = false) => {
     try {
-      const billingMonth = targetMonth;
+      const idToken = await auth.currentUser?.getIdToken();
+      const response = await fetch('/api/admin/generate-invoice', {
+        method: 'POST',
+        headers: {
+          'Authorization': `Bearer ${idToken}`,
+          'Content-Type': 'application/json'
+        },
+        body: JSON.stringify({ 
+          libraryId: library.id, 
+          targetMonth, 
+          force: forceRegenerate 
+        })
+      });
 
-      // Direct Firestore check to see if a bill already exists
-      const q = query(
-        collection(db, 'invoices'), 
-        where('libraryId', '==', library.id), 
-        where('billingMonth', '==', billingMonth)
-      );
-      const snap = await getDocs(q);
-      const billExists = !snap.empty;
-
-      if (billExists && !forceRegenerate) {
-        return; // Silent fail if exists and not forced
+      if (!response.ok) {
+        const errData = await response.json();
+        throw new Error(errData.error || 'Invoice generation failed');
       }
 
-      const proportionalCount = calculateProportionalActiveCount(students, library.id, billingMonth);
-      
-      const costPerStudent = library.perStudentMonthlyCharge || 10;
-      const totalAmount = Math.round(proportionalCount * costPerStudent);
-      let discountAmount = 0;
-      
-      if (library.discountValue) {
-        if (library.discountType === 'percent') {
-          discountAmount = Math.round((totalAmount * library.discountValue) / 100);
-        } else {
-          discountAmount = Math.round(library.discountValue);
-        }
-      }
-
-      const taxableAmount = Math.max(0, totalAmount - discountAmount);
-      const gstPercentage = 18;
-      const gstAmount = Math.round((taxableAmount * gstPercentage) / 100);
-      const finalAmount = taxableAmount + gstAmount;
-      
-      const invoiceNumber = `INV-${format(new Date(targetMonth), 'yyyy-MM')}-${library.id.substring(0, 5).toUpperCase()}`;
-      const dueDate = endOfMonth(new Date(targetMonth));
-      
-      const sendNotifications = async (title: string, message: string) => {
-        if (!library.id) return;
-        
-        const staffQ = query(collection(db, 'users'), where('libraryId', '==', library.id));
-        const staffSnap = await getDocs(staffQ);
-        
-        const notifPromises = staffSnap.docs.map(staffDoc => 
-          addDoc(collection(db, 'notifications'), {
-            user_uid: staffDoc.id,
-            title,
-            message,
-            type: 'bill',
-            read: false,
-            created_at: serverTimestamp()
-          })
-        );
-        
-        if (library.ownerUid && !staffSnap.docs.some(d => d.id === library.ownerUid)) {
-          notifPromises.push(
-            addDoc(collection(db, 'notifications'), {
-              user_uid: library.ownerUid,
-              title,
-              message,
-              type: 'bill',
-              read: false,
-              created_at: serverTimestamp()
-            })
-          );
-        }
-        
-        await Promise.all(notifPromises).catch(err => console.error("Notif failed:", err));
-      };
-
-      if (!snap.empty) {
-        const docRef = snap.docs[0].ref;
-        const existingData = snap.docs[0].data() as Invoice;
-        const newVersion = (existingData.version || 1) + 1;
-        
-        await updateDoc(docRef, {
-            activeStudentCount: proportionalCount,
-            costPerStudent,
-            totalAmount,
-            discountAmount,
-            gstPercentage,
-            gstAmount,
-            finalAmount,
-            status: existingData.status === 'paid' ? 'paid' : 'pending',
-            updatedAt: serverTimestamp(),
-            version: newVersion,
-            dueDate,
-            invoiceNumber
-        });
-
-        await sendNotifications(
-          'Invoice Updated',
-          `Your invoice for ${billingMonth} has been updated. Please review and pay.`
-        );
-        
-        // Audit log
-        await addDoc(collection(db, 'audit_logs'), {
-          action: 'INVOICE_UPDATED',
-          details: { libraryId: library.id, billingMonth, amount: finalAmount, invoiceNumber },
-          timestamp: serverTimestamp(),
-          userId: user.uid,
-          userRole: 'super-admin'
-        });
-
-        toast.success(`Invoice updated for ${library.name}`);
-      } else {
-        await addDoc(collection(db, 'invoices'), {
-          libraryId: library.id,
-          billingMonth,
-          invoiceNumber,
-          activeStudentCount: proportionalCount,
-          costPerStudent,
-          totalAmount,
-          discountAmount,
-          gstPercentage,
-          gstAmount,
-          finalAmount,
-          version: 1,
-          status: 'pending',
-          dueDate,
-          createdAt: serverTimestamp()
-        });
-
-        // Update library outstanding and status
-        await updateDoc(doc(db, 'libraries', library.id), {
-          totalOutstanding: (library.totalOutstanding || 0) + finalAmount,
-          subscriptionStatus: library.subscriptionStatus === 'suspended' ? 'suspended' : 'payment_due'
-        });
-
-        await sendNotifications(
-          'New Bill Generated',
-          `Platform invoice of ₹${finalAmount.toFixed(2)} for ${billingMonth} is due.`
-        );
-
-        // Audit log
-        await addDoc(collection(db, 'audit_logs'), {
-          action: 'INVOICE_GENERATED',
-          details: { libraryId: library.id, billingMonth, amount: finalAmount, invoiceNumber },
-          timestamp: serverTimestamp(),
-          userId: user.uid,
-          userRole: 'super-admin'
-        });
-  
-        toast.success(`Invoice generated for ${library.name}`);
-      }
-    } catch (error) {
-      console.error('Invoice error:', error);
-      toast.error('Failed to process invoice: ' + (error instanceof Error ? error.message : String(error)));
+      toast.success(`Invoice generated for ${targetMonth}`);
+    } catch (error: any) {
+      console.error(error);
+      toast.error('Failed to generate invoice: ' + error.message);
     }
   };
-
   const downloadInvoicePDF = (invoice: Invoice, library: Library) => {
     try {
       const doc = new jsPDF();
       const pageWidth = doc.internal.pageSize.width;
-      const pageHeight = doc.internal.pageSize.height;
-
+      
       // Brand Colors
       const primaryColor: [number, number, number] = [15, 23, 42]; // Slate 900
       const accentColor: [number, number, number] = [59, 130, 246]; // Blue 500
       const grayColor: [number, number, number] = [100, 116, 139]; // Slate 500
       const lightGray: [number, number, number] = [248, 250, 252]; // Slate 50
 
-      // Helper: Format Currency (With decimals and proper alignment)
       const fC = (num: any) => {
-  const val = Number(num) || 0;
-  return `Rs. ${val.toFixed(2)}`;
-};
+        const val = Number(num) || 0;
+        return `Rs. ${val.toLocaleString('en-IN', { minimumFractionDigits: 2 })}`;
+      };
 
-      // 1. Header with Background
-      doc.setFillColor(...primaryColor);
-      doc.rect(0, 0, pageWidth, 50, 'F');
+      // 1. Header with subtle accent
+      doc.setFillColor(lightGray[0], lightGray[1], lightGray[2]);
+      doc.rect(0, 0, pageWidth, 45, 'F');
+      doc.setDrawColor(accentColor[0], accentColor[1], accentColor[2]);
+      doc.setLineWidth(1.5);
+      doc.line(0, 0, pageWidth, 0);
 
-      // Logo
-      doc.setTextColor(255, 255, 255);
-      doc.setFontSize(26);
+      // Brand Logo/Name
+      doc.setTextColor(primaryColor[0], primaryColor[1], primaryColor[2]);
+      doc.setFontSize(24);
       doc.setFont('helvetica', 'bold');
-      doc.text('LibStack', 20, 30);
-      doc.setFontSize(9);
-      doc.setFont('helvetica', 'normal');
-      doc.text('Professional Library Management SaaS', 20, 38);
-
-      // Invoice Title
-      doc.setFontSize(28);
-      doc.setFont('helvetica', 'bold');
-      doc.text('INVOICE', pageWidth - 20, 35, { align: 'right' });
-
-      // 2. Invoice Meta Info Row (Simplified border style)
-      doc.setDrawColor(226, 232, 240);
-      doc.setLineWidth(0.1);
-      doc.line(20, 60, pageWidth - 20, 60);
-      doc.line(20, 90, pageWidth - 20, 90);
-      
-      doc.setTextColor(...primaryColor);
+      doc.text('LibStack', 20, 25);
       doc.setFontSize(8);
       doc.setFont('helvetica', 'normal');
-      
-      const metaY = 72;
-      const colW = (pageWidth - 40) / 4;
-      
-      // Col 1
-      doc.text('INVOICE #', 25, metaY);
+      doc.setTextColor(grayColor[0], grayColor[1], grayColor[2]);
+      doc.text('PREMIUM LIBRARY SaaS PLATFORM', 20, 32);
+
+      // Invoice Title & Status
+      doc.setTextColor(primaryColor[0], primaryColor[1], primaryColor[2]);
+      doc.setFontSize(10);
       doc.setFont('helvetica', 'bold');
-      doc.text(`${invoice.invoiceNumber || invoice.id.slice(0, 8).toUpperCase()}`, 25, metaY + 6);
+      doc.text('INVOICE', pageWidth - 20, 20, { align: 'right' });
       
-      // Col 2
-      doc.setFont('helvetica', 'normal');
-      doc.text('DATE', 25 + colW, metaY);
-      doc.setFont('helvetica', 'bold');
-      doc.text(`${format(invoice.createdAt?.toDate ? invoice.createdAt.toDate() : new Date(), 'dd MMM yyyy')}`, 25 + colW, metaY + 6);
-      
-      // Col 3
-      doc.setFont('helvetica', 'normal');
-      doc.text('BILLING MONTH', 25 + colW * 2, metaY);
-      doc.setFont('helvetica', 'bold');
-      doc.text(`${invoice.billingMonth}`, 25 + colW * 2, metaY + 6);
-      
-      // Col 4 (Status)
-      doc.setFont('helvetica', 'normal');
-      doc.text('STATUS', pageWidth - 25, metaY, { align: 'right' });
       const status = (invoice.status || 'pending').toUpperCase();
       if (status === 'PAID') doc.setTextColor(22, 163, 74);
       else if (status === 'PENDING') doc.setTextColor(234, 179, 8);
       else doc.setTextColor(220, 38, 38);
-      doc.setFont('helvetica', 'bold');
-      doc.text(status, pageWidth - 25, metaY + 6, { align: 'right' });
-
-      // 3. Bill To / Bill From Sections
-      doc.setTextColor(...primaryColor);
-      const sectionY = 105;
       
-      // Bill From
+      doc.setFontSize(14);
+      doc.text(status, pageWidth - 20, 30, { align: 'right' });
+
+      // 2. Info Grid
+      doc.setDrawColor(226, 232, 240);
+      doc.setLineWidth(0.1);
+      doc.line(20, 55, pageWidth - 20, 55);
+      doc.line(20, 85, pageWidth - 20, 85);
+
+      doc.setTextColor(grayColor[0], grayColor[1], grayColor[2]);
+      doc.setFontSize(7);
+      doc.setFont('helvetica', 'bold');
+      
+      const gridY = 65;
+      const colW = (pageWidth - 40) / 4;
+
+      doc.text('INVOICE NUMBER', 25, gridY);
+      doc.text('BILLING PERIOD', 25 + colW, gridY);
+      doc.text('DATE ISSUED', 25 + colW * 2, gridY);
+      doc.text('GSTIN', 25 + colW * 3, gridY);
+
+      doc.setTextColor(primaryColor[0], primaryColor[1], primaryColor[2]);
+      doc.setFontSize(9);
+      doc.text(`#${invoice.invoiceNumber || invoice.id.slice(0, 8).toUpperCase()}`, 25, gridY + 6);
+      doc.text(`${invoice.billingMonth}`, 25 + colW, gridY + 6);
+      doc.text(`${format(new Date(), 'dd MMM yyyy')}`, 25 + colW * 2, gridY + 6);
+      doc.text(`${library.gstNumber || 'N/A'}`, 25 + colW * 3, gridY + 6);
+
+      // 3. Billing Parties
+      const partyY = 105;
+      doc.setTextColor(primaryColor[0], primaryColor[1], primaryColor[2]);
       doc.setFontSize(10);
       doc.setFont('helvetica', 'bold');
-      doc.text('BILL FROM', 20, sectionY);
-      doc.setDrawColor(...accentColor);
-      doc.setLineWidth(0.5);
-      doc.line(20, sectionY + 2, 40, sectionY + 2);
-      
-      doc.setFontSize(9);
-      doc.text('LibStack Platform Services', 20, sectionY + 10);
-      doc.setFont('helvetica', 'normal');
-      doc.setFontSize(8);
-      doc.setTextColor(...grayColor);
-      doc.text('New Delhi, India', 20, sectionY + 16);
-      doc.text('Email: billing@libstack.in', 20, sectionY + 22);
+      doc.text('BILLED TO', 20, partyY);
+      doc.text('PLATFORM PROVIDER', 120, partyY);
 
-      // Bill To
-      doc.setTextColor(...primaryColor);
-      doc.setFontSize(10);
+      doc.setFontSize(9);
+      doc.setFont('helvetica', 'normal');
+      doc.setTextColor(grayColor[0], grayColor[1], grayColor[2]);
+      
+      // Client
       doc.setFont('helvetica', 'bold');
-      doc.text('BILL TO', 110, sectionY);
-      doc.line(110, sectionY + 2, 130, sectionY + 2);
-      
-      doc.setFontSize(9);
-      doc.text(`${library.name}`, 110, sectionY + 10);
+      doc.setTextColor(primaryColor[0], primaryColor[1], primaryColor[2]);
+      doc.text(library.name, 20, partyY + 8);
       doc.setFont('helvetica', 'normal');
+      doc.setTextColor(grayColor[0], grayColor[1], grayColor[2]);
       doc.setFontSize(8);
-      doc.setTextColor(...grayColor);
-      doc.text(`Owner: ${library.ownerName || 'N/A'}`, 110, sectionY + 16);
-      doc.text(`Email: ${library.ownerEmail || 'N/A'}`, 110, sectionY + 22);
-      doc.text(`Address: ${library.address || 'N/A'}`, 110, sectionY + 28, { maxWidth: 80 });
-      doc.text(`GSTIN: ${library.gstNumber || 'N/A'}`, 110, sectionY + 42);
+      doc.text(`Owner: ${library.ownerName || 'N/A'}`, 20, partyY + 14);
+      doc.text(library.address || 'Address not available', 20, partyY + 20, { maxWidth: 80 });
 
-      // 4. Itemized Table
+      // Provider
+      doc.setFont('helvetica', 'bold');
+      doc.setTextColor(primaryColor[0], primaryColor[1], primaryColor[2]);
+      doc.text('LibStack Services Ltd.', 120, partyY + 8);
+      doc.setFont('helvetica', 'normal');
+      doc.setTextColor(grayColor[0], grayColor[1], grayColor[2]);
+      doc.setFontSize(8);
+      doc.text('Sector 5, Noida, UP, 201301', 120, partyY + 14);
+      doc.text('Email: support@libstack.in', 120, partyY + 20);
+
+      // 4. Charges Table
       autoTable(doc, {
-        startY: 155,
-        head: [['Description', 'Quantity', 'Rate', 'Amount']],
+        startY: 145,
+        head: [['SERVICE DESCRIPTION', 'QTY', 'UNIT PRICE', 'AMOUNT']],
         body: [
           [
-            `Platform Subscription (${invoice.billingMonth})`,
-            `${invoice.activeStudentCount} Students`,
+            { content: `Platform Access - ${invoice.billingMonth}\nFull dashboard access, student management, and cloud syncing for your library network.`, styles: { halign: 'left' } },
+            `${Number(invoice.activeStudentCount || 0).toFixed(2)}`,
             fC(invoice.costPerStudent),
             fC(invoice.totalAmount)
           ],
           [
-            'Library Capacity Management',
-            `${library.totalSeats} Total Seats`,
+            'Premium Support & Maintenance',
+            '1',
             'Included',
             fC(0)
           ]
         ],
-        theme: 'striped',
+        theme: 'plain',
         headStyles: { 
-          fillColor: primaryColor, 
-          textColor: [255, 255, 255], 
+          fillColor: [248, 250, 252], 
+          textColor: grayColor, 
           fontStyle: 'bold',
-          halign: 'left',
-          fontSize: 9
+          fontSize: 7,
+          cellPadding: 5
         },
         bodyStyles: {
           fontSize: 8,
-          textColor: primaryColor
+          textColor: primaryColor,
+          cellPadding: 5
         },
         columnStyles: {
-          1: { halign: 'left' },
+          0: { cellWidth: 90 },
+          1: { halign: 'center' },
           2: { halign: 'right' },
-          3: { halign: 'right' }
+          3: { halign: 'right', fontStyle: 'bold' }
         },
         margin: { left: 20, right: 20 }
       });
 
       let finalY = (doc as any).lastAutoTable.finalY + 10;
 
-      // 5. Calculations Summary
-      const summaryX = pageWidth - 90;
-      doc.setFontSize(9);
-      doc.setFont('helvetica', 'normal');
-      doc.setTextColor(...grayColor);
-      
-      doc.text('Subtotal:', summaryX, finalY);
-      doc.setTextColor(...primaryColor);
-      doc.text(fC(invoice.totalAmount), pageWidth - 20, finalY, { align: 'right' });
-      
-      finalY += 7;
-      doc.setTextColor(...grayColor);
-      doc.text(`Discount (${library.discountType === 'percent' ? library.discountValue + '%' : 'Flat'}):`, summaryX, finalY);
-      doc.setTextColor(220, 38, 38);
-      doc.text(`- ${fC(invoice.discountAmount)}`, pageWidth - 20, finalY, { align: 'right' });
-      
-      finalY += 7;
-      doc.setTextColor(...grayColor);
-      doc.text(`GST (${invoice.gstPercentage || 0}%):`, summaryX, finalY);
-      doc.setTextColor(...primaryColor);
-      doc.text(fC(invoice.gstAmount), pageWidth - 20, finalY, { align: 'right' });
+      // 5. Totals with prominent highlight
+      const summaryX = pageWidth - 80;
+      doc.setDrawColor(241, 245, 249);
+      doc.line(summaryX, finalY, pageWidth - 20, finalY);
+      finalY += 8;
 
-      // Total Box
-      finalY += 5;
-      doc.setFillColor(...primaryColor);
-      doc.rect(summaryX - 5, finalY, 75, 12, 'F');
-      doc.setTextColor(255, 255, 255);
-      doc.setFont('helvetica', 'bold');
-      doc.setFontSize(11);
-      doc.text('GRAND TOTAL', summaryX, finalY + 8);
-      doc.text(fC(invoice.finalAmount), pageWidth - 30, finalY + 8, { align: 'right' });
+      const addSummaryRow = (label: string, value: string, isTotal = false) => {
+        doc.setFontSize(isTotal ? 10 : 8);
+        doc.setFont('helvetica', isTotal ? 'bold' : 'normal');
+        doc.setTextColor(isTotal ? primaryColor[0] : grayColor[0], isTotal ? primaryColor[1] : grayColor[1], isTotal ? primaryColor[2] : grayColor[2]);
+        doc.text(label, summaryX, finalY);
+        doc.text(value, pageWidth - 20, finalY, { align: 'right' });
+        finalY += isTotal ? 12 : 7;
+      };
 
-      // 6. Terms & Notes (Updated as requested)
-      doc.setTextColor(...primaryColor);
-      let bottomY = finalY + 30;
-      
-      if (bottomY > pageHeight - 60) {
-        doc.addPage();
-        bottomY = 20;
+      addSummaryRow('Subtotal', fC(invoice.totalAmount));
+      if (invoice.discountAmount > 0) {
+        doc.setTextColor(220, 38, 38);
+        addSummaryRow(`Discount (${library.discountType === 'percent' ? library.discountValue + '%' : 'Flat'})`, `- ${fC(invoice.discountAmount)}`);
+      }
+      if (invoice.gstAmount && invoice.gstAmount > 0) {
+        addSummaryRow(`GST (${invoice.gstPercentage || 18}%)`, fC(invoice.gstAmount));
       }
 
+      // Grand Total Highlight
+      const topMargin = 8;
+      doc.setFillColor(primaryColor[0], primaryColor[1], primaryColor[2]);
+      doc.roundedRect(summaryX - 5, finalY - 7, 65, 14, 2, 2, 'F');
+      doc.setTextColor(255, 255, 255);
       doc.setFontSize(10);
       doc.setFont('helvetica', 'bold');
-      doc.text('TERMS & NOTES', 20, bottomY);
-      doc.setDrawColor(...accentColor);
-      doc.line(20, bottomY + 2, 50, bottomY + 2);
-      
-      doc.setFontSize(8);
-      doc.setFont('helvetica', 'normal');
-      doc.setTextColor(...grayColor);
-      doc.text('1. Please quote Invoice Number in all payments.', 20, bottomY + 10);
-      doc.text('2. Payment must be completed within 7 days from the invoice date.', 20, bottomY + 15);
-      doc.text('3. Payments received from the 8th day onward will be treated as late payments.', 20, bottomY + 20);
-      doc.text('4. Late payments may attract a surcharge of 2%.', 20, bottomY + 25);
-      
-      doc.setTextColor(220, 38, 38);
-      doc.setFont('helvetica', 'bold');
-      doc.text('IMPORTANT: Library services may be suspended if payment is still pending after the 7-day grace period.', 20, bottomY + 35);
+      doc.text('TOTAL PAYABLE', summaryX, finalY + 2);
+      doc.text(fC(invoice.finalAmount), pageWidth - 25, finalY + 2, { align: 'right' });
 
-      // 7. Footer
-      doc.setTextColor(...grayColor);
-      doc.setFontSize(9);
-      doc.setFont('helvetica', 'bold');
-      doc.text('Thank You for Using LibStack SaaS', pageWidth / 2, pageHeight - 20, { align: 'center' });
+      // 6. Footer
+      const footerY = doc.internal.pageSize.height - 30;
+      doc.setDrawColor(241, 245, 249);
+      doc.line(20, footerY, pageWidth - 20, footerY);
       
       doc.setFontSize(7);
       doc.setFont('helvetica', 'normal');
-      doc.text(`Generated on: ${format(new Date(), 'dd/MM/yyyy HH:mm:ss')} | System Generated Invoice | Page 1 of 1`, pageWidth / 2, pageHeight - 15, { align: 'center' });
+      doc.setTextColor(grayColor[0], grayColor[1], grayColor[2]);
+      doc.text('This is a computer generated invoice and does not require a physical signature.', pageWidth / 2, footerY + 8, { align: 'center' });
+      doc.setFont('helvetica', 'bold');
+      doc.text('Thank you for your business!', pageWidth / 2, footerY + 14, { align: 'center' });
 
-      // Save PDF
-      const fileName = `Invoice_${library.name.replace(/\s+/g, '_')}_${invoice.billingMonth.replace(/\s+/g, '_')}.pdf`;
-      doc.save(fileName);
-      toast.success('Invoice downloaded successfully!');
-    } catch (e: any) {
-      console.error("PDF Download error:", e);
-      toast.error('Failed to generate PDF: ' + e.message);
+      doc.save(`Invoice_${library.name.replace(/\s+/g, '_')}_${invoice.billingMonth.replace(/\s+/g, '_')}.pdf`);
+      toast.success('Invoice downloaded successfully');
+    } catch (err) {
+      console.error(err);
+      toast.error('Could not generate PDF');
     }
   };
 
-  const filteredLibraries = libraries.filter(l => 
-    l.name.toLowerCase().includes(search.toLowerCase()) || 
-    l.address.toLowerCase().includes(search.toLowerCase())
-  );
+  const handleDownloadDummyBill = () => {
+    const dummyInvoice = {
+      id: 'dummy-invoice-id',
+      billingMonth: format(new Date(), 'MMMM yyyy'),
+      activeStudentCount: 150,
+      costPerStudent: 2,
+      totalAmount: 300, // 150 students * Rs 2
+      discountAmount: 50,
+      finalAmount: 250,
+      status: 'paid',
+      invoiceNumber: 'DUMMY-IN',
+      createdAt: new Date(),
+      dueDate: new Date(),
+    };
+    
+    const dummyLibrary = {
+      id: 'dummy-library-id',
+      name: 'Sample Royal Library',
+      ownerName: 'Jane Doe',
+      ownerEmail: 'jane@samplelibrary.com',
+      ownerPhone: '+919876543210',
+      address: '123 Elite Knowledge Street, Jaipur, Rajasthan',
+      accountStatus: 'active',
+      billingMode: 'paid',
+      gstNumber: 'N/A'
+    };
+    
+    downloadInvoicePDF(dummyInvoice as any, dummyLibrary as any);
+  };
+
+  const filteredLibraries = libraries.filter(l => {
+    const q = search.toLowerCase().trim();
+    if (!q) return true;
+    const nameMatch = l.name && l.name.toLowerCase().includes(q);
+    const addressMatch = l.address && l.address.toLowerCase().includes(q);
+    const ownerNameMatch = l.ownerName && l.ownerName.toLowerCase().includes(q);
+    const ownerEmailMatch = l.ownerEmail && l.ownerEmail.toLowerCase().includes(q);
+    const ownerPhoneMatch = l.ownerPhone && l.ownerPhone.includes(q);
+    return !!(nameMatch || addressMatch || ownerNameMatch || ownerEmailMatch || ownerPhoneMatch);
+  });
 
   const totalActiveStudents = students.length;
   const activeLibrariesCount = libraries.filter(l => l.subscriptionStatus === 'active' || l.accountStatus === 'active' || l.isActive).length;
@@ -1331,7 +1585,7 @@ export function SuperAdminDashboard({ user, activeView: propActiveView = 'dashbo
               <CardContent className="p-6">
                 <div className="flex justify-between items-start mb-6">
                   <div>
-                    <p className="text-[10px] uppercase font-bold text-slate-400 tracking-widest mb-1">Current Subscription</p>
+                    <p className="text-[10px] uppercase font-bold text-slate-400 tracking-normal mb-1">Current Subscription</p>
                     <div className="flex items-center gap-2">
                       <Badge className={cn(
                         "rounded-full px-4 py-1 text-xs font-black uppercase border-none shadow-sm",
@@ -1350,7 +1604,7 @@ export function SuperAdminDashboard({ user, activeView: propActiveView = 'dashbo
                     </div>
                   </div>
                   <div className="text-right">
-                    <p className="text-[10px] uppercase font-bold text-slate-400 tracking-widest mb-1">Outstanding</p>
+                    <p className="text-[10px] uppercase font-bold text-slate-400 tracking-normal mb-1">Outstanding</p>
                     <p className="text-2xl font-black text-slate-900">₹{(lib.totalOutstanding || 0).toLocaleString()}</p>
                   </div>
                 </div>
@@ -1386,7 +1640,7 @@ export function SuperAdminDashboard({ user, activeView: propActiveView = 'dashbo
                 <h3 className="text-sm font-black text-slate-900 uppercase tracking-wider flex items-center gap-2">
                   <Building2 size={16} className="text-primary" /> Library Information
                 </h3>
-                <div className="space-y-3 bg-slate-50 p-4 rounded-2xl border border-slate-100">
+                <div className="space-y-3 bg-slate-50 p-4 rounded-1xl border border-slate-100">
                   <DetailItem label="Address" value={lib.address} />
                   <DetailItem label="GST Number" value={lib.gstNumber || 'N/A'} />
                   <DetailItem label="Created At" value={format(safeGetDate(lib.createdAt) || new Date(), 'dd MMM yyyy')} />
@@ -1397,7 +1651,7 @@ export function SuperAdminDashboard({ user, activeView: propActiveView = 'dashbo
                 <h3 className="text-sm font-black text-slate-900 uppercase tracking-wider flex items-center gap-2">
                   <User size={16} className="text-primary" /> Owner Details
                 </h3>
-                <div className="space-y-3 bg-slate-50 p-4 rounded-2xl border border-slate-100">
+                <div className="space-y-3 bg-slate-50 p-4 rounded-1xl border border-slate-100">
                   <DetailItem label="Name" value={lib.ownerName || 'N/A'} />
                   <DetailItem label="Email" value={lib.ownerEmail || 'N/A'} />
                   <DetailItem label="Phone" value={lib.ownerPhone || 'N/A'} />
@@ -1416,12 +1670,17 @@ export function SuperAdminDashboard({ user, activeView: propActiveView = 'dashbo
                 <h3 className="text-sm font-black text-slate-900 uppercase tracking-wider flex items-center gap-2">
                   <History size={16} className="text-primary" /> Billing Timeline
                 </h3>
-                <Button variant="outline" size="sm" className="h-8 rounded-xl font-bold gap-2" onClick={() => generateInvoice(lib, format(new Date(), 'MMMM yyyy'), true)}>
-                  <RefreshCcw size={14} /> Force Gen
-                </Button>
+                <div className="flex gap-2">
+                  <Button variant="outline" size="sm" className="h-8 rounded-xl font-bold gap-2 border-dashed border-primary text-primary hover:bg-primary/5" onClick={handleDownloadDummyBill}>
+                    <FileText size={14} /> Dummy Bill Sample
+                  </Button>
+                  <Button variant="outline" size="sm" className="h-8 rounded-xl font-bold gap-2" onClick={() => generateInvoice(lib, format(new Date(), 'MMMM yyyy'), true)}>
+                    <RefreshCcw size={14} /> Force Gen
+                  </Button>
+                </div>
               </div>
               
-              <div className="border border-slate-100 rounded-2xl overflow-hidden shadow-sm">
+              <div className="border border-slate-100 rounded-1xl overflow-hidden shadow-sm">
                 <Table>
                   <TableHeader className="bg-slate-50">
                     <TableRow>
@@ -1455,8 +1714,8 @@ export function SuperAdminDashboard({ user, activeView: propActiveView = 'dashbo
                           </TableCell>
                           <TableCell className="text-right">
                              <div className="flex items-center justify-end gap-1">
-                               <Button variant="ghost" size="icon" className="h-7 w-7 rounded-lg" onClick={() => downloadInvoicePDF(inv, lib)}>
-                                 <Download size={12} />
+                               <Button variant="ghost" size="icon" className="h-7 w-7 rounded-lg" onClick={() => setViewingInvoice({ invoice: inv, library: lib })}>
+                                 <EyeIcon size={12} />
                                </Button>
                                <Button variant="ghost" size="icon" className="h-7 w-7 rounded-lg" onClick={() => toggleInvoiceStatus(inv.id, inv.status)}>
                                  <CheckCircle2 size={12} className={inv.status === 'paid' ? 'text-green-500' : 'text-slate-300'} />
@@ -1522,7 +1781,7 @@ export function SuperAdminDashboard({ user, activeView: propActiveView = 'dashbo
     <div className="fixed inset-0 z-[100] flex items-center justify-center bg-white/80 backdrop-blur-sm">
       <div className="flex flex-col items-center gap-4">
         <Loader2 className="h-12 w-12 text-primary animate-spin" />
-        <p className="text-sm font-bold text-slate-600 animate-pulse uppercase tracking-widest">Loading Settings...</p>
+        <p className="text-sm font-bold text-slate-600 animate-pulse uppercase tracking-normal">Loading Settings...</p>
       </div>
     </div>
   );
@@ -1536,6 +1795,226 @@ export function SuperAdminDashboard({ user, activeView: propActiveView = 'dashbo
   });
 
   const renderMainContent = () => {
+    if (activeView === 'approvals') {
+      const filteredPending = pendingUsers.filter(u => {
+        const queryStr = search.toLowerCase().trim();
+        if (!queryStr) return true;
+        const libName = u.registrationDetails?.libraryName || '';
+        const phone = u.registrationDetails?.phone || '';
+        const email = u.email || '';
+        const name = u.name || '';
+        return (
+          email.toLowerCase().includes(queryStr) ||
+          libName.toLowerCase().includes(queryStr) ||
+          phone.toLowerCase().includes(queryStr) ||
+          name.toLowerCase().includes(queryStr)
+        );
+      });
+
+      return (
+        <div className="space-y-6">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 bg-white p-6 rounded-1xl border border-slate-100 shadow-sm">
+            <div>
+              <h2 className="text-2xl font-black tracking-tight text-slate-900 flex items-center gap-2">
+                <Clock className="h-6 w-6 text-amber-500" /> New Registrations & Admin Approvals
+              </h2>
+              <p className="text-sm text-slate-500 mt-1">
+                Review, accept, or reject new library registration requests submitted by library owners.
+              </p>
+            </div>
+            <div className="flex items-center gap-2">
+              <Badge className="bg-amber-100 text-amber-800 border-amber-200 font-bold px-3 py-1.5 text-xs rounded-full">
+                {pendingUsers.length} Pending Approval{pendingUsers.length === 1 ? '' : 's'}
+              </Badge>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-3">
+            <div className="relative flex-1">
+              <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400" />
+              <Input 
+                placeholder="Search by library name, owner, email, or phone..." 
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                className="pl-10 h-11 rounded-xl border-slate-200 focus:border-primary focus:ring-primary/20 bg-white"
+              />
+            </div>
+          </div>
+
+          {filteredPending.length === 0 ? (
+            <Card className="border-none shadow-md bg-white p-12 text-center rounded-1xl">
+              <div className="max-w-md mx-auto space-y-3">
+                <div className="h-16 w-16 bg-emerald-50 rounded-full flex items-center justify-center mx-auto text-emerald-600">
+                  <CheckCircle2 className="h-8 w-8" />
+                </div>
+                <h3 className="text-lg font-bold text-slate-900">No Pending Registration Requests</h3>
+                <p className="text-sm text-slate-500">
+                  {search ? 'No pending registration request matches your search query.' : 'All new library admin registration requests have been reviewed and accepted or processed.'}
+                </p>
+                {search && (
+                  <Button variant="outline" size="sm" onClick={() => setSearch('')} className="rounded-xl font-semibold cursor-pointer">
+                    Clear Search
+                  </Button>
+                )}
+              </div>
+            </Card>
+          ) : (
+            <Card className="border-none shadow-xl bg-white overflow-hidden rounded-1xl">
+              <CardHeader className="bg-slate-50/50 border-b border-slate-100 px-6 py-4">
+                <CardTitle className="text-base font-bold text-slate-900 flex items-center justify-between">
+                  <span>Pending Requests ({filteredPending.length})</span>
+                </CardTitle>
+              </CardHeader>
+              <CardContent className="p-0">
+                {/* Desktop Table View */}
+                <div className="hidden lg:block overflow-x-auto">
+                  <Table>
+                    <TableHeader className="bg-slate-50/80">
+                      <TableRow>
+                        <TableHead className="font-bold">Library & Owner</TableHead>
+                        <TableHead className="font-bold">Contact Details</TableHead>
+                        <TableHead className="font-bold">GST Number</TableHead>
+                        <TableHead className="font-bold">Requested Date</TableHead>
+                        <TableHead className="font-bold text-right">Action</TableHead>
+                      </TableRow>
+                    </TableHeader>
+                    <TableBody>
+                      {filteredPending.map(u => (
+                        <TableRow key={u.uid} className="hover:bg-amber-50/30 transition-colors">
+                          <TableCell>
+                            <div className="font-bold text-slate-900 text-base">{u.registrationDetails?.libraryName || 'New Library'}</div>
+                            <div className="text-xs text-slate-500 flex items-center gap-1 mt-0.5">
+                              <User className="h-3 w-3 text-slate-400" /> Owner: <span className="font-medium text-slate-700">{u.name || 'Admin'}</span>
+                            </div>
+                          </TableCell>
+                          <TableCell>
+                            <div className="font-semibold text-slate-800 text-sm">{u.email}</div>
+                            {u.registrationDetails?.phone && (
+                              <div className="text-xs text-slate-500 flex items-center gap-1 mt-0.5">
+                                <Phone className="h-3 w-3 text-slate-400" /> {u.registrationDetails.phone}
+                              </div>
+                            )}
+                          </TableCell>
+                          <TableCell className="text-xs font-mono text-slate-600">
+                            {u.registrationDetails?.gstNumber || 'N/A'}
+                          </TableCell>
+                          <TableCell className="text-xs text-slate-600">
+                            {u.registrationDetails?.createdAt
+                              ? (typeof u.registrationDetails.createdAt === 'string'
+                                ? new Date(u.registrationDetails.createdAt).toLocaleDateString()
+                                : u.registrationDetails.createdAt?.toDate?.()?.toLocaleDateString() || 'N/A')
+                              : 'N/A'}
+                          </TableCell>
+                          <TableCell className="text-right">
+                            <div className="flex items-center justify-end gap-2">
+                              <Button 
+                                size="sm" 
+                                onClick={() => handleApproveAdmin(u.uid, u)} 
+                                className="rounded-xl font-bold bg-emerald-600 hover:bg-emerald-700 text-white shadow-sm gap-1 cursor-pointer"
+                                disabled={processingAdminUid === u.uid}
+                              >
+                                {processingAdminUid === u.uid ? (
+                                  <>
+                                    <Loader2 className="h-3.5 w-3.5 animate-spin" /> Approving...
+                                  </>
+                                ) : (
+                                  <>
+                                    <Check className="h-3.5 w-3.5" /> Accept & Create Library
+                                  </>
+                                )}
+                              </Button>
+                              <Button 
+                                size="sm" 
+                                variant="destructive" 
+                                onClick={() => setAdminToReject(u.uid)} 
+                                className="rounded-xl font-bold gap-1 cursor-pointer"
+                                disabled={processingAdminUid === u.uid}
+                              >
+                                <X className="h-3.5 w-3.5" /> Reject
+                              </Button>
+                            </div>
+                          </TableCell>
+                        </TableRow>
+                      ))}
+                    </TableBody>
+                  </Table>
+                </div>
+
+                {/* Mobile Cards View */}
+                <div className="lg:hidden p-4 space-y-4">
+                  {filteredPending.map(u => (
+                    <div key={u.uid} className="border border-slate-200 rounded-1xl p-4 bg-white shadow-sm space-y-3">
+                      <div className="flex items-start justify-between">
+                        <div>
+                          <h4 className="font-bold text-slate-900 text-base">{u.registrationDetails?.libraryName || 'New Library'}</h4>
+                          <p className="text-xs text-slate-600 font-medium mt-0.5">Owner: {u.name || 'Admin'}</p>
+                        </div>
+                        <Badge className="bg-amber-100 text-amber-800 border-amber-200 font-bold text-[10px]">
+                          Pending
+                        </Badge>
+                      </div>
+
+                      <div className="text-xs space-y-1.5 bg-slate-50 p-3 rounded-xl border border-slate-100">
+                        <div className="flex items-center justify-between text-slate-600">
+                          <span>Email:</span> <span className="font-semibold text-slate-900">{u.email}</span>
+                        </div>
+                        {u.registrationDetails?.phone && (
+                          <div className="flex items-center justify-between text-slate-600">
+                            <span>Phone:</span> <span className="font-semibold text-slate-900">{u.registrationDetails.phone}</span>
+                          </div>
+                        )}
+                        {u.registrationDetails?.gstNumber && (
+                          <div className="flex items-center justify-between text-slate-600">
+                            <span>GST No:</span> <span className="font-mono text-slate-900">{u.registrationDetails.gstNumber}</span>
+                          </div>
+                        )}
+                        <div className="flex items-center justify-between text-slate-500 pt-1 border-t border-slate-200/60">
+                          <span>Requested At:</span> 
+                          <span>
+                            {u.registrationDetails?.createdAt
+                              ? (typeof u.registrationDetails.createdAt === 'string'
+                                ? new Date(u.registrationDetails.createdAt).toLocaleDateString()
+                                : u.registrationDetails.createdAt?.toDate?.()?.toLocaleDateString() || 'N/A')
+                              : 'N/A'}
+                          </span>
+                        </div>
+                      </div>
+
+                      <div className="flex gap-2 pt-1">
+                        <Button 
+                          size="sm" 
+                          onClick={() => handleApproveAdmin(u.uid, u)} 
+                          className="flex-1 rounded-xl font-bold bg-emerald-600 hover:bg-emerald-700 text-white gap-1 cursor-pointer"
+                          disabled={processingAdminUid === u.uid}
+                        >
+                          {processingAdminUid === u.uid ? (
+                            <Loader2 className="h-4 w-4 animate-spin" />
+                          ) : (
+                            <>
+                              <Check className="h-4 w-4" /> Accept
+                            </>
+                          )}
+                        </Button>
+                        <Button 
+                          size="sm" 
+                          variant="destructive" 
+                          onClick={() => setAdminToReject(u.uid)} 
+                          className="flex-1 rounded-xl font-bold gap-1 cursor-pointer"
+                          disabled={processingAdminUid === u.uid}
+                        >
+                          <X className="h-4 w-4" /> Reject
+                        </Button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </CardContent>
+            </Card>
+          )}
+        </div>
+      );
+    }
+
     if (activeView === 'billing') {
       const filteredInvoices = invoices.filter(inv => 
         (selectedLibId === 'all' || inv.libraryId === selectedLibId) &&
@@ -1561,7 +2040,7 @@ export function SuperAdminDashboard({ user, activeView: propActiveView = 'dashbo
                     const lib = libraries.find(l => l.id === req.libraryId);
                     const inv = invoices.find(i => i.id === req.invoiceId);
                     return (
-                      <div key={req.id} className="bg-white p-4 rounded-2xl border border-amber-200 flex flex-col md:flex-row justify-between items-start md:items-center gap-4">
+                      <div key={req.id} className="bg-white p-4 rounded-1xl border border-amber-200 flex flex-col md:flex-row justify-between items-start md:items-center gap-4">
                         <div>
                           <div className="flex items-center gap-2 mb-1">
                             <span className="font-bold text-slate-900">{lib?.name || 'Unknown'}</span>
@@ -1609,7 +2088,7 @@ export function SuperAdminDashboard({ user, activeView: propActiveView = 'dashbo
               </div>
               
               <div className="flex flex-wrap gap-2">
-                <Select value={selectedLibId} onValueChange={setSelectedLibId}>
+                <Select value={selectedLibId} onValueChange={(v: any) => setSelectedLibId(v)}>
                   <SelectTrigger className="w-[180px] rounded-xl">
                     <SelectValue placeholder="Select Library" />
                   </SelectTrigger>
@@ -1621,7 +2100,7 @@ export function SuperAdminDashboard({ user, activeView: propActiveView = 'dashbo
                   </SelectContent>
                 </Select>
 
-                <Select value={selectedMonth} onValueChange={setSelectedMonth}>
+                <Select value={selectedMonth} onValueChange={(v: any) => setSelectedMonth(v)}>
                   <SelectTrigger className="w-[180px] rounded-xl">
                     <SelectValue placeholder="Select Month" />
                   </SelectTrigger>
@@ -1631,6 +2110,14 @@ export function SuperAdminDashboard({ user, activeView: propActiveView = 'dashbo
                     ))}
                   </SelectContent>
                 </Select>
+
+                <Button 
+                  variant="outline" 
+                  className="gap-2 rounded-xl h-10 px-4 font-bold border-dashed border-primary text-primary hover:bg-primary/5 flex items-center"
+                  onClick={handleDownloadDummyBill}
+                >
+                  <FileText size={16} /> Dummy Bill Sample
+                </Button>
               </div>
             </div>
           </CardHeader>
@@ -1680,8 +2167,8 @@ export function SuperAdminDashboard({ user, activeView: propActiveView = 'dashbo
                           </Badge>
                         </TableCell>
                         <TableCell className="text-right space-x-1">
-                          <Button variant="ghost" size="icon" className="h-8 w-8 rounded-xl" onClick={() => lib && downloadInvoicePDF(inv, lib)} title="Download Invoice">
-                            <Download size={14} />
+                          <Button variant="ghost" size="icon" className="h-8 w-8 rounded-xl" onClick={() => lib && setViewingInvoice({ invoice: inv, library: lib })} title="View Invoice">
+                            <EyeIcon size={14} />
                           </Button>
                           <Button variant="ghost" size="icon" className="h-8 w-8 rounded-xl" onClick={() => toggleInvoiceStatus(inv.id, inv.status)} title="Mark as Paid/Pending">
                             <CheckCircle2 size={14} className={inv.status === 'paid' ? 'text-green-500' : 'text-slate-300'} />
@@ -1698,7 +2185,7 @@ export function SuperAdminDashboard({ user, activeView: propActiveView = 'dashbo
               {filteredInvoices.slice((invoicesPage - 1) * invoicesPageSize, invoicesPage * invoicesPageSize).map(inv => {
                 const lib = libraries.find(l => l.id === inv.libraryId);
                 return (
-                  <div key={inv.id} className="p-4 border border-slate-100 rounded-2xl space-y-3">
+                  <div key={inv.id} className="p-4 border border-slate-100 rounded-1xl space-y-3">
                     <div className="flex justify-between items-start">
                       <div>
                         <p className="font-bold text-slate-900">{lib?.name || 'Unknown'}</p>
@@ -1715,8 +2202,8 @@ export function SuperAdminDashboard({ user, activeView: propActiveView = 'dashbo
                     <div className="flex justify-between items-end">
                       <p className="text-lg font-black text-slate-900">₹{inv.finalAmount.toLocaleString()}</p>
                       <div className="flex gap-2">
-                        <Button variant="ghost" size="sm" className="h-8 rounded-xl px-3 text-[10px] font-bold" onClick={() => lib && downloadInvoicePDF(inv, lib)}>
-                          <Download size={12} className="mr-1" /> PDF
+                        <Button variant="ghost" size="sm" className="h-8 rounded-xl px-3 text-[10px] font-bold" onClick={() => lib && setViewingInvoice({ invoice: inv, library: lib })}>
+                          <EyeIcon size={12} className="mr-1" /> View
                         </Button>
                         <Button variant="ghost" size="sm" className="h-8 rounded-xl px-3 text-[10px] font-bold" onClick={() => toggleInvoiceStatus(inv.id, inv.status)}>
                           <CheckCircle2 size={12} className={cn("mr-1", inv.status === 'paid' ? 'text-green-500' : 'text-slate-300')} /> Status
@@ -1754,7 +2241,19 @@ export function SuperAdminDashboard({ user, activeView: propActiveView = 'dashbo
               <CardTitle className="text-lg font-bold">Libraries Management</CardTitle>
               <CardDescription>Detailed management of all library tenants</CardDescription>
             </div>
-            <div className="flex flex-col sm:flex-row gap-2 w-full sm:w-auto">
+            <div className="flex flex-col sm:flex-row gap-2 w-full sm:w-auto items-center">
+              <div className="relative w-full sm:w-[240px]">
+                <Search className="absolute left-2.5 top-2.5 h-4 w-4 text-slate-400" />
+                <Input 
+                  placeholder="Search libraries..." 
+                  className="pl-9 h-10 rounded-xl" 
+                  value={search}
+                  onChange={(e) => {
+                    setSearch(e.target.value);
+                    setLibsPage(1);
+                  }}
+                />
+              </div>
               <Dialog open={isGenModalOpen} onOpenChange={setIsGenModalOpen}>
                 <DialogTrigger render={<Button className="gap-2 rounded-xl h-10 w-full sm:w-auto px-6 font-bold shadow-lg hover:shadow-xl transition-all"><Clock size={20} /> Generate Monthly Bills</Button>} />
                 <DialogContent className="rounded-3xl sm:max-w-[400px]">
@@ -1767,7 +2266,7 @@ export function SuperAdminDashboard({ user, activeView: propActiveView = 'dashbo
                   <div className="space-y-4 py-4">
                     <div className="space-y-2">
                       <Label>Select Billing Month</Label>
-                      <Select value={billingMonthToGen} onValueChange={setBillingMonthToGen}>
+                      <Select value={billingMonthToGen} onValueChange={(v: any) => setBillingMonthToGen(v)}>
                         <SelectTrigger className="rounded-xl">
                           <SelectValue />
                         </SelectTrigger>
@@ -1819,7 +2318,7 @@ export function SuperAdminDashboard({ user, activeView: propActiveView = 'dashbo
                     <div className="space-y-2">
                       <Label>Address</Label>
                       <Input 
-                        value={newLib.address} 
+                        value={newLib.address || ''} 
                         onChange={e => setNewLib({...newLib, address: e.target.value})} 
                         className={cn("rounded-xl", formErrors.address && "border-red-500")}
                       />
@@ -1838,7 +2337,7 @@ export function SuperAdminDashboard({ user, activeView: propActiveView = 'dashbo
                         <Label>Owner Phone</Label>
                         <Input 
                           value={newLib.ownerPhone} 
-                          onChange={e => setNewLib({...newLib, ownerPhone: e.target.value})} 
+                          onChange={e => setNewLib({...newLib, ownerPhone: normalizePhone(e.target.value)})} 
                           className={cn("rounded-xl", formErrors.ownerPhone && "border-red-500")}
                         />
                       </div>
@@ -1867,7 +2366,7 @@ export function SuperAdminDashboard({ user, activeView: propActiveView = 'dashbo
                       </div>
                       <div className="space-y-2">
                         <Label>Billing Mode</Label>
-                        <Select value={newLib.billingMode} onValueChange={v => setNewLib({...newLib, billingMode: v as 'free' | 'paid'})}>
+                        <Select value={newLib.billingMode} onValueChange={(v: any) => setNewLib({...newLib, billingMode: v as 'free' | 'paid'})}>
                           <SelectTrigger className="rounded-xl"><SelectValue /></SelectTrigger>
                           <SelectContent>
                             <SelectItem value="paid">Paid (Standard)</SelectItem>
@@ -1877,7 +2376,7 @@ export function SuperAdminDashboard({ user, activeView: propActiveView = 'dashbo
                       </div>
                       <div className="space-y-2">
                         <Label>Discount Type</Label>
-                        <Select value={newLib.discountType} onValueChange={v => setNewLib({...newLib, discountType: v as 'flat' | 'percent'})}>
+                        <Select value={newLib.discountType} onValueChange={(v: any) => setNewLib({...newLib, discountType: v as 'flat' | 'percent'})}>
                           <SelectTrigger className="rounded-xl"><SelectValue /></SelectTrigger>
                           <SelectContent>
                             <SelectItem value="flat">Flat Cash</SelectItem>
@@ -2002,7 +2501,7 @@ export function SuperAdminDashboard({ user, activeView: propActiveView = 'dashbo
               {/* Mobile Accordion Card View */}
               <div className="lg:hidden space-y-4">
                 {filteredLibraries.slice((libsPage - 1) * libsPageSize, libsPage * libsPageSize).map((lib) => (
-                  <div key={lib.id} className="border border-slate-100 rounded-2xl p-4 bg-white shadow-sm">
+                  <div key={lib.id} className="border border-slate-100 rounded-1xl p-4 bg-white shadow-sm">
                     <div className="flex items-center justify-between cursor-pointer" onClick={() => toggleExpandLibrary(lib.id)}>
                       <div>
                         <div className="font-bold text-slate-900">{lib.name}</div>
@@ -2062,17 +2561,23 @@ export function SuperAdminDashboard({ user, activeView: propActiveView = 'dashbo
                 ))}
               </div>
 
-              {filteredLibraries.length > 0 && (
-                <Pagination
-                  currentPage={libsPage}
-                  totalRecords={filteredLibraries.length}
-                  pageSize={libsPageSize}
-                  onPageChange={setLibsPage}
-                  onPageSizeChange={(sz) => {
-                    setLibsPageSize(sz);
-                    setLibsPage(1);
-                  }}
-                />
+              {libraries.length > 0 && (
+                <div className="mt-8 flex flex-col items-center gap-4">
+                  <p className="text-[10px] font-bold text-slate-400 uppercase tracking-normal">
+                    Showing {libraries.length} libraries
+                  </p>
+                  {hasMoreLibraries && (
+                    <Button 
+                      variant="outline" 
+                      className="rounded-xl font-bold h-10 px-8 border-slate-200 hover:bg-white hover:border-primary hover:text-primary transition-all shadow-sm"
+                      onClick={() => fetchMoreLibraries()}
+                      disabled={isFetchingMore}
+                    >
+                      {isFetchingMore ? <Loader2 className="h-4 w-4 animate-spin mr-2" /> : <RefreshCcw className="h-4 w-4 mr-2" />}
+                      Load More Libraries
+                    </Button>
+                  )}
+                </div>
               )}
           </CardContent>
         </Card>
@@ -2202,7 +2707,7 @@ export function SuperAdminDashboard({ user, activeView: propActiveView = 'dashbo
               <CardTitle className="text-lg font-black text-slate-900 tracking-tight flex items-center gap-2">
                 <Terminal className="text-primary" size={20} /> System Execution Logs
               </CardTitle>
-              <CardDescription className="text-[10px] uppercase font-bold text-slate-400 tracking-widest">Real-time health monitoring & diagnostics</CardDescription>
+              <CardDescription className="text-[10px] uppercase font-bold text-slate-400 tracking-normal">Real-time health monitoring & diagnostics</CardDescription>
             </div>
             <div className="flex items-center gap-2">
                <div className="relative group">
@@ -2235,27 +2740,28 @@ export function SuperAdminDashboard({ user, activeView: propActiveView = 'dashbo
               <Table>
                 <TableHeader className="bg-slate-50/50">
                   <TableRow className="hover:bg-transparent border-slate-100">
-                    <TableHead className="text-[10px] font-bold uppercase tracking-widest text-slate-400 pl-6">Level</TableHead>
-                    <TableHead className="text-[10px] font-bold uppercase tracking-widest text-slate-400">Timestamp</TableHead>
-                    <TableHead className="text-[10px] font-bold uppercase tracking-widest text-slate-400">Source / Library</TableHead>
-                    <TableHead className="text-[10px] font-bold uppercase tracking-widest text-slate-400">Action</TableHead>
-                    <TableHead className="text-[10px] font-bold uppercase tracking-widest text-slate-400 w-full">Message</TableHead>
+                    <TableHead className="text-[10px] font-bold uppercase tracking-normal text-slate-400 pl-6">Level</TableHead>
+                    <TableHead className="text-[10px] font-bold uppercase tracking-normal text-slate-400">Timestamp</TableHead>
+                    <TableHead className="text-[10px] font-bold uppercase tracking-normal text-slate-400">Source / Library</TableHead>
+                    <TableHead className="text-[10px] font-bold uppercase tracking-normal text-slate-400">Action</TableHead>
+                    <TableHead className="text-[10px] font-bold uppercase tracking-normal text-slate-400 w-full">Message</TableHead>
                     <TableHead className="text-right pr-6"></TableHead>
                   </TableRow>
                 </TableHeader>
                 <TableBody>
-                  {filteredLogs.length === 0 ? (
+                  {systemLogs.length === 0 ? (
                     <TableRow>
-                      <TableCell colSpan={6} className="h-32 text-center text-slate-400 italic text-xs">No matching logs found</TableCell>
+                      <TableCell colSpan={6} className="h-32 text-center text-slate-400 italic text-xs">No logs found</TableCell>
                     </TableRow>
                   ) : (
-                    filteredLogs.slice((logsPage - 1) * logsPageSize, logsPage * logsPageSize).map((log) => (
+                    systemLogs.map((log) => (
                       <TableRow key={log.id} className="group hover:bg-slate-50/80 transition-colors border-slate-50 cursor-pointer" onClick={() => setSelectedLog(log)}>
                         <TableCell className="pl-6">
                           <Badge className={cn(
                             "rounded-full px-2 py-0.5 text-[9px] font-black uppercase border-none shadow-sm",
                             log.level === 'error' ? "bg-red-500 text-white" : 
-                            log.level === 'warn' ? "bg-amber-500 text-white" : "bg-blue-500 text-white"
+                            log.level === 'warn' ? "bg-amber-500 text-white" : 
+                            log.level === 'success' ? "bg-green-500 text-white" : "bg-blue-500 text-white"
                           )}>
                             {log.level}
                           </Badge>
@@ -2293,17 +2799,21 @@ export function SuperAdminDashboard({ user, activeView: propActiveView = 'dashbo
               </Table>
             </div>
             
-            <div className="p-4 border-t border-slate-50 bg-slate-50/30">
-               <Pagination 
-                 currentPage={logsPage} 
-                 totalRecords={filteredLogs.length} 
-                 pageSize={logsPageSize} 
-                 onPageChange={setLogsPage}
-                 onPageSizeChange={(sz) => {
-                   setLogsPageSize(sz);
-                   setLogsPage(1);
-                 }}
-               />
+            <div className="p-6 border-t border-slate-50 bg-slate-50/30 flex flex-col items-center gap-4">
+                <p className="text-[10px] font-bold text-slate-400 uppercase tracking-normal">
+                  Showing {systemLogs.length} logs
+                </p>
+                {lastVisibleLog && (
+                  <Button 
+                    variant="outline" 
+                    className="rounded-xl font-bold h-10 px-8 border-slate-200 hover:bg-white hover:border-primary hover:text-primary transition-all shadow-sm"
+                    onClick={() => fetchMoreLogs()}
+                    disabled={isFetchingMore}
+                  >
+                    {isFetchingMore ? <Loader2 className="h-4 w-4 animate-spin mr-2" /> : <RefreshCcw className="h-4 w-4 mr-2" />}
+                    Load More Logs
+                  </Button>
+                )}
             </div>
           </CardContent>
         </Card>
@@ -2325,12 +2835,32 @@ export function SuperAdminDashboard({ user, activeView: propActiveView = 'dashbo
     }
 
     if (activeView === 'students') {
+      const filteredStudents = students.filter(s => {
+        const q = search.toLowerCase().trim();
+        if (!q) return true;
+        const nameMatch = s.name && s.name.toLowerCase().includes(q);
+        const phoneMatch = s.phone && s.phone.includes(q);
+        const emailMatch = s.email && s.email.toLowerCase().includes(q);
+        const libName = getLibraryName(s.libraryId);
+        const libMatch = libName && libName.toLowerCase().includes(q);
+        return !!(nameMatch || phoneMatch || emailMatch || libMatch);
+      });
+
       return (
         <Card className="border-none shadow-xl">
-          <CardHeader className="flex flex-row items-center justify-between">
+          <CardHeader className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
             <div>
               <CardTitle className="text-lg font-bold">Global People Directory</CardTitle>
               <CardDescription>All registered members across all libraries</CardDescription>
+            </div>
+            <div className="relative w-full sm:w-[240px]">
+              <Search className="absolute left-2.5 top-2.5 h-4 w-4 text-slate-400" />
+              <Input 
+                placeholder="Search students..." 
+                className="pl-9 h-10 rounded-xl" 
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+              />
             </div>
           </CardHeader>
           <CardContent>
@@ -2346,24 +2876,30 @@ export function SuperAdminDashboard({ user, activeView: propActiveView = 'dashbo
                     </TableRow>
                   </TableHeader>
                   <TableBody>
-                    {students.slice((studentsPage - 1) * studentsPageSize, studentsPage * studentsPageSize).map(s => (
-                      <TableRow key={s.id}>
-                        <TableCell className="font-bold">{s.name}</TableCell>
-                        <TableCell>{getLibraryName(s.libraryId)}</TableCell>
-                        <TableCell>{s.phone}</TableCell>
-                        <TableCell>
-                          <Badge variant={s.status === 'active' ? 'default' : 'secondary'}>{s.status}</Badge>
-                        </TableCell>
+                    {filteredStudents.length === 0 ? (
+                      <TableRow>
+                        <TableCell colSpan={4} className="h-32 text-center text-slate-400 italic">No students found</TableCell>
                       </TableRow>
-                    ))}
+                    ) : (
+                      filteredStudents.map(s => (
+                        <TableRow key={s.id}>
+                          <TableCell className="font-bold">{s.name}</TableCell>
+                          <TableCell>{getLibraryName(s.libraryId)}</TableCell>
+                          <TableCell>{s.phone}</TableCell>
+                          <TableCell>
+                            <Badge variant={s.status === 'active' ? 'default' : 'secondary'}>{s.status}</Badge>
+                          </TableCell>
+                        </TableRow>
+                      ))
+                    )}
                   </TableBody>
                 </Table>
               </div>
 
               {/* Mobile Accordion Card View */}
               <div className="lg:hidden space-y-4">
-                {students.slice((studentsPage - 1) * studentsPageSize, studentsPage * studentsPageSize).map(s => (
-                  <div key={s.id} className="border border-slate-100 rounded-2xl p-4 bg-white shadow-sm">
+                {filteredStudents.map(s => (
+                  <div key={s.id} className="border border-slate-100 rounded-1xl p-4 bg-white shadow-sm">
                     <div className="flex items-center justify-between cursor-pointer" onClick={() => toggleExpandLibrary(s.id)}>
                       <div>
                         <div className="font-bold text-slate-900">{s.name}</div>
@@ -2382,18 +2918,22 @@ export function SuperAdminDashboard({ user, activeView: propActiveView = 'dashbo
                 ))}
               </div>
 
-              {students.length > 0 && (
-                <Pagination
-                  currentPage={studentsPage}
-                  totalRecords={students.length}
-                  pageSize={studentsPageSize}
-                  onPageChange={setStudentsPage}
-                  onPageSizeChange={(sz) => {
-                    setStudentsPageSize(sz);
-                    setStudentsPage(1);
-                  }}
-                />
-              )}
+              <div className="mt-8 flex flex-col items-center gap-4">
+                <p className="text-[10px] font-bold text-slate-400 uppercase tracking-normal">
+                  Showing {filteredStudents.length} students
+                </p>
+                {lastVisibleStudent && (
+                  <Button 
+                    variant="outline" 
+                    className="rounded-xl font-bold h-10 px-8 border-slate-200 hover:bg-white hover:border-primary hover:text-primary transition-all shadow-sm"
+                    onClick={() => fetchMoreStudents()}
+                    disabled={isFetchingMore}
+                  >
+                    {isFetchingMore ? <Loader2 className="h-4 w-4 animate-spin mr-2" /> : <RefreshCcw className="h-4 w-4 mr-2" />}
+                    Load More Students
+                  </Button>
+                )}
+              </div>
           </CardContent>
         </Card>
       );
@@ -2421,24 +2961,30 @@ export function SuperAdminDashboard({ user, activeView: propActiveView = 'dashbo
                     </TableRow>
                   </TableHeader>
                   <TableBody>
-                    {attendance.slice((attendancePage - 1) * attendancePageSize, attendancePage * attendancePageSize).map(a => (
-                      <TableRow key={a.id}>
-                        <TableCell className="font-mono text-xs">{a.studentId}</TableCell>
-                        <TableCell>{getLibraryName(a.libraryId)}</TableCell>
-                        <TableCell>
-                          <Badge variant={a.type === 'check-in' ? 'default' : 'outline'}>{a.type}</Badge>
-                        </TableCell>
-                        <TableCell>{safeGetDate(a.timestamp)?.toLocaleString() || 'N/A'}</TableCell>
+                    {attendance.length === 0 ? (
+                      <TableRow>
+                        <TableCell colSpan={4} className="h-32 text-center text-slate-400 italic">No attendance records found</TableCell>
                       </TableRow>
-                    ))}
+                    ) : (
+                      attendance.map(a => (
+                        <TableRow key={a.id}>
+                          <TableCell className="font-mono text-xs">{a.studentId}</TableCell>
+                          <TableCell>{getLibraryName(a.libraryId)}</TableCell>
+                          <TableCell>
+                            <Badge variant={a.type === 'check-in' ? 'default' : 'outline'}>{a.type}</Badge>
+                          </TableCell>
+                          <TableCell>{safeGetDate(a.timestamp)?.toLocaleString() || 'N/A'}</TableCell>
+                        </TableRow>
+                      ))
+                    )}
                   </TableBody>
                 </Table>
               </div>
 
               {/* Mobile Accordion Card View */}
               <div className="lg:hidden space-y-4">
-                {attendance.slice((attendancePage - 1) * attendancePageSize, attendancePage * attendancePageSize).map(a => (
-                  <div key={a.id} className="border border-slate-100 rounded-2xl p-4 bg-white shadow-sm">
+                {attendance.map(a => (
+                  <div key={a.id} className="border border-slate-100 rounded-1xl p-4 bg-white shadow-sm">
                     <div className="flex items-center justify-between cursor-pointer" onClick={() => toggleExpandLibrary(a.id)}>
                       <div>
                         <div className="font-mono text-xs text-slate-900">{a.studentId}</div>
@@ -2457,18 +3003,22 @@ export function SuperAdminDashboard({ user, activeView: propActiveView = 'dashbo
                 ))}
               </div>
 
-              {attendance.length > 0 && (
-                <Pagination
-                  currentPage={attendancePage}
-                  totalRecords={attendance.length}
-                  pageSize={attendancePageSize}
-                  onPageChange={setAttendancePage}
-                  onPageSizeChange={(sz) => {
-                    setAttendancePageSize(sz);
-                    setAttendancePage(1);
-                  }}
-                />
-              )}
+              <div className="mt-8 flex flex-col items-center gap-4">
+                <p className="text-[10px] font-bold text-slate-400 uppercase tracking-normal">
+                  Showing {attendance.length} records
+                </p>
+                {lastVisibleAttendance && (
+                  <Button 
+                    variant="outline" 
+                    className="rounded-xl font-bold h-10 px-8 border-slate-200 hover:bg-white hover:border-primary hover:text-primary transition-all shadow-sm"
+                    onClick={() => fetchMoreAttendance()}
+                    disabled={isFetchingMore}
+                  >
+                    {isFetchingMore ? <Loader2 className="h-4 w-4 animate-spin mr-2" /> : <RefreshCcw className="h-4 w-4 mr-2" />}
+                    Load More Records
+                  </Button>
+                )}
+              </div>
           </CardContent>
         </Card>
       );
@@ -2496,24 +3046,30 @@ export function SuperAdminDashboard({ user, activeView: propActiveView = 'dashbo
                     </TableRow>
                   </TableHeader>
                   <TableBody>
-                    {payments.slice((paymentsPage - 1) * paymentsPageSize, paymentsPage * paymentsPageSize).map(p => (
-                      <TableRow key={p.id}>
-                        <TableCell>{getLibraryName(p.libraryId)}</TableCell>
-                        <TableCell className="font-bold">₹{p.amount}</TableCell>
-                        <TableCell>
-                          <Badge variant={p.status === 'paid' ? 'default' : 'destructive'}>{p.status}</Badge>
-                        </TableCell>
-                        <TableCell>{safeGetDate(p.date)?.toLocaleDateString() || 'N/A'}</TableCell>
+                    {payments.length === 0 ? (
+                      <TableRow>
+                        <TableCell colSpan={4} className="h-32 text-center text-slate-400 italic">No payments found</TableCell>
                       </TableRow>
-                    ))}
+                    ) : (
+                      payments.map(p => (
+                        <TableRow key={p.id}>
+                          <TableCell>{getLibraryName(p.libraryId)}</TableCell>
+                          <TableCell className="font-bold">₹{p.amount}</TableCell>
+                          <TableCell>
+                            <Badge variant={p.status === 'paid' ? 'default' : 'destructive'}>{p.status}</Badge>
+                          </TableCell>
+                          <TableCell>{safeGetDate(p.date)?.toLocaleDateString() || 'N/A'}</TableCell>
+                        </TableRow>
+                      ))
+                    )}
                   </TableBody>
                 </Table>
               </div>
 
               {/* Mobile Accordion Card View */}
               <div className="lg:hidden space-y-4">
-                {payments.slice((paymentsPage - 1) * paymentsPageSize, paymentsPage * paymentsPageSize).map(p => (
-                  <div key={p.id} className="border border-slate-100 rounded-2xl p-4 bg-white shadow-sm">
+                {payments.map(p => (
+                  <div key={p.id} className="border border-slate-100 rounded-1xl p-4 bg-white shadow-sm">
                     <div className="flex items-center justify-between cursor-pointer" onClick={() => toggleExpandLibrary(p.id)}>
                       <div>
                         <div className="font-bold text-slate-900">{getLibraryName(p.libraryId)}</div>
@@ -2532,18 +3088,22 @@ export function SuperAdminDashboard({ user, activeView: propActiveView = 'dashbo
                 ))}
               </div>
 
-              {payments.length > 0 && (
-                <Pagination
-                  currentPage={paymentsPage}
-                  totalRecords={payments.length}
-                  pageSize={paymentsPageSize}
-                  onPageChange={setPaymentsPage}
-                  onPageSizeChange={(sz) => {
-                    setPaymentsPageSize(sz);
-                    setPaymentsPage(1);
-                  }}
-                />
-              )}
+              <div className="mt-8 flex flex-col items-center gap-4">
+                <p className="text-[10px] font-bold text-slate-400 uppercase tracking-normal">
+                  Showing {payments.length} payments
+                </p>
+                {lastVisiblePayment && (
+                  <Button 
+                    variant="outline" 
+                    className="rounded-xl font-bold h-10 px-8 border-slate-200 hover:bg-white hover:border-primary hover:text-primary transition-all shadow-sm"
+                    onClick={() => fetchMorePayments()}
+                    disabled={isFetchingMore}
+                  >
+                    {isFetchingMore ? <Loader2 className="h-4 w-4 animate-spin mr-2" /> : <RefreshCcw className="h-4 w-4 mr-2" />}
+                    Load More Payments
+                  </Button>
+                )}
+              </div>
           </CardContent>
         </Card>
       );
@@ -2551,227 +3111,254 @@ export function SuperAdminDashboard({ user, activeView: propActiveView = 'dashbo
 
     // Default Dashboard View
     return (
-      <div className="space-y-8">
+      <div className="space-y-10 animate-in fade-in duration-1000">
+        {/* Registration Alerts - Premium Highlight */}
         {pendingUsers.length > 0 && (
-          <Card className="border-none shadow-xl bg-orange-50">
-            <CardHeader>
-              <CardTitle className="text-lg font-bold text-orange-900 flex items-center gap-2">
-                <Clock className="w-5 h-5" /> Pending Admin Approvals ({pendingUsers.length})
-              </CardTitle>
-            </CardHeader>
-            <CardContent>
-              {/* Desktop Table View */}
-              <div className="hidden lg:block">
-                <Table>
-                  <TableHeader>
-                    <TableRow>
-                      <TableHead>Email</TableHead>
-                      <TableHead>Requested At</TableHead>
-                      <TableHead className="text-right">Action</TableHead>
-                    </TableRow>
-                  </TableHeader>
-                  <TableBody>
-                    {pendingUsers.slice((pendingUsersPage - 1) * pendingUsersPageSize, pendingUsersPage * pendingUsersPageSize).map(user => (
-                      <TableRow key={user.uid}>
-                        <TableCell className="font-semibold">{user.email}</TableCell>
-                        <TableCell>
-                          {user.registrationDetails?.createdAt
-                            ? (typeof user.registrationDetails.createdAt === 'string'
-                              ? new Date(user.registrationDetails.createdAt).toLocaleDateString()
-                              : user.registrationDetails.createdAt?.toDate?.()?.toLocaleDateString() || 'N/A')
-                            : 'N/A'}
-                        </TableCell>
-                        <TableCell className="text-right space-x-2">
-                          <Button 
-                            size="sm" 
-                            onClick={() => handleApproveAdmin(user.uid, user)} 
-                            className="rounded-xl font-bold bg-green-600 hover:bg-green-700"
-                            disabled={processingAdminUid === user.uid}
-                          >
-                            {processingAdminUid === user.uid ? (
-                              <>
-                                <Loader2 className="mr-1 h-3.5 w-3.5 animate-spin" />
-                                Approve
-                              </>
-                            ) : (
-                              'Approve'
-                            )}
-                          </Button>
-                          <Button 
-                            size="sm" 
-                            variant="destructive" 
-                            onClick={() => setAdminToReject(user.uid)} 
-                            className="rounded-xl font-bold"
-                            disabled={processingAdminUid === user.uid}
-                          >
-                            Reject
-                          </Button>
-                        </TableCell>
-                      </TableRow>
-                    ))}
-                  </TableBody>
-                </Table>
+          <Card className="border-none shadow-2xl bg-slate-900 text-white overflow-hidden relative">
+            <div className="absolute top-0 right-0 p-8 opacity-10 rotate-12">
+              <UserPlus size={160} />
+            </div>
+            <CardHeader className="pb-4 relative z-10">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                <div>
+                  <Badge className="bg-amber-500 text-slate-900 border-none font-black text-[10px] uppercase tracking-normal mb-3 px-3">Action Required</Badge>
+                  <CardTitle className="text-3xl font-black tracking-tighter">New Library Requests</CardTitle>
+                  <CardDescription className="text-slate-400 font-bold mt-1">There are {pendingUsers.length} library owners waiting for your approval to start their campus.</CardDescription>
+                </div>
+                <Button 
+                  onClick={() => handleViewChange('approvals')} 
+                  className="bg-white text-slate-900 hover:bg-slate-200 font-black rounded-1xl h-12 px-8 shadow-xl transition-all hover:scale-105 active:scale-95 gap-2"
+                >
+                  Review Approvals <ArrowRight size={18} />
+                </Button>
               </div>
-
-              {/* Mobile Accordion Card View */}
-              <div className="lg:hidden space-y-4">
-                {pendingUsers.slice((pendingUsersPage - 1) * pendingUsersPageSize, pendingUsersPage * pendingUsersPageSize).map(user => (
-                  <div key={user.uid} className="border border-orange-100 rounded-2xl p-4 bg-white shadow-sm">
-                    <div className="flex items-center justify-between cursor-pointer" onClick={() => toggleExpandLibrary(user.uid)}>
-                      <div className="font-bold text-slate-900">{user.email}</div>
-                      {expandedLibraryIds.has(user.uid) ? <ChevronUp size={20} className="text-slate-400" /> : <ChevronDown size={20} className="text-slate-400" />}
+            </CardHeader>
+            <CardContent className="relative z-10">
+              <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+                {pendingUsers.slice(0, 3).map(user => (
+                  <div key={user.uid} className="bg-white/5 backdrop-blur-md p-5 rounded-1xl border border-white/10 hover:bg-white/10 transition-colors">
+                    <p className="font-black text-white text-lg truncate">{user.registrationDetails?.libraryName || 'New Library'}</p>
+                    <p className="text-[10px] font-bold text-slate-400 uppercase tracking-normal mt-1 mb-4">Owner: {user.name || 'Admin'}</p>
+                    <div className="flex items-center gap-2 text-xs text-slate-400">
+                      <Clock size={12} />
+                      {user.registrationDetails?.createdAt
+                        ? (typeof user.registrationDetails.createdAt === 'string'
+                          ? format(new Date(user.registrationDetails.createdAt), 'MMM dd, yyyy')
+                          : format(user.registrationDetails.createdAt?.toDate?.() || new Date(), 'MMM dd, yyyy'))
+                        : 'N/A'}
                     </div>
-
-                    {expandedLibraryIds.has(user.uid) && (
-                      <div className="pt-4 border-t border-orange-100 mt-4 space-y-3">
-                        <div className="text-xs text-slate-600">Requested at: {user.registrationDetails?.createdAt
-                          ? (typeof user.registrationDetails.createdAt === 'string'
-                            ? new Date(user.registrationDetails.createdAt).toLocaleDateString()
-                            : user.registrationDetails.createdAt?.toDate?.()?.toLocaleDateString() || 'N/A')
-                          : 'N/A'}</div>
-                        <div className="flex gap-2 pt-2">
-                          <Button 
-                            size="sm" 
-                            onClick={() => handleApproveAdmin(user.uid, user)} 
-                            className="rounded-xl font-bold bg-green-600 hover:bg-green-700"
-                            disabled={processingAdminUid === user.uid}
-                          >
-                            {processingAdminUid === user.uid ? (
-                              <>
-                                <Loader2 className="mr-1 h-3.5 w-3.5 animate-spin" />
-                                Approve
-                              </>
-                            ) : (
-                              'Approve'
-                            )}
-                          </Button>
-                          <Button 
-                            size="sm" 
-                            variant="destructive" 
-                            onClick={() => setAdminToReject(user.uid)} 
-                            className="rounded-xl font-bold"
-                            disabled={processingAdminUid === user.uid}
-                          >
-                            Reject
-                          </Button>
-                        </div>
-                      </div>
-                    )}
                   </div>
                 ))}
               </div>
-
-              {pendingUsers.length > 0 && (
-                <Pagination
-                  currentPage={pendingUsersPage}
-                  totalRecords={pendingUsers.length}
-                  pageSize={pendingUsersPageSize}
-                  onPageChange={setPendingUsersPage}
-                  onPageSizeChange={(sz) => {
-                    setPendingUsersPageSize(sz);
-                    setPendingUsersPage(1);
-                  }}
-                />
-              )}
             </CardContent>
           </Card>
         )}
 
-        <div className="grid gap-6 sm:grid-cols-2 lg:grid-cols-4">
-          <Card className="border-none shadow-xl bg-card">
-            <CardHeader className="flex flex-row items-center justify-between pb-2">
-              <CardTitle className="text-xs font-bold uppercase tracking-wider text-muted-foreground">Active Libraries</CardTitle>
-              <Building2 className="h-4 w-4 text-green-500" />
-            </CardHeader>
-            <CardContent>
-              <div className="text-3xl font-extrabold text-card-foreground">{activeLibrariesCount}</div>
-              <p className="mt-1 text-xs font-semibold text-primary">Total: {libraries.length}</p>
+        {pendingUsers.length === 0 && (
+          <div className="bg-white border border-slate-100 p-8 rounded-[32px] shadow-sm flex flex-col md:flex-row items-center justify-between gap-6">
+            <div className="flex items-center gap-6">
+              <div className="h-20 w-20 rounded-[28px] bg-emerald-50 text-emerald-600 grid place-items-center shadow-inner">
+                <CheckCircle2 size={40} />
+              </div>
+              <div>
+                <h2 className="text-2xl font-black text-slate-900 tracking-tight">System All Clear</h2>
+                <p className="text-slate-500 font-medium mt-1">All library registration requests have been processed successfully.</p>
+              </div>
+            </div>
+            <Button 
+              variant="outline" 
+              onClick={() => handleViewChange('approvals')}
+              className="rounded-1xl h-12 px-8 font-black text-slate-900 border-slate-200 hover:bg-slate-50 transition-all gap-2"
+            >
+              History <History size={18} />
+            </Button>
+          </div>
+        )}
+
+        {/* Global Statistics Grid */}
+        <div className="grid gap-8 sm:grid-cols-2 lg:grid-cols-4">
+          <Card className="border-none shadow-xl bg-white hover:shadow-2xl transition-all duration-300 group">
+            <CardContent className="p-8">
+              <div className="flex items-center justify-between mb-6">
+                <div className="p-4 bg-emerald-50 text-emerald-600 rounded-[24px] group-hover:bg-emerald-600 group-hover:text-white transition-all duration-500">
+                  <Building2 size={24} />
+                </div>
+                <Badge className="bg-emerald-50 text-emerald-600 border-none font-black text-[10px]">LIVE</Badge>
+              </div>
+              <h3 className="text-[10px] font-black text-slate-400 uppercase tracking-normal mb-2">Active Libraries</h3>
+              <div className="flex items-baseline gap-2">
+                <p className="text-4xl font-black text-slate-900 tracking-tighter">{stats.activeLibraries}</p>
+                <span className="text-[10px] font-bold text-emerald-600">+2 this month</span>
+              </div>
             </CardContent>
           </Card>
-          <Card className="border-none shadow-xl bg-card">
-            <CardHeader className="flex flex-row items-center justify-between pb-2">
-              <CardTitle className="text-xs font-bold uppercase tracking-wider text-muted-foreground">Suspended</CardTitle>
-              <AlertTriangle className="h-4 w-4 text-red-500" />
-            </CardHeader>
-            <CardContent>
-              <div className="text-3xl font-extrabold text-card-foreground">{suspendedLibrariesCount}</div>
-              <p className="mt-1 text-xs text-muted-foreground">Grace Period: {gracePeriodCount}</p>
+
+          <Card className="border-none shadow-xl bg-white hover:shadow-2xl transition-all duration-300 group">
+            <CardContent className="p-8">
+              <div className="flex items-center justify-between mb-6">
+                <div className="p-4 bg-primary/5 text-primary rounded-[24px] group-hover:bg-primary group-hover:text-white transition-all duration-500">
+                  <Users size={24} />
+                </div>
+                <Badge className="bg-primary/5 text-primary border-none font-black text-[10px]">USERS</Badge>
+              </div>
+              <h3 className="text-[10px] font-black text-slate-400 uppercase tracking-normal mb-2">Total Students</h3>
+              <div className="flex items-baseline gap-2">
+                <p className="text-4xl font-black text-slate-900 tracking-tighter">{stats.totalStudents}</p>
+                <span className="text-[10px] font-bold text-slate-400">Total Capacity</span>
+              </div>
             </CardContent>
           </Card>
-          <Card className="border-none shadow-xl bg-card">
-            <CardHeader className="flex flex-row items-center justify-between pb-2">
-              <CardTitle className="text-xs font-bold uppercase tracking-wider text-muted-foreground">Revenue (This Month)</CardTitle>
-              <IndianRupee className="h-4 w-4 text-primary" />
-            </CardHeader>
-            <CardContent>
-              <div className="text-3xl font-extrabold text-card-foreground">₹{revenueThisMonth.toLocaleString()}</div>
-              <p className="mt-1 text-xs text-muted-foreground">Collection Rate: {collectionRate.toFixed(1)}%</p>
+
+          <Card className="border-none shadow-xl bg-slate-900 text-white hover:shadow-2xl transition-all duration-300 group overflow-hidden relative">
+            <div className="absolute top-0 right-0 p-4 opacity-5 translate-x-1/4 -translate-y-1/4">
+              <IndianRupee size={120} />
+            </div>
+            <CardContent className="p-8 relative z-10">
+              <div className="flex items-center justify-between mb-6">
+                <div className="p-4 bg-white/10 text-white rounded-[24px] group-hover:bg-primary group-hover:text-white transition-all duration-500">
+                  <IndianRupee size={24} />
+                </div>
+              </div>
+              <h3 className="text-[10px] font-black text-slate-400 uppercase tracking-normal mb-2">Total Revenue</h3>
+              <div className="flex items-baseline gap-2">
+                <p className="text-4xl font-black text-white tracking-tighter">₹{stats.totalRevenue.toLocaleString()}</p>
+              </div>
+              <div className="mt-4 flex items-center gap-2">
+                <div className="h-1 flex-1 bg-white/10 rounded-full overflow-hidden">
+                  <div className="h-full bg-primary" style={{ width: `${collectionRate}%` }} />
+                </div>
+                <span className="text-[10px] font-black text-slate-400">{collectionRate.toFixed(0)}% Collected</span>
+              </div>
             </CardContent>
           </Card>
-          <Card className="border-none shadow-xl bg-card">
-            <CardHeader className="flex flex-row items-center justify-between pb-2">
-              <CardTitle className="text-xs font-bold uppercase tracking-wider text-muted-foreground">Pending Payments</CardTitle>
-              <CreditCard className="h-4 w-4 text-orange-500" />
-            </CardHeader>
-            <CardContent>
-              <div className="text-3xl font-extrabold text-card-foreground">₹{totalPendingRevenue.toLocaleString()}</div>
-              <p className="mt-1 text-xs text-muted-foreground">{paymentDueCount} libraries due</p>
+
+          <Card className="border-none shadow-xl bg-white hover:shadow-2xl transition-all duration-300 group">
+            <CardContent className="p-8">
+              <div className="flex items-center justify-between mb-6">
+                <div className="p-4 bg-orange-50 text-orange-600 rounded-[24px] group-hover:bg-orange-600 group-hover:text-white transition-all duration-500">
+                  <Wallet size={24} />
+                </div>
+              </div>
+              <h3 className="text-[10px] font-black text-slate-400 uppercase tracking-normal mb-2">Pending Collection</h3>
+              <p className="text-4xl font-black text-slate-900 tracking-tighter">₹{stats.pendingRevenue.toLocaleString()}</p>
+              <p className="text-[10px] font-bold text-orange-600 uppercase tracking-wider mt-2 flex items-center gap-1">
+                <AlertTriangle size={12} /> {stats.pendingUsers} Unpaid Invoices
+              </p>
             </CardContent>
           </Card>
         </div>
 
+        {/* Main Dashboard Layout */}
         <div className="grid gap-8 lg:grid-cols-3">
-          <div className="space-y-6 lg:col-span-3">
-            <Card className="border-none shadow-xl bg-card">
-              <CardHeader>
-                <CardTitle className="text-lg font-bold">Revenue Growth</CardTitle>
-                <CardDescription>Last 6 months collection trend</CardDescription>
+          {/* Revenue Chart */}
+          <div className="lg:col-span-2">
+            <Card className="border-none shadow-2xl bg-white overflow-hidden rounded-[32px]">
+              <CardHeader className="p-8 pb-4">
+                <div className="flex items-center justify-between">
+                  <div>
+                    <CardTitle className="text-2xl font-black text-slate-900 tracking-tight">Revenue Growth</CardTitle>
+                    <CardDescription className="text-slate-500 font-medium">Platform fee collection trend over 6 months</CardDescription>
+                  </div>
+                  <div className="p-3 bg-slate-50 rounded-1xl border border-slate-100">
+                    <TrendingDown size={20} className="text-slate-400" />
+                  </div>
+                </div>
               </CardHeader>
-              <CardContent className="h-[300px]">
-                <ResponsiveContainer width="100%" height="100%">
-                  <BarChart data={revenueData}>
-                    <CartesianGrid strokeDasharray="3 3" vertical={false} />
-                    <XAxis dataKey="month" />
-                    <YAxis />
-                    <Tooltip 
-                      contentStyle={{ borderRadius: '12px', border: 'none', boxShadow: '0 10px 15px -3px rgb(0 0 0 / 0.1)' }}
-                      formatter={(val) => [`₹${val}`, 'Revenue']}
-                    />
-                    <Bar dataKey="revenue" fill={currentTheme.primary} radius={[4, 4, 0, 0]} />
-                  </BarChart>
-                </ResponsiveContainer>
+              <CardContent className="p-8 pt-0">
+                <div className="h-[320px] w-full mt-8">
+                  <ResponsiveContainer width="100%" height="100%">
+                    <BarChart data={revenueData}>
+                      <defs>
+                        <linearGradient id="barGradient" x1="0" y1="0" x2="0" y2="1">
+                          <stop offset="0%" stopColor="#0f172a" stopOpacity={1} />
+                          <stop offset="100%" stopColor="#0f172a" stopOpacity={0.8} />
+                        </linearGradient>
+                      </defs>
+                      <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#f1f5f9" />
+                      <XAxis 
+                        dataKey="month" 
+                        axisLine={false} 
+                        tickLine={false} 
+                        tick={{ fill: '#94a3b8', fontSize: 12, fontWeight: 600 }}
+                        dy={10}
+                      />
+                      <YAxis 
+                        axisLine={false} 
+                        tickLine={false} 
+                        tick={{ fill: '#94a3b8', fontSize: 12, fontWeight: 600 }}
+                      />
+                      <Tooltip 
+                        contentStyle={{ 
+                          borderRadius: '24px', 
+                          border: 'none', 
+                          boxShadow: '0 20px 25px -5px rgb(0 0 0 / 0.1)',
+                          padding: '16px'
+                        }}
+                        cursor={{ fill: '#f8fafc' }}
+                        formatter={(val) => [`₹${val}`, 'Revenue']}
+                      />
+                      <Bar dataKey="revenue" fill="url(#barGradient)" radius={[12, 12, 4, 4]} barSize={40} />
+                    </BarChart>
+                  </ResponsiveContainer>
+                </div>
               </CardContent>
             </Card>
+          </div>
 
-            <Card className="border-none shadow-xl bg-card">
-              <CardHeader className="flex flex-row items-center justify-between">
-                <div>
-                  <CardTitle className="text-lg font-bold">Top Libraries</CardTitle>
-                  <CardDescription>By student capacity</CardDescription>
+          {/* Top Libraries List */}
+          <div className="lg:col-span-1">
+            <Card className="border-none shadow-2xl bg-white overflow-hidden rounded-[32px] h-full flex flex-col">
+              <CardHeader className="p-8 pb-4">
+                <div className="flex items-center justify-between">
+                  <div>
+                    <CardTitle className="text-xl font-black text-slate-900 tracking-tight">Top Campus</CardTitle>
+                    <CardDescription className="text-slate-500 font-medium">By student capacity</CardDescription>
+                  </div>
+                  <Button 
+                    variant="ghost" 
+                    size="icon" 
+                    className="rounded-full hover:bg-slate-100"
+                    onClick={() => handleViewChange('libraries')}
+                  >
+                    <ArrowRight size={20} className="text-slate-400" />
+                  </Button>
                 </div>
-                <Button variant="ghost" size="sm" className="text-primary font-bold" onClick={() => handleViewChange('libraries')}>View All</Button>
               </CardHeader>
-              <CardContent>
+              <CardContent className="p-8 pt-4 flex-1">
                 <div className="space-y-4">
-                  {libraries.sort((a, b) => (b.totalSeats || 0) - (a.totalSeats || 0)).slice(0, 5).map((lib, i) => (
-                    <div key={lib.id} className="flex items-center justify-between p-3 rounded-2xl bg-slate-50 border border-slate-100">
-                      <div className="flex items-center gap-3">
-                        <div className="w-8 h-8 rounded-full bg-primary/10 flex items-center justify-center text-primary font-bold text-xs">
+                  {libraries.sort((a, b) => (b.totalSeats || 0) - (a.totalSeats || 0)).slice(0, 6).map((lib, i) => (
+                    <div 
+                      key={lib.id} 
+                      className="group flex items-center justify-between p-4 rounded-1xl bg-slate-50 border border-slate-100 hover:bg-slate-900 hover:text-white hover:border-slate-800 transition-all duration-300 cursor-pointer"
+                      onClick={() => handleViewChange('libraries')}
+                    >
+                      <div className="flex items-center gap-4">
+                        <div className="w-10 h-10 rounded-xl bg-white border border-slate-200 flex items-center justify-center text-slate-900 font-black text-sm group-hover:bg-primary group-hover:text-white group-hover:border-primary transition-all shadow-sm">
                           {i + 1}
                         </div>
                         <div>
-                          <p className="font-bold text-slate-900">{lib.name}</p>
-                          <p className="text-[10px] text-slate-400 uppercase font-bold tracking-tight">{lib.ownerName || 'N/A'}</p>
+                          <p className="font-black text-sm leading-tight">{lib.name}</p>
+                          <p className="text-[10px] font-bold text-slate-400 uppercase tracking-tight mt-0.5 group-hover:text-slate-500">
+                            {lib.ownerName || 'Admin'}
+                          </p>
                         </div>
                       </div>
                       <div className="text-right">
-                        <p className="font-bold text-slate-900">{lib.totalSeats || 0} Seats</p>
-                        <Badge variant="outline" className="text-[9px] h-4 border-slate-200">ACTIVE</Badge>
+                        <p className="font-black text-sm">{lib.totalSeats || 0}</p>
+                        <p className="text-[9px] font-black text-slate-400 uppercase tracking-normal group-hover:text-slate-500">Seats</p>
                       </div>
                     </div>
                   ))}
                 </div>
               </CardContent>
+              <div className="p-8 pt-0 mt-auto">
+                <Button 
+                  className="w-full rounded-1xl h-12 font-black text-slate-900 bg-slate-100 hover:bg-slate-200 border-none shadow-none"
+                  onClick={() => handleViewChange('libraries')}
+                >
+                  Manage All Libraries
+                </Button>
+              </div>
             </Card>
           </div>
         </div>
@@ -2816,7 +3403,7 @@ export function SuperAdminDashboard({ user, activeView: propActiveView = 'dashbo
               </p>
               
               {invoiceToUpdate?.currentStatus === 'verifying' && (
-                <div className="bg-slate-50 p-4 rounded-2xl border border-slate-100 space-y-2">
+                <div className="bg-slate-50 p-4 rounded-1xl border border-slate-100 space-y-2">
                   {invoices.find(i => i.id === invoiceToUpdate.id)?.transactionId && (
                     <div>
                       <Label className="text-[10px] uppercase font-bold text-slate-400">Transaction ID</Label>
@@ -2828,7 +3415,7 @@ export function SuperAdminDashboard({ user, activeView: propActiveView = 'dashbo
                   {invoices.find(i => i.id === invoiceToUpdate.id)?.screenshotUrl && (
                     <div className="space-y-2 pt-2 border-t border-slate-100">
                       <div>
-                        <h4 className="text-[10px] font-black text-slate-400 uppercase tracking-[0.2em] mb-1">Proof</h4>
+                        <h4 className="text-[10px] font-black text-slate-400 uppercase tracking-normal mb-1">Proof</h4>
                         <Label className="text-xs font-bold text-slate-700">Payment Screenshot</Label>
                       </div>
                       <div className="relative group overflow-hidden rounded-xl border border-slate-200 bg-slate-50">
@@ -2973,7 +3560,7 @@ export function SuperAdminDashboard({ user, activeView: propActiveView = 'dashbo
               <div className="space-y-2">
                 <Label>Address</Label>
                 <Input 
-                  value={editingLib.address} 
+                  value={editingLib.address || ''} 
                   onChange={e => setEditingLib({...editingLib, address: e.target.value})} 
                   className={cn("rounded-xl", formErrors.address && "border-red-500")}
                 />
@@ -2992,7 +3579,7 @@ export function SuperAdminDashboard({ user, activeView: propActiveView = 'dashbo
                   <Label>Owner Phone</Label>
                   <Input 
                     value={editingLib.ownerPhone} 
-                    onChange={e => setEditingLib({...editingLib, ownerPhone: e.target.value})} 
+                    onChange={e => setEditingLib({...editingLib, ownerPhone: normalizePhone(e.target.value)})} 
                     className={cn("rounded-xl", formErrors.ownerPhone && "border-red-500")}
                   />
                 </div>
@@ -3021,7 +3608,7 @@ export function SuperAdminDashboard({ user, activeView: propActiveView = 'dashbo
                 </div>
                 <div className="space-y-2">
                   <Label>Billing Mode</Label>
-                  <Select value={editingLib.billingMode || 'paid'} onValueChange={v => setEditingLib({...editingLib, billingMode: v as 'free' | 'paid'})}>
+                  <Select value={editingLib.billingMode || 'paid'} onValueChange={(v: any) => setEditingLib({...editingLib, billingMode: v as 'free' | 'paid'})}>
                     <SelectTrigger className="rounded-xl"><SelectValue /></SelectTrigger>
                     <SelectContent>
                       <SelectItem value="paid">Paid (Standard)</SelectItem>
@@ -3031,7 +3618,7 @@ export function SuperAdminDashboard({ user, activeView: propActiveView = 'dashbo
                 </div>
                 <div className="space-y-2">
                   <Label>Discount Type</Label>
-                  <Select value={editingLib.discountType || 'flat'} onValueChange={v => setEditingLib({...editingLib, discountType: v as 'flat' | 'percent'})}>
+                  <Select value={editingLib.discountType || 'flat'} onValueChange={(v: any) => setEditingLib({...editingLib, discountType: v as 'flat' | 'percent'})}>
                     <SelectTrigger className="rounded-xl"><SelectValue /></SelectTrigger>
                     <SelectContent>
                       <SelectItem value="flat">Flat Cash</SelectItem>
@@ -3051,7 +3638,7 @@ export function SuperAdminDashboard({ user, activeView: propActiveView = 'dashbo
                 </div>
               </div>
 
-              <div className="bg-slate-50 p-4 rounded-2xl border border-slate-100 space-y-3">
+              <div className="bg-slate-50 p-4 rounded-1xl border border-slate-100 space-y-3">
                 <div className="flex items-center justify-between">
                   <h4 className="text-xs font-bold uppercase tracking-wider text-slate-500">
                     {editingLib.billingMode === 'paid' ? 'Estimated Monthly Billing' : 'Shadow Billing Estimate'}
@@ -3105,7 +3692,7 @@ export function SuperAdminDashboard({ user, activeView: propActiveView = 'dashbo
               </div>
 
               {editingLib.billingMode === 'free' && (
-                <div className="bg-green-50 p-4 rounded-2xl border border-green-100 flex items-center gap-3">
+                <div className="bg-green-50 p-4 rounded-1xl border border-green-100 flex items-center gap-3">
                   <div className="p-2 bg-green-100 rounded-xl">
                     <ShieldCheck className="h-5 w-5 text-green-600" />
                   </div>
@@ -3141,6 +3728,72 @@ export function SuperAdminDashboard({ user, activeView: propActiveView = 'dashbo
           />
         )}
       </AnimatePresence>
+      <Dialog open={!!viewingInvoice} onOpenChange={(open) => !open && setViewingInvoice(null)}>
+        <DialogContent className="p-0 border-none bg-transparent max-w-2xl shadow-none">
+          {viewingInvoice && (
+            <InvoiceModernView 
+              invoice={viewingInvoice.invoice} 
+              library={viewingInvoice.library} 
+              onDownload={() => downloadInvoicePDF(viewingInvoice.invoice, viewingInvoice.library)}
+              onClose={() => setViewingInvoice(null)}
+            />
+          )}
+        </DialogContent>
+      </Dialog>
+      <Dialog open={!!adminToReject} onOpenChange={(open) => !open && setAdminToReject(null)}>
+        <DialogContent className="sm:max-w-md p-0 overflow-hidden bg-white border-slate-100 rounded-1xl">
+          <div className="p-6">
+            <div className="w-12 h-12 bg-red-50 text-red-600 rounded-1xl flex items-center justify-center mb-4">
+              <X className="w-6 h-6" />
+            </div>
+            <h3 className="text-xl font-black text-slate-900 tracking-tight">Reject Registration</h3>
+            <p className="text-sm text-slate-500 mt-2 mb-4 leading-relaxed">
+              Please provide a reason for rejecting this library admin registration. This will be visible to the user.
+            </p>
+            <div className="space-y-4">
+              <div className="space-y-2">
+                <Label htmlFor="rejection-reason" className="text-xs font-bold text-slate-700 uppercase tracking-wider">
+                  Rejection Reason
+                </Label>
+                <textarea
+                  id="rejection-reason"
+                  className="w-full h-24 px-4 py-3 bg-slate-50 border border-slate-200 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-red-500/20 focus:border-red-500 resize-none transition-all placeholder:text-slate-400"
+                  placeholder="e.g. Document mismatch, incomplete details..."
+                  value={rejectionReason}
+                  onChange={(e) => setRejectionReason(e.target.value)}
+                />
+              </div>
+            </div>
+          </div>
+          <div className="p-4 bg-slate-50 border-t border-slate-100 flex gap-3">
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => setAdminToReject(null)}
+              className="flex-1 rounded-xl font-bold bg-white"
+              disabled={!!processingAdminUid}
+            >
+              Cancel
+            </Button>
+            <Button
+              type="button"
+              variant="destructive"
+              onClick={handleRejectAdmin}
+              className="flex-1 rounded-xl font-bold shadow-none"
+              disabled={!!processingAdminUid}
+            >
+              {processingAdminUid ? (
+                <>
+                  <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                  Rejecting...
+                </>
+              ) : (
+                'Reject Registration'
+              )}
+            </Button>
+          </div>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }
@@ -3157,7 +3810,7 @@ function LogDetailsDrawer({ log, onClose, onCopy, onDownload }: { log: SystemLog
       <div className="p-6 border-b border-slate-50 flex items-center justify-between bg-slate-50/50">
          <div className="flex items-center gap-3">
             <div className={cn(
-              "h-10 w-10 rounded-2xl flex items-center justify-center shadow-sm",
+              "h-10 w-10 rounded-1xl flex items-center justify-center shadow-sm",
               log.level === 'error' ? "bg-red-500 text-white" : 
               log.level === 'warn' ? "bg-amber-500 text-white" : "bg-primary text-white"
             )}>
@@ -3165,7 +3818,7 @@ function LogDetailsDrawer({ log, onClose, onCopy, onDownload }: { log: SystemLog
             </div>
             <div>
               <h3 className="font-black text-slate-900 tracking-tight">Log Details</h3>
-              <p className="text-[10px] text-slate-400 font-bold uppercase tracking-widest">Diagnostic information</p>
+              <p className="text-[10px] text-slate-400 font-bold uppercase tracking-normal">Diagnostic information</p>
             </div>
          </div>
          <Button variant="ghost" size="icon" onClick={onClose} className="rounded-xl hover:bg-white transition-colors">
@@ -3177,11 +3830,11 @@ function LogDetailsDrawer({ log, onClose, onCopy, onDownload }: { log: SystemLog
          {/* Summary Section */}
          <div className="space-y-4">
             <div className="grid grid-cols-2 gap-4">
-               <div className="p-3 rounded-2xl bg-slate-50 border border-slate-100">
+               <div className="p-3 rounded-1xl bg-slate-50 border border-slate-100">
                   <p className="text-[10px] font-bold text-slate-400 uppercase mb-1">Timestamp</p>
                   <p className="text-xs font-bold text-slate-700">{format(safeGetDate(log.timestamp) || new Date(), 'dd MMM yyyy, HH:mm:ss')}</p>
                </div>
-               <div className="p-3 rounded-2xl bg-slate-50 border border-slate-100">
+               <div className="p-3 rounded-1xl bg-slate-50 border border-slate-100">
                   <p className="text-[10px] font-bold text-slate-400 uppercase mb-1">Level</p>
                   <Badge className={cn(
                     "rounded-full px-2 py-0.5 text-[9px] font-black uppercase border-none",
@@ -3193,7 +3846,7 @@ function LogDetailsDrawer({ log, onClose, onCopy, onDownload }: { log: SystemLog
                </div>
             </div>
 
-            <div className="p-4 rounded-2xl bg-slate-50 border border-slate-100 space-y-2">
+            <div className="p-4 rounded-1xl bg-slate-50 border border-slate-100 space-y-2">
                <p className="text-[10px] font-bold text-slate-400 uppercase">Message</p>
                <p className="text-sm font-medium text-slate-900 leading-relaxed">{log.message}</p>
             </div>
@@ -3204,7 +3857,7 @@ function LogDetailsDrawer({ log, onClose, onCopy, onDownload }: { log: SystemLog
             <h4 className="text-[11px] font-black text-slate-900 uppercase tracking-wider flex items-center gap-2">
               <Globe size={14} className="text-primary" /> Execution Context
             </h4>
-            <div className="bg-white rounded-2xl border border-slate-100 overflow-hidden shadow-sm">
+            <div className="bg-white rounded-1xl border border-slate-100 overflow-hidden shadow-sm">
                {[
                  { label: 'Module', value: log.module, icon: Cpu },
                  { label: 'Page', value: log.page, icon: Globe },
@@ -3231,7 +3884,7 @@ function LogDetailsDrawer({ log, onClose, onCopy, onDownload }: { log: SystemLog
               <h4 className="text-[11px] font-black text-slate-900 uppercase tracking-wider flex items-center gap-2">
                 <Laptop size={14} className="text-primary" /> Environment Details
               </h4>
-              <div className="bg-white rounded-2xl border border-slate-100 overflow-hidden shadow-sm grid grid-cols-3 divide-x divide-slate-100">
+              <div className="bg-white rounded-1xl border border-slate-100 overflow-hidden shadow-sm grid grid-cols-3 divide-x divide-slate-100">
                  {log.browser && (
                    <div className="p-3 text-center">
                       <p className="text-[9px] font-bold text-slate-400 uppercase mb-1">Browser</p>
@@ -3262,13 +3915,13 @@ function LogDetailsDrawer({ log, onClose, onCopy, onDownload }: { log: SystemLog
               </h4>
               <div className="space-y-2">
                 {log.stack && (
-                  <div className="p-4 rounded-2xl bg-slate-900 text-slate-300 font-mono text-[10px] leading-relaxed overflow-x-auto border border-slate-800">
+                  <div className="p-4 rounded-1xl bg-slate-900 text-slate-300 font-mono text-[10px] leading-relaxed overflow-x-auto border border-slate-800">
                     <p className="text-red-400 font-bold mb-2">Stack Trace:</p>
                     {log.stack}
                   </div>
                 )}
                 {(log.metadata || log.requestPayload || log.responsePayload) && (
-                  <div className="p-4 rounded-2xl bg-slate-50 border border-slate-100 font-mono text-[10px] text-slate-700 overflow-x-auto relative group/code">
+                  <div className="p-4 rounded-1xl bg-slate-50 border border-slate-100 font-mono text-[10px] text-slate-700 overflow-x-auto relative group/code">
                     <Button 
                       variant="ghost" 
                       size="icon" 

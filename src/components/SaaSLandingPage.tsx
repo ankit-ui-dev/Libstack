@@ -1,0 +1,632 @@
+import React, { useState } from 'react';
+import { useNavigate } from 'react-router-dom';
+import { 
+  Building2, 
+  QrCode, 
+  Armchair, 
+  TrendingUp, 
+  Receipt, 
+  ShieldCheck, 
+  Users, 
+  CheckCircle2, 
+  XCircle, 
+  ChevronRight, 
+  Sparkles, 
+  ArrowRight, 
+  HelpCircle, 
+  Lock, 
+  Zap, 
+  ChevronDown,
+  Layers,
+  Check,
+  Star,
+  Clock,
+  Smartphone
+} from 'lucide-react';
+import { Button } from './ui/button';
+import { Card, CardContent } from './ui/card';
+
+interface SaaSLandingPageProps {
+  notice?: string;
+}
+
+export const SaaSLandingPage: React.FC<SaaSLandingPageProps> = ({ notice }) => {
+  const navigate = useNavigate();
+  const [openFaq, setOpenFaq] = useState<number | null>(0);
+  const [billingCycle, setBillingCycle] = useState<'monthly' | 'yearly'>('yearly');
+
+  const toggleFaq = (index: number) => {
+    setOpenFaq(openFaq === index ? null : index);
+  };
+
+  const faqs = [
+    {
+      q: "Can I request a demo before buying?",
+      a: "We do not offer live demos, but we provide something even better: a full 7-day risk-free trial. Test all premium features in your own library. If you are not satisfied within the first week, let us know for a hassle-free, 100% refund."
+    },
+    {
+      q: "How do my students log in to their account?",
+      a: "Each library gets a unique branded public link in the format /s/{your-library-slug} (for example /s/coding or /s/studynest). Students simply open your unique link or scan your front-desk QR code to log in via Mobile OTP or Password."
+    },
+    {
+      q: "Can I manage multiple library branches from one account?",
+      a: "Yes! LibStack is designed for multi-branch scaling. You can add multiple branches, assign specific staff members or managers to individual locations, and view consolidated revenue analytics across all branches in real-time."
+    },
+    {
+      q: "Does LibStack support QR code attendance?",
+      a: "Absolutely. Students scan the entry QR code on their smartphone upon entering. LibStack instantly records check-in times, calculates duration, checks seat validity, and updates your live dashboard attendance feed."
+    },
+    {
+      q: "What happens after the 7-day free trial?",
+      a: "You can choose a plan that fits your library size starting at just ₹799/month. If you decide LibStack isn't the right fit for your library during your first 7 days, cancel with a single click and receive a 100% refund with no questions asked."
+    }
+  ];
+
+  const features = [
+    {
+      icon: <QrCode className="w-6 h-6 text-blue-600" />,
+      title: "Contactless QR Check-in",
+      desc: "Speed up front-desk operations with instant QR scans for student entry/exit and real-time attendance logs."
+    },
+    {
+      icon: <Armchair className="w-6 h-6 text-blue-600" />,
+      title: "Visual Seat Allocation",
+      desc: "Interactive floor plans prevent double-booking, manage shift timings, and track reserved vs available seats."
+    },
+    {
+      icon: <Receipt className="w-6 h-6 text-blue-600" />,
+      title: "Automated Fee Collection",
+      desc: "Send automated WhatsApp/SMS reminders, generate digital GST receipts, and track pending dues effortlessly."
+    },
+    {
+      icon: <Building2 className="w-6 h-6 text-blue-600" />,
+      title: "Multi-Tenant & Custom URLs",
+      desc: "Get your own dedicated public login portal (/s/your-slug) complete with your library branding, logo, and theme."
+    },
+    {
+      icon: <TrendingUp className="w-6 h-6 text-blue-600" />,
+      title: "Real-time Revenue Analytics",
+      desc: "Track monthly growth, seat occupancy rates, shift performance, and financial metrics with crisp visual reports."
+    },
+    {
+      icon: <ShieldCheck className="w-6 h-6 text-blue-600" />,
+      title: "Staff Roles & Audit Logs",
+      desc: "Assign granular staff permissions and maintain a complete audit trail of every attendance and payment edit."
+    }
+  ];
+
+  const comparisonRows = [
+    { feature: "Dedicated Branded Login URL (/s/slug)", libstack: true, manual: false, legacy: false },
+    { feature: "Instant QR Code Check-in / Check-out", libstack: true, manual: false, legacy: false },
+    { feature: "Automated Fee Reminders via WhatsApp", libstack: true, manual: false, legacy: false },
+    { feature: "Interactive Floor Plan & Seat Matrix", libstack: true, manual: false, legacy: "Basic" },
+    { feature: "Multi-Branch Management Dashboard", libstack: true, manual: false, legacy: false },
+    { feature: "Real-time Dues & Renewal Tracking", libstack: true, manual: false, legacy: true },
+    { feature: "Role-Based Staff Access & Audit Trail", libstack: true, manual: false, legacy: false },
+    { feature: "Cloud Data Backup & 99.9% Uptime", libstack: true, manual: false, legacy: false },
+  ];
+
+  const pricingPlans = [
+    {
+      name: "30 Seats",
+      badge: "Micro Library",
+      desc: "Perfect for boutique reading rooms and small study centers.",
+      seats: "Up to 30 Seats",
+      yearlyPrice: "799",
+      monthlyPrice: "999",
+      isPopular: false,
+      features: [
+        "Up to 30 Active Seats",
+        "Branded Public Login URL (/s/slug)",
+        "QR Code Entry & Exit System",
+        "Automated Fee Reminders",
+        "Basic Revenue Reports"
+      ]
+    },
+    {
+      name: "50 Seats",
+      badge: "Standard",
+      desc: "Ideal for growing independent libraries and study halls.",
+      seats: "Up to 50 Seats",
+      yearlyPrice: "999",
+      monthlyPrice: "1,249",
+      isPopular: false,
+      features: [
+        "Up to 50 Active Seats",
+        "Branded Public Login URL (/s/slug)",
+        "QR Code Entry & Exit System",
+        "WhatsApp & SMS Payment Reminders",
+        "Interactive Seat Layout Grid"
+      ]
+    },
+    {
+      name: "200 Seats",
+      badge: "Growth Pro",
+      desc: "Designed for high-capacity study libraries and multi-shift centers.",
+      seats: "Up to 200 Seats",
+      yearlyPrice: "2,999",
+      monthlyPrice: "3,749",
+      isPopular: true,
+      features: [
+        "Up to 200 Active Seats",
+        "All Standard Features Included",
+        "WhatsApp Automated Reminders",
+        "Real-time Dues & Revenue Analytics",
+        "Staff Access & Permission Control",
+        "Priority Customer Support"
+      ]
+    },
+    {
+      name: "Unlimited Seats",
+      badge: "Enterprise",
+      desc: "For library chains, coaching centers, and large-scale institutions.",
+      seats: "Unlimited Seats & Branches",
+      yearlyPrice: "4,999",
+      monthlyPrice: "6,249",
+      isPopular: false,
+      features: [
+        "Unlimited Seats & Branches",
+        "All Growth Pro Features",
+        "Multi-Branch Central Dashboard",
+        "Dedicated Account Manager",
+        "Custom API & Data Export Logs",
+        "24/7 SLA Priority Support"
+      ]
+    }
+  ];
+
+  return (
+    <div className="min-h-screen bg-slate-50 text-slate-900 font-sans antialiased selection:bg-blue-600 selection:text-white">
+      {/* Background Subtle Light Blue Mesh Gradients */}
+      <div className="fixed inset-0 pointer-events-none overflow-hidden z-0">
+        <div className="absolute -top-40 -left-40 w-[30rem] h-[30rem] bg-blue-100/80 rounded-full blur-3xl opacity-70" />
+        <div className="absolute top-1/3 -right-40 w-[30rem] h-[30rem] bg-sky-100/80 rounded-full blur-3xl opacity-70" />
+        <div className="absolute bottom-10 left-1/4 w-[30rem] h-[30rem] bg-indigo-50/80 rounded-full blur-3xl opacity-60" />
+      </div>
+
+      {/* Top Notice Banner if user was redirected from generic path */}
+      {notice && (
+        <div className="relative z-50 bg-amber-50 border-b border-amber-200 px-4 py-2.5 text-center text-amber-900 text-xs font-semibold flex items-center justify-center gap-2">
+          <HelpCircle className="w-4 h-4 text-amber-600 shrink-0" />
+          <span>{notice}</span>
+        </div>
+      )}
+
+      {/* Header */}
+      <header className="sticky top-0 z-40 backdrop-blur-md bg-white/90 border-b border-slate-200/80 shadow-xs">
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between">
+          <div className="flex items-center gap-3 cursor-pointer" onClick={() => navigate('/')}>
+            <div className="h-10 w-10 rounded-xl bg-blue-600 flex items-center justify-center shadow-md shadow-blue-500/20">
+              <Building2 className="w-6 h-6 text-white" />
+            </div>
+            <div>
+              <span className="text-xl font-black tracking-tight text-slate-900">Lib<span className="text-blue-600">Stack</span></span>
+              <span className="block text-[10px] font-bold text-slate-500 uppercase tracking-widest -mt-1">Library OS</span>
+            </div>
+          </div>
+
+          <nav className="hidden md:flex items-center gap-8 text-sm font-semibold text-slate-600">
+            <a href="#features" className="hover:text-blue-600 transition-colors">Features</a>
+            <a href="#workflow" className="hover:text-blue-600 transition-colors">How it Works</a>
+            <a href="#comparison" className="hover:text-blue-600 transition-colors">Why LibStack</a>
+            <a href="#pricing" className="hover:text-blue-600 transition-colors">Pricing</a>
+            <a href="#faq" className="hover:text-blue-600 transition-colors">FAQ</a>
+          </nav>
+
+          <div className="flex items-center gap-3">
+            <Button 
+              variant="ghost" 
+              onClick={() => navigate('/admin/login')}
+              className="text-slate-700 hover:text-blue-600 hover:bg-slate-100 text-xs font-bold h-9 px-4 rounded-xl"
+            >
+              Library Admin Login
+            </Button>
+            <Button 
+              onClick={() => navigate('/register')}
+              className="bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold h-9 px-4 rounded-xl shadow-md shadow-blue-600/20"
+            >
+              Start 7-Day Free Trial
+            </Button>
+          </div>
+        </div>
+      </header>
+
+      {/* Main Container */}
+      <main className="relative z-10">
+        {/* Hero Section */}
+        <section className="pt-16 pb-20 md:pt-24 md:pb-28 px-4 sm:px-6 lg:px-8 max-w-7xl mx-auto text-center">
+          <div className="inline-flex items-center gap-2 px-4 py-1.5 rounded-full bg-blue-50 border border-blue-200 text-xs font-bold text-blue-700 mb-8 shadow-xs">
+            <Sparkles className="w-3.5 h-3.5 text-blue-600" />
+            <span>Next-Gen Multi-Tenant Platform • 7-Day Risk-Free Trial</span>
+          </div>
+
+          <h1 className="text-4xl sm:text-6xl lg:text-7xl font-black text-slate-900 tracking-tight leading-[1.1] max-w-5xl mx-auto">
+            Transform Your Library Operations into a <span className="bg-gradient-to-r from-blue-600 via-sky-600 to-indigo-600 bg-clip-text text-transparent">Seamless Digital OS</span>
+          </h1>
+
+          <p className="mt-6 text-lg sm:text-xl text-slate-600 max-w-3xl mx-auto font-medium leading-relaxed">
+            Effortlessly manage seats, student attendance via QR code, subscription billing, multi-branch analytics, and custom library login links in one unified platform.
+          </p>
+
+          <div className="mt-10 flex flex-col sm:flex-row items-center justify-center gap-4 max-w-md mx-auto">
+            <Button 
+              onClick={() => navigate('/register')}
+              size="lg"
+              className="w-full sm:w-auto bg-blue-600 hover:bg-blue-700 text-white font-bold h-12 px-8 rounded-xl shadow-xl shadow-blue-600/25 flex items-center justify-center gap-2 text-base"
+            >
+              Start 7-Day Free Trial <ArrowRight className="w-5 h-5" />
+            </Button>
+            <Button 
+              onClick={() => navigate('/admin/login')}
+              variant="outline"
+              size="lg"
+              className="w-full sm:w-auto border-slate-300 bg-white hover:bg-slate-50 text-slate-800 font-bold h-12 px-8 rounded-xl text-base shadow-xs"
+            >
+              Library Admin Login
+            </Button>
+          </div>
+
+          <div className="mt-8 flex flex-wrap items-center justify-center gap-6 text-xs text-slate-600 font-semibold">
+            <span className="flex items-center gap-1.5">
+              <CheckCircle2 className="w-4 h-4 text-blue-600" /> No credit card required upfront
+            </span>
+            <span className="flex items-center gap-1.5">
+              <CheckCircle2 className="w-4 h-4 text-blue-600" /> 100% Money-Back Guarantee
+            </span>
+            <span className="flex items-center gap-1.5">
+              <CheckCircle2 className="w-4 h-4 text-blue-600" /> Setup in under 2 minutes
+            </span>
+          </div>
+
+          {/* Hero Vector Dashboard Illustration */}
+          <div className="mt-16 relative mx-auto max-w-5xl rounded-1xl border border-slate-200/90 bg-white p-3 sm:p-4 shadow-2xl shadow-blue-900/10 overflow-hidden">
+            <div className="rounded-xl border border-slate-200 bg-slate-50 p-6 text-left">
+              <div className="flex items-center justify-between border-b border-slate-200 pb-4 mb-6">
+                <div className="flex items-center gap-3">
+                  <div className="w-3 h-3 rounded-full bg-red-400" />
+                  <div className="w-3 h-3 rounded-full bg-yellow-400" />
+                  <div className="w-3 h-3 rounded-full bg-green-400" />
+                  <span className="ml-2 text-xs font-mono font-bold text-slate-500">libstack.app/s/coding</span>
+                </div>
+                <span className="px-2.5 py-1 rounded-md bg-emerald-100 text-emerald-800 text-xs font-mono font-bold">
+                  ● System Operational
+                </span>
+              </div>
+
+              {/* Vector Mock Grid */}
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                {/* Visual 1: QR Scan */}
+                <div className="p-4 rounded-xl bg-white border border-slate-200 shadow-xs">
+                  <div className="flex items-center gap-3 mb-3">
+                    <div className="p-2 rounded-lg bg-blue-50 text-blue-600">
+                      <QrCode className="w-5 h-5" />
+                    </div>
+                    <div>
+                      <h4 className="text-sm font-bold text-slate-900">Live Attendance</h4>
+                      <p className="text-xs text-slate-500">QR Check-in Activity</p>
+                    </div>
+                  </div>
+                  <div className="space-y-2 mt-4">
+                    <div className="flex items-center justify-between text-xs p-2 rounded-lg bg-slate-50 border border-slate-200">
+                      <span className="font-semibold text-slate-800">Rahul Sharma (Seat A-12)</span>
+                      <span className="text-blue-600 font-mono text-[11px] font-bold">09:15 AM</span>
+                    </div>
+                    <div className="flex items-center justify-between text-xs p-2 rounded-lg bg-slate-50 border border-slate-200">
+                      <span className="font-semibold text-slate-800">Priya Patel (Seat B-04)</span>
+                      <span className="text-blue-600 font-mono text-[11px] font-bold">09:18 AM</span>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Visual 2: Seat Plan */}
+                <div className="p-4 rounded-xl bg-white border border-slate-200 shadow-xs">
+                  <div className="flex items-center gap-3 mb-3">
+                    <div className="p-2 rounded-lg bg-indigo-50 text-indigo-600">
+                      <Armchair className="w-5 h-5" />
+                    </div>
+                    <div>
+                      <h4 className="text-sm font-bold text-slate-900">Seat Matrix</h4>
+                      <p className="text-xs text-slate-500">88% Occupied Today</p>
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-5 gap-1.5 mt-4">
+                    {Array.from({ length: 15 }).map((_, i) => (
+                      <div 
+                        key={i} 
+                        className={`h-7 rounded-md flex items-center justify-center text-[10px] font-bold border ${
+                          i % 4 === 0 
+                            ? 'bg-slate-100 border-slate-200 text-slate-400' 
+                            : 'bg-blue-50 border-blue-200 text-blue-700 font-mono'
+                        }`}
+                      >
+                        S{i + 1}
+                      </div>
+                    ))}
+                  </div>
+                </div>
+
+                {/* Visual 3: Revenue */}
+                <div className="p-4 rounded-xl bg-white border border-slate-200 shadow-xs">
+                  <div className="flex items-center gap-3 mb-3">
+                    <div className="p-2 rounded-lg bg-emerald-50 text-emerald-600">
+                      <TrendingUp className="w-5 h-5" />
+                    </div>
+                    <div>
+                      <h4 className="text-sm font-bold text-slate-900">Revenue Growth</h4>
+                      <p className="text-xs text-slate-500">Monthly Performance</p>
+                    </div>
+                  </div>
+                  <div className="mt-4 text-2xl font-black text-slate-900">
+                    ₹1,48,500 <span className="text-xs font-bold text-emerald-600 ml-1">+24.8%</span>
+                  </div>
+                  <div className="w-full bg-slate-100 h-2 rounded-full mt-3 overflow-hidden">
+                    <div className="bg-gradient-to-r from-blue-600 to-emerald-500 h-full w-[82%]" />
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        {/* Features Grid */}
+        <section id="features" className="py-20 px-4 sm:px-6 lg:px-8 max-w-7xl mx-auto">
+          <div className="text-center max-w-3xl mx-auto mb-16">
+            <span className="text-xs font-bold text-blue-600 uppercase tracking-widest">Built for Library Owners</span>
+            <h2 className="text-3xl sm:text-4xl font-black text-slate-900 mt-2">Everything You Need to Scale Your Library</h2>
+            <p className="text-slate-600 mt-3 text-base">Replace messy physical registers and outdated spreadsheets with a unified cloud management platform.</p>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
+            {features.map((f, idx) => (
+              <Card key={idx} className="bg-white border-slate-200 hover:border-blue-300 hover:shadow-lg transition-all duration-200">
+                <CardContent className="p-6">
+                  <div className="w-12 h-12 rounded-xl bg-blue-50 border border-blue-100 flex items-center justify-center mb-5">
+                    {f.icon}
+                  </div>
+                  <h3 className="text-lg font-bold text-slate-900 mb-2">{f.title}</h3>
+                  <p className="text-slate-600 text-sm leading-relaxed">{f.desc}</p>
+                </CardContent>
+              </Card>
+            ))}
+          </div>
+        </section>
+
+        {/* 4-Step Workflow */}
+        <section id="workflow" className="py-20 bg-white border-y border-slate-200">
+          <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
+            <div className="text-center max-w-3xl mx-auto mb-16">
+              <span className="text-xs font-bold text-blue-600 uppercase tracking-widest">Simple Onboarding</span>
+              <h2 className="text-3xl sm:text-4xl font-black text-slate-900 mt-2">Get Up & Running in 4 Easy Steps</h2>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-6">
+              {[
+                { step: "01", title: "Create Library Account", desc: "Sign up in 60 seconds and claim your unique library URL (/s/your-slug)." },
+                { step: "02", title: "Configure Seats & Plans", desc: "Define shift timings, pricing tiers, and visual seat layouts." },
+                { step: "03", title: "Share Student URL", desc: "Give students your branded URL or place front-desk QR codes." },
+                { step: "04", title: "Automate Operations", desc: "Track live attendance, send fee reminders, and analyze revenue." }
+              ].map((s, idx) => (
+                <div key={idx} className="p-6 rounded-1xl bg-slate-50 border border-slate-200/80 relative">
+                  <span className="text-3xl font-black text-blue-600/30 font-mono mb-2 block">{s.step}</span>
+                  <h3 className="text-lg font-bold text-slate-900 mb-2">{s.title}</h3>
+                  <p className="text-slate-600 text-sm">{s.desc}</p>
+                </div>
+              ))}
+            </div>
+          </div>
+        </section>
+
+        {/* Comparison Chart */}
+        <section id="comparison" className="py-20 px-4 sm:px-6 lg:px-8 max-w-5xl mx-auto">
+          <div className="text-center max-w-3xl mx-auto mb-16">
+            <span className="text-xs font-bold text-blue-600 uppercase tracking-widest">Comparison</span>
+            <h2 className="text-3xl sm:text-4xl font-black text-slate-900 mt-2">Why Upgrade to LibStack?</h2>
+          </div>
+
+          <div className="rounded-1xl border border-slate-200 bg-white overflow-hidden shadow-lg">
+            <div className="grid grid-cols-12 bg-slate-100 p-4 font-bold text-xs text-slate-700 border-b border-slate-200">
+              <div className="col-span-6 sm:col-span-6">Features</div>
+              <div className="col-span-3 sm:col-span-3 text-center text-blue-700">LibStack OS</div>
+              <div className="col-span-3 sm:col-span-3 text-center text-slate-400">Manual Registers</div>
+            </div>
+
+            <div className="divide-y divide-slate-100 text-sm">
+              {comparisonRows.map((row, idx) => (
+                <div key={idx} className="grid grid-cols-12 p-4 items-center">
+                  <div className="col-span-6 sm:col-span-6 font-semibold text-slate-800">{row.feature}</div>
+                  <div className="col-span-3 sm:col-span-3 flex justify-center text-emerald-600 font-bold">
+                    <CheckCircle2 className="w-5 h-5 text-emerald-600" />
+                  </div>
+                  <div className="col-span-3 sm:col-span-3 flex justify-center text-slate-300">
+                    <XCircle className="w-5 h-5 text-slate-300" />
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        </section>
+
+        {/* Pricing & 100% Risk-Free Guarantee */}
+        <section id="pricing" className="py-20 bg-slate-100/70 border-t border-slate-200">
+          <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
+            <div className="text-center max-w-3xl mx-auto mb-12">
+              <span className="text-xs font-bold text-blue-600 uppercase tracking-widest">Simple Transparent Pricing</span>
+              <h2 className="text-3xl sm:text-4xl font-black text-slate-900 mt-2">Start Your 7-Day Free Trial Today</h2>
+              
+              {/* Billing Toggle */}
+              <div className="mt-6 inline-flex items-center bg-white p-1.5 rounded-xl border border-slate-200 shadow-xs text-xs font-bold">
+                <button 
+                  onClick={() => setBillingCycle('monthly')}
+                  className={`px-4 py-2 rounded-lg transition-all ${billingCycle === 'monthly' ? 'bg-blue-600 text-white shadow-sm' : 'text-slate-600 hover:text-slate-900'}`}
+                >
+                  Monthly Billing
+                </button>
+                <button 
+                  onClick={() => setBillingCycle('yearly')}
+                  className={`px-4 py-2 rounded-lg transition-all flex items-center gap-1.5 ${billingCycle === 'yearly' ? 'bg-blue-600 text-white shadow-sm' : 'text-slate-600 hover:text-slate-900'}`}
+                >
+                  Yearly Billing <span className="bg-emerald-100 text-emerald-800 text-[10px] px-2 py-0.5 rounded font-black">20% OFF</span>
+                </button>
+              </div>
+            </div>
+
+            {/* 100% Risk-Free Guarantee Banner */}
+            <div className="max-w-4xl mx-auto mb-12 p-6 rounded-1xl bg-gradient-to-r from-blue-50 via-white to-blue-50 border border-blue-200 text-center shadow-md relative overflow-hidden">
+              <div className="flex flex-col sm:flex-row items-center justify-center gap-4 text-left">
+                <div className="w-14 h-14 rounded-1xl bg-blue-600 flex items-center justify-center shrink-0 text-white shadow-md shadow-blue-500/20">
+                  <ShieldCheck className="w-8 h-8" />
+                </div>
+                <div>
+                  <h3 className="text-lg font-black text-slate-900 flex items-center gap-2">
+                    100% Risk-Free Guarantee
+                  </h3>
+                  <p className="text-slate-600 text-sm mt-1 leading-relaxed">
+                    Try LibStack for 7 days. If it does not transform your library operations, cancel anytime within the first week for a full refund—no questions asked.
+                  </p>
+                </div>
+              </div>
+            </div>
+
+            {/* 4 Pricing Tiers */}
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6 max-w-7xl mx-auto">
+              {pricingPlans.map((plan, idx) => (
+                <Card 
+                  key={idx} 
+                  className={`p-6 flex flex-col justify-between transition-all duration-200 relative !overflow-visible ${
+                    plan.isPopular 
+                      ? 'bg-white border-2 border-blue-600 shadow-xl shadow-blue-600/10 z-10' 
+                      : 'bg-white border-slate-200 shadow-sm hover:border-slate-300'
+                  }`}
+                >
+                  {plan.isPopular && (
+                    <div className="absolute -top-3 left-1/2 -translate-x-1/2 bg-blue-600 text-white text-[10px] uppercase font-black px-3 py-1 rounded-full tracking-wider shadow-md">
+                      Most Popular
+                    </div>
+                  )}
+                  <div>
+                    <span className="inline-block text-[11px] font-bold text-blue-600 bg-blue-50 px-2.5 py-0.5 rounded-md mb-2">
+                      {plan.badge}
+                    </span>
+                    <h3 className="text-xl font-bold text-slate-900">{plan.name}</h3>
+                    <p className="text-xs text-slate-500 mt-1 h-10 leading-relaxed">{plan.desc}</p>
+                    
+                    <div className="my-5 pb-5 border-b border-slate-100">
+                      <div className="flex items-baseline gap-1">
+                        <span className="text-3xl font-black text-slate-900">
+                          ₹{billingCycle === 'yearly' ? plan.yearlyPrice : plan.monthlyPrice}
+                        </span>
+                        <span className="text-slate-500 text-xs font-semibold"> / month</span>
+                      </div>
+                      <p className="text-[11px] text-slate-400 font-medium mt-1">
+                        {billingCycle === 'yearly' ? 'Billed annually (20% discount applied)' : 'Billed monthly'}
+                      </p>
+                    </div>
+
+                    <ul className="space-y-2.5 text-xs text-slate-700 mb-6">
+                      {plan.features.map((feat, fIdx) => (
+                        <li key={fIdx} className="flex items-center gap-2">
+                          <Check className="w-4 h-4 text-blue-600 shrink-0" />
+                          <span>{feat}</span>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+
+                  <Button 
+                    onClick={() => navigate('/register')}
+                    className={`w-full font-bold h-11 text-xs rounded-xl ${
+                      plan.isPopular 
+                        ? 'bg-blue-600 hover:bg-blue-700 text-white shadow-md shadow-blue-600/20' 
+                        : 'bg-slate-900 hover:bg-slate-800 text-white'
+                    }`}
+                  >
+                    Start 7-Day Free Trial
+                  </Button>
+                </Card>
+              ))}
+            </div>
+          </div>
+        </section>
+
+        {/* FAQ Section */}
+        <section id="faq" className="py-20 px-4 sm:px-6 lg:px-8 max-w-4xl mx-auto">
+          <div className="text-center mb-12">
+            <span className="text-xs font-bold text-blue-600 uppercase tracking-widest">Got Questions?</span>
+            <h2 className="text-3xl sm:text-4xl font-black text-slate-900 mt-2">Frequently Asked Questions</h2>
+          </div>
+
+          <div className="space-y-4">
+            {faqs.map((faq, idx) => (
+              <div 
+                key={idx} 
+                className="rounded-1xl border border-slate-200 bg-white overflow-hidden shadow-xs transition-all"
+              >
+                <button 
+                  onClick={() => toggleFaq(idx)}
+                  className="w-full p-5 text-left font-bold text-slate-900 flex items-center justify-between text-base gap-4 hover:text-blue-600 transition-colors"
+                >
+                  <span>{faq.q}</span>
+                  <ChevronDown className={`w-5 h-5 text-slate-400 transition-transform ${openFaq === idx ? 'rotate-180 text-blue-600' : ''}`} />
+                </button>
+                {openFaq === idx && (
+                  <div className="px-5 pb-5 text-sm text-slate-600 leading-relaxed border-t border-slate-100 pt-4">
+                    {faq.a}
+                  </div>
+                )}
+              </div>
+            ))}
+          </div>
+        </section>
+
+        {/* Bottom CTA Banner */}
+        <section className="py-20 px-4 sm:px-6 lg:px-8 max-w-5xl mx-auto text-center">
+          <div className="p-10 rounded-3xl bg-gradient-to-tr from-blue-600 via-blue-700 to-indigo-800 text-white shadow-2xl shadow-blue-600/20 relative overflow-hidden">
+            <h2 className="text-3xl sm:text-5xl font-black tracking-tight">Ready to Modernize Your Library?</h2>
+            <p className="mt-4 text-blue-100 text-base max-w-2xl mx-auto font-medium">
+              Join hundreds of modern library owners using LibStack to automate attendance, seat management, and subscription revenue.
+            </p>
+            <div className="mt-8 flex flex-col sm:flex-row justify-center items-center gap-4">
+              <Button 
+                onClick={() => navigate('/register')}
+                size="lg"
+                className="w-full sm:w-auto bg-white hover:bg-slate-100 text-blue-700 font-bold h-12 px-8 rounded-xl shadow-lg text-base"
+              >
+                Start Your 7-Day Free Trial
+              </Button>
+              <Button 
+                onClick={() => navigate('/admin/login')}
+                variant="outline"
+                size="lg"
+                className="w-full sm:w-auto border-blue-400/50 bg-blue-700/50 hover:bg-blue-700 text-white font-bold h-12 px-8 rounded-xl text-base"
+              >
+                Library Admin Login
+              </Button>
+            </div>
+          </div>
+        </section>
+      </main>
+
+      {/* Footer */}
+      <footer className="border-t border-slate-200 bg-white py-12 text-slate-500 text-xs">
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 flex flex-col sm:flex-row items-center justify-between gap-6">
+          <div className="flex items-center gap-2">
+            <div className="h-6 w-6 rounded-lg bg-blue-600 flex items-center justify-center">
+              <Building2 className="w-3.5 h-3.5 text-white" />
+            </div>
+            <span className="font-bold text-slate-900 text-sm">LibStack OS</span>
+            <span className="text-slate-400">| Multi-Tenant Library Management System</span>
+          </div>
+
+          <div className="flex items-center gap-6 font-semibold text-slate-600">
+            <a href="#features" className="hover:text-blue-600 transition-colors">Features</a>
+            <a href="#pricing" className="hover:text-blue-600 transition-colors">Pricing</a>
+            <a href="#faq" className="hover:text-blue-600 transition-colors">FAQ</a>
+            <a href="/admin/login" className="hover:text-blue-600 transition-colors">Admin Login</a>
+          </div>
+
+          <p>© {new Date().getFullYear()} LibStack. All rights reserved.</p>
+        </div>
+      </footer>
+    </div>
+  );
+};

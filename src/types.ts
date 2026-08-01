@@ -1,24 +1,73 @@
 export type UserRole = 'super-admin' | 'library-admin' | 'library-staff' | 'student';
 
+export type InvitationStatus = 'pending' | 'delivered' | 'viewed' | 'accepted' | 'declined' | 'expired' | 'failed';
+
+export interface Invitation {
+  id: string;
+  token: string;
+  senderLibraryId: string;
+  senderLibraryName: string;
+  receiverUserUid?: string; // Optional if user doesn't exist yet, but here we only send to existing
+  invitedMobile: string;
+  invitedEmail: string;
+  invitedRole: UserRole;
+  status: InvitationStatus;
+  deliveryChannels: ('whatsapp' | 'email' | 'sms')[];
+  deliveryLogs: {
+    status: InvitationStatus;
+    timestamp: any;
+    message?: string;
+  }[];
+  expiresAt: any;
+  acceptedAt?: any;
+  declinedAt?: any;
+  createdAt: any;
+  updatedAt: any;
+}
+
+export interface LibraryMembership {
+  id: string;
+  userId: string;
+  libraryId: string;
+  libraryName: string;
+  role: UserRole;
+  status: 'active' | 'transferred_out' | 'inactive' | 'suspended';
+  joinedAt: any;
+  transferredAt?: any;
+  seatId?: string;
+  seatNumber?: number;
+}
+
 export interface UserProfile {
   uid: string;
   email: string;
   role: UserRole;
   libraryId?: string;
   name?: string;
+  phone?: string;
   approvalStatus?: 'pending' | 'approved' | 'rejected' | 'disabled'; // Legacy
   verificationStatus?: 'pending' | 'approved' | 'rejected';
   accountStatus?: 'active' | 'inactive' | 'suspended' | 'released';
   rejectionReason?: string;
   registrationDetails?: any;
+  memberships?: {
+    [libraryId: string]: {
+      role: UserRole;
+      status: string;
+      libraryName: string;
+    }
+  };
 }
 
 export interface Library {
   id: string;
+  code: string; // Unique short code e.g. EDU001
+  slug: string; // SEO friendly slug e.g. education-library
   name: string;
   address: string;
   totalSeats: number;
   extraSeats?: number;
+  seatLayout?: any;
   isActive: boolean;
   verificationStatus?: 'pending' | 'approved' | 'rejected';
   accountStatus?: 'active' | 'inactive' | 'suspended' | 'closed';
@@ -90,7 +139,7 @@ export interface Student {
   endDate?: any;
   planDuration?: '6h' | '12h' | '24h';
   planType: 'monthly' | 'weekly' | 'quarterly' | 'custom_date';
-  status: 'active' | 'expired' | 'pending' | 'disabled';
+  status: 'active' | 'inactive' | 'expired';
   uid?: string;
   amount?: number;
   lastPayment?: any;
@@ -100,6 +149,7 @@ export interface Student {
 export interface AttendanceLog {
   id: string;
   studentId: string;
+  studentName?: string;
   libraryId: string;
   loginTime: any;
   logoutTime: any | null; 
@@ -175,6 +225,19 @@ export interface AppNotification {
   created_at: any;
   link?: string;
   targetId?: string;
+  imageUrl?: string;
+  image?: string;
+  image_url?: string;
+  attachment?: string;
+  avatar?: string;
+  screenshotUrl?: string;
+}
+
+export interface OTPTracker {
+  phone: string;
+  count: number;
+  lastRequest: any;
+  expiry?: any;
 }
 
 export type SlotType = 'morning' | 'evening' | 'full_day';
@@ -224,7 +287,7 @@ export interface SystemLog {
   action: string;
   message: string;
   stack?: string;
-  level: 'info' | 'warn' | 'error';
+  level: 'info' | 'warn' | 'error' | 'critical' | 'success';
   // API specific
   apiEndpoint?: string;
   httpMethod?: string;
@@ -238,5 +301,6 @@ export interface SystemLog {
   sessionId?: string;
   requestId?: string;
   timestamp: any;
+  expireAt?: any;
   metadata?: any;
 }

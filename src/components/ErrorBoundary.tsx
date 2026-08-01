@@ -29,7 +29,7 @@ export class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoun
   render() {
     if (this.state.hasError) {
       return (
-        <div className="p-8 bg-red-50 border-2 border-red-200 rounded-2xl text-center my-8 shadow-sm">
+        <div className="p-8 bg-red-50 border-2 border-red-200 rounded-1xl text-center my-8 shadow-sm">
           <AlertTriangle className="h-10 w-10 text-red-500 mx-auto mb-4" />
           <h2 className="text-xl font-bold text-red-900 mb-2">{this.props.fallbackTitle || 'Rendering Error'}</h2>
           <div className="max-w-md mx-auto">

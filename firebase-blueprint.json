@@ -78,8 +78,15 @@
       "type": "object",
       "properties": {
         "email": { "type": "string" },
-        "role": { "type": "string", "enum": ["super-admin", "library-admin", "library-sub-admin", "student"] },
-        "libraryId": { "type": "string", "description": "Associated library for library-admin and student" }
+        "name": { "type": "string" },
+        "phone": { "type": "string" },
+        "role": { "type": "string", "enum": ["super-admin", "library-admin", "library-staff", "student"] },
+        "libraryId": { "type": "string", "description": "Associated library for library-admin and student" },
+        "approvalStatus": { "type": "string", "enum": ["pending", "approved", "rejected", "disabled"] },
+        "verificationStatus": { "type": "string", "enum": ["pending", "approved", "rejected"] },
+        "accountStatus": { "type": "string", "enum": ["active", "inactive", "suspended", "released"] },
+        "registrationDetails": { "type": "object" },
+        "uid": { "type": "string" }
       },
       "required": ["email", "role"]
     },
@@ -95,15 +102,114 @@
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["libraryId", "label", "amount", "date"]
+    },
+    "SystemLog": {
+      "title": "System Log",
+      "description": "Application diagnostic and error logs.",
+      "type": "object",
+      "properties": {
+        "level": { "type": "string", "enum": ["info", "warn", "error", "critical"] },
+        "message": { "type": "string" },
+        "timestamp": { "type": "string", "format": "date-time" },
+        "module": { "type": "string" },
+        "page": { "type": "string" },
+        "action": { "type": "string" },
+        "userId": { "type": "string" },
+        "userName": { "type": "string" },
+        "libraryId": { "type": "string" },
+        "browser": { "type": "string" },
+        "os": { "type": "string" },
+        "device": { "type": "string" },
+        "stack": { "type": "string" },
+        "expireAt": { "type": "string", "format": "date-time", "description": "Firestore TTL field" }
+      },
+      "required": ["level", "message", "timestamp", "expireAt"]
+    },
+    "Invoice": {
+      "title": "Invoice",
+      "description": "Platform subscription invoice for a library.",
+      "type": "object",
+      "properties": {
+        "libraryId": { "type": "string" },
+        "billingMonth": { "type": "string" },
+        "activeStudentCount": { "type": "number" },
+        "costPerStudent": { "type": "number" },
+        "totalAmount": { "type": "number" },
+        "discountAmount": { "type": "number" },
+        "gstAmount": { "type": "number" },
+        "finalAmount": { "type": "number" },
+        "status": { "type": "string", "enum": ["pending", "paid", "overdue", "verifying", "cancelled"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "paidAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["libraryId", "billingMonth", "finalAmount", "status"]
+    },
+    "Notification": {
+      "title": "Notification",
+      "description": "User notifications.",
+      "type": "object",
+      "properties": {
+        "user_uid": { "type": "string" },
+        "title": { "type": "string" },
+        "message": { "type": "string" },
+        "type": { "type": "string" },
+        "read": { "type": "boolean" },
+        "created_at": { "type": "string", "format": "date-time" }
+      },
+      "required": ["user_uid", "title", "read"]
+    },
+    "AuditLog": {
+      "title": "Audit Log",
+      "description": "System audit trail.",
+      "type": "object",
+      "properties": {
+        "action": { "type": "string" },
+        "details": { "type": "object" },
+        "timestamp": { "type": "string", "format": "date-time" },
+        "userId": { "type": "string" },
+        "userRole": { "type": "string" }
+      },
+      "required": ["action", "timestamp"]
+    },
+    "OTPRequest": {
+      "title": "OTP Request",
+      "description": "Tracking OTP requests for rate limiting.",
+      "type": "object",
+      "properties": {
+        "phone": { "type": "string" },
+        "count": { "type": "number" },
+        "lastRequest": { "type": "string", "format": "date-time" },
+        "expiry": { "type": "string", "format": "date-time" }
+      },
+      "required": ["phone", "count", "lastRequest"]
     }
   },
   "firestore": {
     "/libraries/{libraryId}": { "schema": "Library", "description": "Libraries collection" },
     "/students/{studentId}": { "schema": "Student", "description": "Students collection" },
-    "/attendance/{recordId}": { "schema": "Attendance", "description": "Attendance logs" },
-    "/payments/{paymentId}": { "schema": "Payment", "description": "Payment history" },
+    "/attendance_logs/{recordId}": { "schema": "Attendance", "description": "Attendance logs" },
+    "/bills/{billId}": { "schema": "Payment", "description": "Payment history" },
     "/inquiries/{inquiryId}": { "schema": "Inquiry", "description": "Leads" },
     "/users/{userId}": { "schema": "User", "description": "User profiles" },
-    "/expenses/{expenseId}": { "schema": "Expense", "description": "Library expenses" }
-  }
+    "/expenses/{expenseId}": { "schema": "Expense", "description": "Library expenses" },
+    "/system_logs/{logId}": { "schema": "SystemLog", "description": "System logs with TTL" },
+    "/invoices/{invoiceId}": { "schema": "Invoice", "description": "SaaS invoices" },
+    "/notifications/{notificationId}": { "schema": "Notification", "description": "Notifications" },
+    "/otp_trackers/{phone}": { "schema": "OTPRequest", "description": "OTP rate limiting" },
+    "/audit_logs/{logId}": { "schema": "AuditLog", "description": "Audit trail" },
+    "/admin_requests/{requestId}": { "schema": "User", "description": "Pending admin registrations" }
+  },
+  "indexes": [
+    { "collectionGroup": "students", "queryScope": "COLLECTION", "fields": [ { "fieldPath": "libraryId", "order": "ASCENDING" }, { "fieldPath": "status", "order": "ASCENDING" } ] },
+    { "collectionGroup": "students", "queryScope": "COLLECTION", "fields": [ { "fieldPath": "libraryId", "order": "ASCENDING" }, { "fieldPath": "expiryDate", "order": "ASCENDING" } ] },
+    { "collectionGroup": "bills", "queryScope": "COLLECTION", "fields": [ { "fieldPath": "libraryId", "order": "ASCENDING" }, { "fieldPath": "status", "order": "ASCENDING" } ] },
+    { "collectionGroup": "bills", "queryScope": "COLLECTION", "fields": [ { "fieldPath": "libraryId", "order": "ASCENDING" }, { "fieldPath": "date", "order": "DESCENDING" } ] },
+    { "collectionGroup": "attendance_logs", "queryScope": "COLLECTION", "fields": [ { "fieldPath": "libraryId", "order": "ASCENDING" }, { "fieldPath": "timestamp", "order": "DESCENDING" } ] },
+    { "collectionGroup": "expenses", "queryScope": "COLLECTION", "fields": [ { "fieldPath": "libraryId", "order": "ASCENDING" }, { "fieldPath": "date", "order": "DESCENDING" } ] },
+    { "collectionGroup": "inquiries", "queryScope": "COLLECTION", "fields": [ { "fieldPath": "libraryId", "order": "ASCENDING" }, { "fieldPath": "createdAt", "order": "DESCENDING" } ] },
+    { "collectionGroup": "system_logs", "queryScope": "COLLECTION", "fields": [ { "fieldPath": "level", "order": "ASCENDING" }, { "fieldPath": "timestamp", "order": "DESCENDING" } ] },
+    { "collectionGroup": "invoices", "queryScope": "COLLECTION", "fields": [ { "fieldPath": "status", "order": "ASCENDING" }, { "fieldPath": "finalAmount", "order": "DESCENDING" } ] },
+    { "collectionGroup": "invoices", "queryScope": "COLLECTION", "fields": [ { "fieldPath": "libraryId", "order": "ASCENDING" }, { "fieldPath": "createdAt", "order": "DESCENDING" } ] },
+    { "collectionGroup": "notifications", "queryScope": "COLLECTION", "fields": [ { "fieldPath": "user_uid", "order": "ASCENDING" }, { "fieldPath": "created_at", "order": "DESCENDING" } ] }
+  ]
 }

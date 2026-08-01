@@ -70,22 +70,28 @@ export function PublicInquiryForm() {
       });
 
       // Notify the library owner/admin
-      if (library?.ownerUid) {
-        await addDoc(collection(db, 'notifications'), {
-          user_uid: library.ownerUid,
-          title: '📞 New Inquiry Received',
-          message: `${formData.name} submitted a new inquiry for ${library.name}.`,
-          type: 'inquiry',
-          targetId: inquiryRef.id,
-          read: false,
-          created_at: serverTimestamp()
-        });
+      try {
+        if (library?.ownerUid) {
+          await addDoc(collection(db, 'notifications'), {
+            user_uid: library.ownerUid,
+            title: '📞 New Inquiry Received',
+            message: `${formData.name} submitted a new inquiry for ${library.name}.`,
+            type: 'inquiry',
+            targetId: inquiryRef.id,
+            read: false,
+            created_at: serverTimestamp()
+          });
+        }
+      } catch (notifyError) {
+        console.error("Failed to create notification:", notifyError);
+        // We don't fail the whole inquiry submission if just notification fails
       }
 
       setSubmitted(true);
       setErrors({});
       toast.success('Inquiry submitted successfully!');
     } catch (error) {
+      console.error("Inquiry submission error:", error);
       toast.error('Failed to submit inquiry');
     } finally {
       setLoading(false);
@@ -125,7 +131,7 @@ export function PublicInquiryForm() {
               <img src={library.branding.logoUrl} alt={library.name} className="h-16 w-16 object-contain" />
             </div>
           ) : (
-            <div className="mx-auto w-16 h-16 bg-primary/10 rounded-2xl flex items-center justify-center mb-4">
+            <div className="mx-auto w-16 h-16 bg-primary/10 rounded-1xl flex items-center justify-center mb-4">
               <Building2 className="h-8 w-8 text-primary" style={{ color: library?.branding?.enableCustomTheme ? library.branding.primaryColor : '' }} />
             </div>
           )}
@@ -142,14 +148,14 @@ export function PublicInquiryForm() {
           )}
         </CardHeader>
         <CardContent>
-          <form onSubmit={handleSubmit} className="space-y-4">
-            <div className="space-y-2">
-              <Label htmlFor="source" className="font-semibold">How did you hear about us?</Label>
-              <Select value={formData.source} onValueChange={v => setFormData({...formData, source: v})}>
-                <SelectTrigger id="source" className="rounded-xl h-11 border-slate-200">
+          <form onSubmit={handleSubmit} className="space-y-6">
+            <div className="flex flex-col gap-1.5">
+              <Label htmlFor="source" className="text-[10px] font-black uppercase tracking-[0.2em] text-slate-400">How did you hear about us? <span className="text-red-500">*</span></Label>
+              <Select value={formData.source} onValueChange={(v: any) => setFormData({...formData, source: v})}>
+                <SelectTrigger id="source" className="rounded-xl h-12 border-slate-200">
                   <SelectValue placeholder="Select source" />
                 </SelectTrigger>
-                <SelectContent>
+                <SelectContent className="rounded-xl">
                   <SelectItem value="online">Online Search / Google</SelectItem>
                   <SelectItem value="social">Social Media (Instagram/Facebook)</SelectItem>
                   <SelectItem value="friend">Friend / Referral</SelectItem>
@@ -159,12 +165,12 @@ export function PublicInquiryForm() {
               </Select>
             </div>
 
-            <div className="space-y-2">
-              <Label htmlFor="name" className={cn("font-semibold", errors.name && "text-red-500")}>Full Name</Label>
+            <div className="flex flex-col gap-1.5">
+              <Label htmlFor="name" className="text-[10px] font-black uppercase tracking-[0.2em] text-slate-400">Full Name <span className="text-red-500">*</span></Label>
               <Input 
                 id="name" 
                 placeholder="Enter your name" 
-                className={cn("rounded-xl h-11", errors.name && "border-red-500")}
+                className={cn("rounded-xl h-12 border-slate-200", errors.name && "border-red-500")}
                 style={{ borderColor: errors.name ? '' : (library?.branding?.enableCustomTheme ? library.branding.primaryColor : '') }}
                 value={formData.name}
                 onChange={e => setFormData({...formData, name: e.target.value})}
@@ -172,13 +178,13 @@ export function PublicInquiryForm() {
               {errors.name && <p className="text-[10px] font-bold text-red-500 uppercase tracking-tight">{errors.name}</p>}
             </div>
 
-            <div className="space-y-2">
-              <Label htmlFor="email" className={cn("font-semibold", errors.email && "text-red-500")}>Email Address</Label>
+            <div className="flex flex-col gap-1.5">
+              <Label htmlFor="email" className="text-[10px] font-black uppercase tracking-[0.2em] text-slate-400">Email Address</Label>
               <Input 
                 id="email" 
                 type="email"
                 placeholder="Enter your email address" 
-                className={cn("rounded-xl h-11", errors.email && "border-red-500")}
+                className={cn("rounded-xl h-12 border-slate-200", errors.email && "border-red-500")}
                 style={{ borderColor: errors.email ? '' : (library?.branding?.enableCustomTheme ? library.branding.primaryColor : '') }}
                 value={formData.email}
                 onChange={e => setFormData({...formData, email: e.target.value})}
@@ -186,13 +192,13 @@ export function PublicInquiryForm() {
               {errors.email && <p className="text-[10px] font-bold text-red-500 uppercase tracking-tight">{errors.email}</p>}
             </div>
 
-            <div className="space-y-2">
-              <Label htmlFor="phone" className={cn("font-semibold", errors.phone && "text-red-500")}>Phone Number</Label>
+            <div className="flex flex-col gap-1.5">
+              <Label htmlFor="phone" className="text-[10px] font-black uppercase tracking-[0.2em] text-slate-400">Phone Number <span className="text-red-500">*</span></Label>
               <Input 
                 id="phone" 
                 type="tel" 
                 placeholder="Enter your phone number" 
-                className={cn("rounded-xl h-11", errors.phone && "border-red-500")}
+                className={cn("rounded-xl h-12 border-slate-200", errors.phone && "border-red-500")}
                 style={{ borderColor: errors.phone ? '' : (library?.branding?.enableCustomTheme ? library.branding.primaryColor : '') }}
                 value={formData.phone}
                 onChange={e => setFormData({...formData, phone: e.target.value})}
@@ -202,7 +208,7 @@ export function PublicInquiryForm() {
 
             <Button 
               type="submit" 
-              className="w-full rounded-xl h-11 font-bold mt-4 shadow-lg"
+              className="w-full rounded-xl h-12 font-bold mt-4 shadow-lg"
               style={{ backgroundColor: library?.branding?.enableCustomTheme ? library.branding.primaryColor : '' }}
               disabled={loading}
             >

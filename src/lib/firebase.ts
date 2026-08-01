@@ -68,14 +68,4 @@ export function handleFirestoreError(error: unknown, operationType: OperationTyp
   }
 }
 
-// Test connection to Firestore
-async function testConnection() {
-  try {
-    await getDocFromServer(doc(db, '_connection_test_', 'test'));
-  } catch (error) {
-    if (error instanceof Error && error.message.includes('the client is offline')) {
-      console.error("Firestore is offline. Please check your internet connection or Firebase configuration.");
-    }
-  }
-}
-testConnection().catch(err => console.error("testConnection unhandled error:", err));
+

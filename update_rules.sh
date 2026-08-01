@@ -1,0 +1,1 @@
+sed -i "s/( 'libraryId' in userData && userData.libraryId == libraryId )/( ('libraryId' in userData && userData.libraryId == libraryId) || ('memberships' in userData && libraryId in userData.memberships) )/g" firestore.rules

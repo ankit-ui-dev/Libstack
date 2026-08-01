@@ -6,7 +6,7 @@
 3466:                      <Card className={cn("border-none shadow-2xl", finalProfit >= 0 ? "bg-primary text-white" : "bg-red-900 text-white")}>
 3700:                            className="h-8 w-8 text-red-500 hover:text-red-700 hover:bg-red-50 rounded-lg transition-colors border-none"
 3734:                              className="h-8 w-8 text-red-500 hover:text-red-700 hover:bg-red-50 rounded-lg transition-colors border-none"
-4000:                    <div className="bg-red-50/50 p-6 rounded-2xl border border-red-100 flex flex-col justify-between">
+4000:                    <div className="bg-red-50/50 p-6 rounded-1xl border border-red-100 flex flex-col justify-between">
 4003:                          <div className="p-2 bg-red-100 rounded-xl">
 4354:                    Comment <span className="text-[10px] text-red-500 uppercase font-extrabold tracking-wider bg-red-50 px-2 py-0.5 rounded-full">Mandatory</span>
 4388:                  inquiryActionModal.type === 'reject' ? 'bg-red-500 hover:bg-red-600 shadow-red-500/20' : 

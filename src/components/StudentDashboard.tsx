@@ -10,7 +10,7 @@ import { Label } from './ui/label';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from './ui/table';
 import { format, differenceInMinutes } from 'date-fns';
 import QRCode from 'react-qr-code';
-import { QrCode as QrIcon, Armchair, CalendarCheck, Building2, CreditCard, IndianRupee, AlertCircle, CheckCircle2, Copy, ExternalLink, ShieldCheck } from 'lucide-react';
+import { QrCode as QrIcon, Armchair, CalendarCheck, Building2, CreditCard, IndianRupee, AlertCircle, CheckCircle2, Copy, ExternalLink, ShieldCheck, Clock, History } from 'lucide-react';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogFooter, DialogTrigger } from './ui/dialog';
 import { toast } from 'sonner';
 import { copyToClipboard } from '../lib/utils';
@@ -327,49 +327,78 @@ export function StudentDashboard({ user }: { user: UserProfile }) {
   };
 
   return (
-    <div className="space-y-8">
+    <div className="space-y-8 animate-in fade-in duration-1000">
+      {/* Welcome Header */}
+      <div className="flex flex-col md:flex-row md:items-end justify-between gap-6 pb-2">
+        <div>
+          <Badge className="bg-primary/10 text-primary border-none mb-3 px-3 py-1 rounded-lg font-bold text-[10px] uppercase tracking-widest">Student Portal</Badge>
+          <h1 className="text-4xl font-black tracking-tight text-slate-900">Welcome, {user.name?.split(' ')[0]}</h1>
+          <p className="text-slate-500 font-medium mt-1">Manage your library access and track your attendance.</p>
+        </div>
+        <div className="flex items-center gap-3 bg-white p-2 rounded-1xl shadow-sm border border-slate-100">
+          <div className="h-10 w-10 rounded-xl bg-slate-900 grid place-items-center text-white">
+            <Clock size={20} />
+          </div>
+          <div className="pr-4">
+            <p className="text-[10px] font-bold text-slate-400 uppercase tracking-wider leading-none mb-1">Current Session</p>
+            <p className="text-sm font-black text-slate-800 leading-none">{format(new Date(), 'hh:mm a')}</p>
+          </div>
+        </div>
+      </div>
+
       <div className="grid gap-8 lg:grid-cols-3">
         <div className="space-y-8 lg:col-span-1">
-          <Card className="overflow-hidden border-none shadow-2xl">
-            <CardHeader className="bg-primary p-8 text-center text-white">
-              <CardTitle className="text-xl font-bold">Your Entry Pass</CardTitle>
-              <CardDescription className="text-white/80">Scan this at the library entrance</CardDescription>
-            </CardHeader>
-            <CardContent className="flex flex-col items-center justify-center p-10">
-              <div className="rounded-3xl bg-white p-6 shadow-xl ring-4 ring-slate-50">
-                <QRCode value={user.uid} size={200} />
+          {/* Identity Card */}
+          <Card className="overflow-hidden border-none shadow-2xl bg-white group">
+            <div className="bg-slate-900 p-8 text-center text-white relative overflow-hidden">
+              <div className="absolute top-0 right-0 p-4 opacity-10 group-hover:rotate-12 transition-transform duration-700">
+                <QrIcon size={100} />
               </div>
-              <div className="mt-8 text-center">
-                <p className="text-sm font-bold uppercase tracking-widest text-slate-400">Student ID</p>
-                <p className="text-lg font-mono font-bold text-slate-900">{user.uid.slice(0, 8).toUpperCase()}</p>
+              <CardTitle className="text-xl font-black tracking-tight relative z-10">Your Entry Pass</CardTitle>
+              <CardDescription className="text-slate-400 font-bold text-[10px] uppercase tracking-widest mt-1 relative z-10">Scan at the entrance</CardDescription>
+            </div>
+            <CardContent className="flex flex-col items-center justify-center p-10 bg-gradient-to-b from-slate-900 to-white">
+              <div className="rounded-[40px] bg-white p-8 shadow-2xl shadow-slate-200 ring-8 ring-slate-50/50 transform group-hover:scale-105 transition-transform duration-500">
+                <QRCode value={user.uid} size={180} />
+              </div>
+              <div className="mt-10 text-center">
+                <p className="text-[10px] font-black uppercase tracking-[0.2em] text-slate-400 mb-2">Student Identity</p>
+                <div className="flex items-center gap-3">
+                  <span className="h-2 w-2 rounded-full bg-primary animate-pulse" />
+                  <p className="text-xl font-mono font-black text-slate-900 tracking-tighter">{user.uid.slice(0, 12).toUpperCase()}</p>
+                </div>
               </div>
             </CardContent>
           </Card>
 
-          <Card className="border-none shadow-xl bg-gradient-to-br from-slate-900 to-slate-800 text-white">
-            <CardHeader>
-              <CardTitle className="text-xs font-bold uppercase tracking-wider opacity-60">Membership Status</CardTitle>
+          {/* Status Card */}
+          <Card className="border-none shadow-xl bg-gradient-to-br from-primary to-primary-dark text-white relative overflow-hidden">
+            <div className="absolute -bottom-8 -right-8 opacity-10">
+              <ShieldCheck size={160} />
+            </div>
+            <CardHeader className="pb-2">
+              <CardTitle className="text-[10px] font-black uppercase tracking-[0.2em] opacity-70">Membership Status</CardTitle>
             </CardHeader>
-            <CardContent>
+            <CardContent className="relative z-10">
               <div className="flex items-center justify-between">
                 <div>
-                  <p className="text-3xl font-extrabold">{student.status === 'active' ? 'Active' : 'Expired'}</p>
-                  <p className="mt-1 text-sm opacity-60">Valid until {format(student.expiryDate.toDate(), 'MMM dd, yyyy')}</p>
+                  <p className="text-4xl font-black tracking-tight">{student.status === 'active' ? 'ACTIVE' : 'EXPIRED'}</p>
+                  <p className="mt-1 text-xs font-bold text-white/60">Expires {format(expiryDate || new Date(), 'MMM dd, yyyy')}</p>
                 </div>
-                <div className={`grid h-12 w-12 place-items-center rounded-2xl ${student.status === 'active' ? 'bg-success/20 text-success' : 'bg-danger/20 text-danger'}`}>
-                  {student.status === 'active' ? <CalendarCheck size={24} /> : <AlertCircle size={24} />}
+                <div className={`grid h-14 w-14 place-items-center rounded-1xl backdrop-blur-md shadow-inner ${student.status === 'active' ? 'bg-white/20 text-white' : 'bg-red-500/20 text-red-100'}`}>
+                  {student.status === 'active' ? <CalendarCheck size={28} /> : <AlertCircle size={28} />}
                 </div>
               </div>
               {student.status === 'active' && (
-                <div className="mt-6">
-                  <div className="flex justify-between text-xs font-bold uppercase tracking-wider opacity-60 mb-2">
-                    <span>Days Remaining</span>
-                    <span>{daysRemaining} Days</span>
+                <div className="mt-8">
+                  <div className="flex justify-between text-[10px] font-black uppercase tracking-widest text-white/50 mb-3">
+                    <span>Subscription Progress</span>
+                    <span>{daysRemaining} Days Left</span>
                   </div>
-                  <div className="h-2 w-full rounded-full bg-white/10 overflow-hidden">
+                  <div className="h-3 w-full rounded-full bg-white/10 overflow-hidden backdrop-blur-sm p-0.5">
                     <div 
-                      className="h-full bg-primary transition-all" 
-                      style={{ width: `${Math.min(100, (daysRemaining / 30) * 100)}%` }}
+                      className="h-full bg-white rounded-full transition-all duration-1000 ease-out" 
+                      style={{ width: `${Math.max(5, Math.min(100, (daysRemaining / 30) * 100))}%` }}
                     />
                   </div>
                 </div>
@@ -379,62 +408,72 @@ export function StudentDashboard({ user }: { user: UserProfile }) {
         </div>
 
         <div className="space-y-8 lg:col-span-2">
+          {/* Quick Stats Grid */}
           <div className="grid gap-6 sm:grid-cols-2 md:grid-cols-3">
-            <Card className="border-none shadow-xl">
-              <CardHeader className="flex flex-row items-center justify-between pb-2">
-                <CardTitle className="text-xs font-bold uppercase tracking-wider text-slate-500">Last Payment</CardTitle>
-                <CreditCard className="h-4 w-4 text-green-500" />
-              </CardHeader>
-              <CardContent>
-                <div className="text-2xl font-extrabold text-slate-900">
-                  {student.lastPayment ? format(student.lastPayment.toDate(), 'MMM dd, yyyy') : 'No Record'}
+            <Card className="border-none shadow-xl bg-white hover:shadow-2xl transition-all duration-300 group">
+              <CardContent className="p-6">
+                <div className="flex items-center justify-between mb-4">
+                  <div className="p-3 bg-emerald-50 text-emerald-600 rounded-1xl group-hover:bg-emerald-600 group-hover:text-white transition-colors">
+                    <CreditCard size={20} />
+                  </div>
                 </div>
-                <p className="mt-1 text-sm font-medium text-slate-500">Most recent transaction</p>
+                <h3 className="text-[10px] font-black text-slate-400 uppercase tracking-widest mb-1">Last Payment</h3>
+                <p className="text-xl font-black text-slate-900">
+                  {student.lastPayment ? format(student.lastPayment.toDate(), 'MMM dd, yyyy') : 'No Record'}
+                </p>
+                <p className="text-[10px] font-bold text-emerald-600 uppercase tracking-wider mt-2">Verified Transaction</p>
               </CardContent>
             </Card>
-            <Card className="border-none shadow-xl">
-              <CardHeader className="flex flex-row items-center justify-between pb-2">
-                <CardTitle className="text-xs font-bold uppercase tracking-wider text-slate-500">Assigned Seat</CardTitle>
-                <Armchair className="h-4 w-4 text-primary" />
-              </CardHeader>
-              <CardContent>
-                <div className="text-4xl font-extrabold">#{student.seatNumber}</div>
-                <p className="mt-1 text-sm font-medium text-slate-500">Fixed seat allocation</p>
+
+            <Card className="border-none shadow-xl bg-white hover:shadow-2xl transition-all duration-300 group">
+              <CardContent className="p-6">
+                <div className="flex items-center justify-between mb-4">
+                  <div className="p-3 bg-primary/5 text-primary rounded-1xl group-hover:bg-primary group-hover:text-white transition-colors">
+                    <Armchair size={20} />
+                  </div>
+                  <Badge className="bg-primary/10 text-primary border-none text-[10px] font-black">FIXED</Badge>
+                </div>
+                <h3 className="text-[10px] font-black text-slate-400 uppercase tracking-widest mb-1">Assigned Seat</h3>
+                <p className="text-4xl font-black text-slate-900 tracking-tighter">#{student.seatNumber}</p>
+                <p className="text-[10px] font-bold text-slate-400 uppercase tracking-wider mt-2">Library Zone A</p>
               </CardContent>
             </Card>
-            {library && (
-              <Card className="border-none shadow-xl">
-                <CardHeader className="flex flex-row items-center justify-between pb-2">
-                  <CardTitle className="text-xs font-bold uppercase tracking-wider text-slate-500">Library</CardTitle>
-                  <Building2 className="h-4 w-4 text-blue-500" />
-                </CardHeader>
-                <CardContent>
-                  <div className="text-xl font-bold text-slate-900 truncate">{library.name}</div>
-                  <p className="mt-1 text-sm font-medium text-slate-500 truncate">{library.address}</p>
-                </CardContent>
-              </Card>
-            )}
+
+            <Card className="border-none shadow-xl bg-slate-900 text-white hover:shadow-2xl transition-all duration-300 group">
+              <CardContent className="p-6">
+                <div className="flex items-center justify-between mb-4">
+                  <div className="p-3 bg-white/10 text-white rounded-1xl group-hover:bg-primary group-hover:text-white transition-colors">
+                    <Building2 size={20} />
+                  </div>
+                </div>
+                <h3 className="text-[10px] font-black text-slate-400 uppercase tracking-widest mb-1">Your Library</h3>
+                <p className="text-lg font-black text-white truncate leading-tight">{library?.name || 'Loading...'}</p>
+                <p className="text-[10px] font-bold text-slate-500 truncate mt-2">{library?.address || 'Member Campus'}</p>
+              </CardContent>
+            </Card>
           </div>
 
-          <Card className="border-none shadow-xl">
-            <CardHeader className="flex flex-row items-center justify-between">
+          {/* Attendance Tracker */}
+          <Card className="border-none shadow-2xl bg-white overflow-hidden">
+            <CardHeader className="bg-slate-50/50 px-8 py-6 border-b border-slate-100 flex flex-row items-center justify-between">
               <div>
-                <CardTitle className="text-lg font-bold">Recent Attendance</CardTitle>
-                <CardDescription>Your check-in/out history</CardDescription>
+                <CardTitle className="text-xl font-black text-slate-800">Attendance Log</CardTitle>
+                <CardDescription className="text-xs font-bold text-slate-400 uppercase tracking-wider mt-1">Your real-time history</CardDescription>
               </div>
-              <CalendarCheck className="h-5 w-5 text-slate-300" />
+              <div className="h-10 w-10 rounded-full bg-white border border-slate-100 grid place-items-center shadow-sm">
+                <History className="h-5 w-5 text-slate-400" />
+              </div>
             </CardHeader>
-            <CardContent>
-              {/* Desktop Table View */}
-              <div className="hidden lg:block">
+            <CardContent className="p-0">
+              {/* Desktop Table */}
+              <div className="hidden md:block overflow-x-auto">
                 <Table>
                   <TableHeader>
                     <TableRow className="hover:bg-transparent border-slate-100">
-                      <TableHead className="text-xs font-bold uppercase tracking-wider">Date</TableHead>
-                      <TableHead className="text-xs font-bold uppercase tracking-wider">Login</TableHead>
-                      <TableHead className="text-xs font-bold uppercase tracking-wider">Logout</TableHead>
-                      <TableHead className="text-xs font-bold uppercase tracking-wider">Duration</TableHead>
-                      <TableHead className="text-xs font-bold uppercase tracking-wider">Status</TableHead>
+                      <TableHead className="px-8 text-[10px] font-black uppercase tracking-widest py-5">Date</TableHead>
+                      <TableHead className="text-[10px] font-black uppercase tracking-widest py-5">Login</TableHead>
+                      <TableHead className="text-[10px] font-black uppercase tracking-widest py-5">Logout</TableHead>
+                      <TableHead className="text-[10px] font-black uppercase tracking-widest py-5 text-right px-8">Status</TableHead>
                     </TableRow>
                   </TableHeader>
                   <TableBody>
@@ -447,34 +486,42 @@ export function StudentDashboard({ user }: { user: UserProfile }) {
                       const logoutDate = log.logoutTime?.toDate?.() || (typeof log.logoutTime === 'string' ? new Date(log.logoutTime) : null);
                       
                       return (
-                      <TableRow key={log.id} className="border-slate-100 hover:bg-slate-50/50">
-                        <TableCell className="font-medium">{loginDate ? format(loginDate, 'MMM dd, yyyy') : '...'}</TableCell>
-                        <TableCell className="text-slate-600">{loginDate ? format(loginDate, 'hh:mm a') : '...'}</TableCell>
-                        <TableCell className="text-slate-600">{logoutDate ? format(logoutDate, 'hh:mm a') : '--'}</TableCell>
-                        <TableCell className="text-slate-600">
-                          {log.logoutTime ? (
-                            `${log.durationMinutes} mins`
-                          ) : loginDate ? (
-                            <span className="flex items-center gap-1.5 text-primary font-bold">
-                              <span className="flex h-1.5 w-1.5 rounded-full bg-primary animate-pulse" />
-                              {differenceInMinutes(new Date(), loginDate)} mins
-                            </span>
-                          ) : '--'}
-                        </TableCell>
-                        <TableCell>
-                          <Badge variant="outline" className={`rounded-full px-3 py-0.5 text-[10px] font-bold uppercase ${
-                            log.status === 'active' ? 'bg-primary-light text-primary border-primary/10' : 'bg-slate-100 text-slate-500 border-slate-200'
-                          }`}>
-                            {log.status === 'active' ? 'Active' : 'Completed'}
-                          </Badge>
-                        </TableCell>
-                      </TableRow>
+                        <TableRow key={log.id} className="border-slate-50 hover:bg-slate-50/50 group transition-colors">
+                          <TableCell className="px-8 py-5">
+                            <p className="font-black text-slate-800">{loginDate ? format(loginDate, 'MMM dd, yyyy') : '...'}</p>
+                            <p className="text-[10px] font-bold text-slate-400 uppercase">{loginDate ? format(loginDate, 'EEEE') : '--'}</p>
+                          </TableCell>
+                          <TableCell className="py-5">
+                            <div className="flex items-center gap-2">
+                              <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
+                              <span className="text-sm font-bold text-slate-600">{loginDate ? format(loginDate, 'hh:mm a') : '...'}</span>
+                            </div>
+                          </TableCell>
+                          <TableCell className="py-5">
+                            <div className="flex items-center gap-2">
+                              <span className={`h-1.5 w-1.5 rounded-full ${logoutDate ? 'bg-slate-300' : 'bg-primary animate-pulse'}`} />
+                              <span className={`text-sm font-bold ${logoutDate ? 'text-slate-600' : 'text-primary'}`}>{logoutDate ? format(logoutDate, 'hh:mm a') : 'Active Now'}</span>
+                            </div>
+                          </TableCell>
+                          <TableCell className="px-8 py-5 text-right">
+                            <Badge variant="outline" className={`rounded-xl px-4 py-1 text-[10px] font-black uppercase border-none transition-all ${
+                              log.status === 'active' ? 'bg-primary/10 text-primary' : 'bg-slate-100 text-slate-500'
+                            }`}>
+                              {log.status === 'active' ? 'STILL IN' : 'COMPLETED'}
+                            </Badge>
+                          </TableCell>
+                        </TableRow>
                       );
                     })}
                     {attendance.length === 0 && (
                       <TableRow>
-                        <TableCell colSpan={5} className="h-32 text-center text-slate-400">
-                          No attendance records found
+                        <TableCell colSpan={4} className="h-48 text-center">
+                          <div className="flex flex-col items-center justify-center">
+                            <div className="h-16 w-16 rounded-3xl bg-slate-50 flex items-center justify-center mb-4">
+                              <CalendarCheck size={32} className="text-slate-200" />
+                            </div>
+                            <p className="text-[10px] font-black text-slate-400 uppercase tracking-widest">No attendance records found</p>
+                          </div>
                         </TableCell>
                       </TableRow>
                     )}
@@ -482,37 +529,49 @@ export function StudentDashboard({ user }: { user: UserProfile }) {
                 </Table>
               </div>
 
-              {/* Mobile Card View */}
-              <div className="lg:hidden space-y-4">
+              {/* Mobile View */}
+              <div className="md:hidden divide-y divide-slate-100">
                 {attendance.sort((a, b) => {
-                  const timeA = a.loginTime?.toDate?.()?.getTime() || 0;
-                  const timeB = b.loginTime?.toDate?.()?.getTime() || 0;
+                  const timeA = a.loginTime?.toDate?.()?.getTime() || (typeof a.loginTime === 'string' ? new Date(a.loginTime).getTime() : 0);
+                  const timeB = b.loginTime?.toDate?.()?.getTime() || (typeof b.loginTime === 'string' ? new Date(b.loginTime).getTime() : 0);
                   return timeB - timeA;
                 }).map((log) => {
-                  const loginDate = log.loginTime?.toDate?.() || null;
-                  const logoutDate = log.logoutTime?.toDate?.() || null;
+                  const loginDate = log.loginTime?.toDate?.() || (typeof log.loginTime === 'string' ? new Date(log.loginTime) : null);
+                  const logoutDate = log.logoutTime?.toDate?.() || (typeof log.logoutTime === 'string' ? new Date(log.logoutTime) : null);
+                  
                   return (
-                    <div key={log.id} className="p-4 rounded-xl bg-slate-50 border border-slate-100">
-                      <div className="flex justify-between items-center mb-2">
-                        <p className="font-bold">{loginDate ? format(loginDate, 'MMM dd, yyyy') : '...'}</p>
-                        <Badge variant="outline" className={`rounded-full px-3 py-0.5 text-[10px] font-bold uppercase ${
-                            log.status === 'active' ? 'bg-primary-light text-primary border-primary/10' : 'bg-slate-100 text-slate-500 border-slate-200'
-                          }`}>
-                            {log.status === 'active' ? 'Active' : 'Completed'}
+                    <div key={log.id} className="p-6 space-y-4">
+                      <div className="flex items-center justify-between">
+                        <div>
+                          <p className="font-black text-slate-900">{loginDate ? format(loginDate, 'MMM dd, yyyy') : '...'}</p>
+                          <p className="text-[10px] font-bold text-slate-400 uppercase tracking-widest">{loginDate ? format(loginDate, 'EEEE') : '--'}</p>
+                        </div>
+                        <Badge variant="outline" className={`rounded-lg px-3 py-1 text-[10px] font-black uppercase border-none ${
+                          log.status === 'active' ? 'bg-primary/10 text-primary' : 'bg-slate-100 text-slate-500'
+                        }`}>
+                          {log.status === 'active' ? 'In' : 'Out'}
                         </Badge>
                       </div>
-                      <div className="flex gap-4 text-xs text-slate-600">
-                        <span>Login: <span className="font-medium text-slate-900">{loginDate ? format(loginDate, 'hh:mm a') : '...'}</span></span>
-                        <span>Logout: <span className="font-medium text-slate-900">{logoutDate ? format(logoutDate, 'hh:mm a') : '--'}</span></span>
+                      <div className="grid grid-cols-2 gap-4">
+                        <div className="p-3 rounded-1xl bg-slate-50 border border-slate-100">
+                          <p className="text-[10px] font-black text-slate-400 uppercase tracking-widest mb-1">Login</p>
+                          <p className="text-sm font-bold text-slate-700">{loginDate ? format(loginDate, 'hh:mm a') : '...'}</p>
+                        </div>
+                        <div className="p-3 rounded-1xl bg-slate-50 border border-slate-100">
+                          <p className="text-[10px] font-black text-slate-400 uppercase tracking-widest mb-1">Logout</p>
+                          <p className={`text-sm font-bold ${logoutDate ? 'text-slate-700' : 'text-primary'}`}>
+                            {logoutDate ? format(logoutDate, 'hh:mm a') : 'Active'}
+                          </p>
+                        </div>
                       </div>
-                      {log.durationMinutes ? (
-                        <p className="text-xs text-slate-600 mt-1">Duration: <span className="font-medium text-slate-900">{log.durationMinutes} mins</span></p>
-                      ) : loginDate ? (
-                        <p className="text-xs text-slate-600 mt-1">Duration: <span className="font-medium text-primary font-bold">{differenceInMinutes(new Date(), loginDate)} mins (Live)</span></p>
-                      ) : null}
                     </div>
                   );
                 })}
+                {attendance.length === 0 && (
+                  <div className="p-12 text-center">
+                    <p className="text-[10px] font-black text-slate-400 uppercase tracking-widest">No records found</p>
+                  </div>
+                )}
               </div>
             </CardContent>
           </Card>
@@ -523,7 +582,7 @@ export function StudentDashboard({ user }: { user: UserProfile }) {
                 <Card key={bill.id} className="border-none shadow-xl bg-blue-50 border border-blue-100 overflow-hidden">
                   <div className="bg-blue-500 h-1 w-full" />
                   <CardContent className="flex items-center gap-6 p-8">
-                    <div className="grid h-14 w-14 place-items-center rounded-2xl bg-blue-100 text-blue-600 shadow-sm border border-blue-200">
+                    <div className="grid h-14 w-14 place-items-center rounded-1xl bg-blue-100 text-blue-600 shadow-sm border border-blue-200">
                       <ShieldCheck size={28} />
                     </div>
                     <div className="flex-1">
@@ -549,7 +608,7 @@ export function StudentDashboard({ user }: { user: UserProfile }) {
                 <Card key={bill.id} className="border-none shadow-xl bg-orange-50 border border-orange-100 overflow-hidden">
                   <div className="bg-orange-500 h-1 w-full" />
                   <CardContent className="flex items-center gap-6 p-8">
-                    <div className="grid h-14 w-14 place-items-center rounded-2xl bg-orange-100 text-orange-600 shadow-sm border border-orange-200">
+                    <div className="grid h-14 w-14 place-items-center rounded-1xl bg-orange-100 text-orange-600 shadow-sm border border-orange-200">
                       <IndianRupee size={28} />
                     </div>
                     <div className="flex-1">
@@ -603,7 +662,7 @@ export function StudentDashboard({ user }: { user: UserProfile }) {
                               }
                             </DialogDescription>
                             {payingBill?.status === 'rejected' && (
-                              <div className="mt-4 p-4 bg-red-50 rounded-2xl border border-red-100 text-left">
+                              <div className="mt-4 p-4 bg-red-50 rounded-1xl border border-red-100 text-left">
                                 <p className="text-xs font-bold text-red-700 uppercase tracking-wider mb-2">Options Available:</p>
                                 <ul className="text-xs text-red-600 space-y-1 list-disc pl-4 font-medium">
                                   <li>Re-submit Transaction ID / Screenshot</li>
@@ -621,7 +680,7 @@ export function StudentDashboard({ user }: { user: UserProfile }) {
                                 <Button 
                                   variant="outline"
                                   onClick={() => setPaymentMethod('manual')}
-                                  className="h-auto p-6 rounded-2xl flex flex-col items-center gap-2 border-2 hover:border-primary hover:bg-primary/5 transition-all w-full"
+                                  className="h-auto p-6 rounded-1xl flex flex-col items-center gap-2 border-2 hover:border-primary hover:bg-primary/5 transition-all w-full"
                                 >
                                   <QrIcon className="h-8 w-8 text-primary" />
                                   <div className="text-center">
@@ -646,7 +705,7 @@ export function StudentDashboard({ user }: { user: UserProfile }) {
                                     }
                                     handleRazorpayPayment();
                                   }}
-                                  className="h-auto p-6 rounded-2xl flex flex-col items-center gap-2 border-2 border-primary/20 hover:border-primary hover:bg-primary/5 transition-all text-primary w-full"
+                                  className="h-auto p-6 rounded-1xl flex flex-col items-center gap-2 border-2 border-primary/20 hover:border-primary hover:bg-primary/5 transition-all text-primary w-full"
                                 >
                                   <ShieldCheck className="h-8 w-8 text-primary" />
                                   <div className="text-center">
@@ -670,7 +729,7 @@ export function StudentDashboard({ user }: { user: UserProfile }) {
                                          window.location.href = upiLink;
                                          toast.info('Opening UPI app...');
                                        }}
-                                       className="w-full flex items-center justify-center gap-3 p-4 bg-primary hover:bg-primary/90 text-white rounded-2xl font-bold transition-all shadow-lg shadow-primary/20 group h-auto py-4"
+                                       className="w-full flex items-center justify-center gap-3 p-4 bg-primary hover:bg-primary/90 text-white rounded-1xl font-bold transition-all shadow-lg shadow-primary/20 group h-auto py-4"
                                      >
                                        <ExternalLink className="w-5 h-5 group-hover:scale-110 transition-transform" />
                                        Pay Now (Open UPI App)
@@ -690,7 +749,7 @@ export function StudentDashboard({ user }: { user: UserProfile }) {
                                        </div>
                                      </div>
 
-                                     <div className="w-full bg-slate-50 p-4 rounded-2xl border border-slate-100 flex items-center justify-between group">
+                                     <div className="w-full bg-slate-50 p-4 rounded-1xl border border-slate-100 flex items-center justify-between group">
                                        <div className="overflow-hidden">
                                          <p className="text-[10px] font-bold uppercase text-slate-400 tracking-wider">UPI ID</p>
                                          <p className="font-mono text-sm font-bold text-slate-600 truncate">{library.upiId}</p>
@@ -701,7 +760,7 @@ export function StudentDashboard({ user }: { user: UserProfile }) {
                                          className="rounded-xl hover:bg-white hover:shadow-sm h-8 w-8"
                                          onClick={async () => {
                                            try {
-                                             const success = await copyToClipboard(library.upiId);
+                                             const success = await copyToClipboard(library.upiId || "");
                                              if (success) toast.success('UPI ID copied to clipboard');
                                            } catch (err) {
                                              console.error("Copy error:", err);
@@ -713,7 +772,7 @@ export function StudentDashboard({ user }: { user: UserProfile }) {
                                      </div>
                                    </>
                                  ) : (
-                                   <div className="bg-slate-50 p-4 rounded-2xl border border-slate-100 text-center">
+                                   <div className="bg-slate-50 p-4 rounded-1xl border border-slate-100 text-center">
                                      <p className="text-xs font-medium text-slate-600">Please pay ₹{payingBill?.amount || bill.amount} manually and submit the transaction reference details below for verification.</p>
                                    </div>
                                  )}
@@ -790,7 +849,7 @@ export function StudentDashboard({ user }: { user: UserProfile }) {
                                  <Button 
                                    onClick={handleSubmitManualPayment} 
                                    disabled={isPaymentSimulating}
-                                   className="w-full rounded-2xl h-14 font-extrabold text-base shadow-xl bg-slate-900 hover:bg-slate-800 text-white"
+                                   className="w-full rounded-1xl h-14 font-extrabold text-base shadow-xl bg-slate-900 hover:bg-slate-800 text-white"
                                  >
                                    {isPaymentSimulating ? (
                                      <span className="flex items-center gap-2">Submitting...</span>
@@ -818,7 +877,7 @@ export function StudentDashboard({ user }: { user: UserProfile }) {
           ) : (
             <Card className="border-none shadow-xl bg-success/5 border 2 border-success/10">
               <CardContent className="flex items-center gap-6 p-8">
-                <div className="grid h-14 w-14 place-items-center rounded-2xl bg-success text-white shadow-lg">
+                <div className="grid h-14 w-14 place-items-center rounded-1xl bg-success text-white shadow-lg">
                   <CheckCircle2 size={28} />
                 </div>
                 <div className="flex-1">

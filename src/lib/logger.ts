@@ -1,69 +1,40 @@
 import { db, auth } from './firebase';
-import { collection, addDoc, serverTimestamp } from 'firebase/firestore';
+import { collection, addDoc, serverTimestamp, doc, getDoc } from 'firebase/firestore';
 
 export enum LogLevel {
   INFO = 'info',
   WARN = 'warn',
   ERROR = 'error',
+  CRITICAL = 'critical',
+  SUCCESS = 'success',
 }
 
-export interface LogEntry {
-  userId?: string;
-  userEmail?: string;
-  page: string;
-  module: string;
-  action: string;
-  message: string;
-  stack?: string;
-  level: LogLevel;
-  metadata?: any;
-  timestamp: any;
-}
+// Local cache to prevent duplicate logs (errors only)
+const recentLogs = new Set<string>();
 
-function deepClean(obj: any): any {
-  if (obj === null || obj === undefined) return null;
-  if (typeof obj !== 'object') return obj;
-  if (Array.isArray(obj)) return obj.map(deepClean);
-  
-  const cleaned: any = {};
-  Object.keys(obj).forEach(key => {
-    const value = obj[key];
-    if (value !== undefined) {
-      cleaned[key] = deepClean(value);
-    }
-  });
-  return cleaned;
-}
+export async function logSystemEvent(
+  level: LogLevel,
+  module: string,
+  action: string,
+  message: string,
+  metadata?: any
+) {
+  // Filter out development noise
+  if (message.toLowerCase().includes('vite') || 
+      message.toLowerCase().includes('websocket') || 
+      message.toLowerCase().includes('hmr')) {
+     return;
+  }
 
-function getBrowserInfo() {
-  const ua = navigator.userAgent;
-  let browser = "Unknown";
-  if (ua.indexOf("Firefox") > -1) browser = "Firefox";
-  else if (ua.indexOf("SamsungBrowser") > -1) browser = "Samsung Browser";
-  else if (ua.indexOf("Opera") > -1 || ua.indexOf("OPR") > -1) browser = "Opera";
-  else if (ua.indexOf("Trident") > -1) browser = "IE";
-  else if (ua.indexOf("Edge") > -1 || ua.indexOf("Edg") > -1) browser = "Edge";
-  else if (ua.indexOf("Chrome") > -1) browser = "Chrome";
-  else if (ua.indexOf("Safari") > -1) browser = "Safari";
-  return browser;
-}
+  const logKey = `${level}:${module}:${action}:${message.slice(0, 100)}`;
+  if (recentLogs.has(logKey)) return;
+  recentLogs.add(logKey);
+  setTimeout(() => recentLogs.delete(logKey), 60000); // 1 minute deduplication
 
-function getOSInfo() {
-  const ua = navigator.userAgent;
-  let os = "Unknown";
-  if (ua.indexOf("Win") > -1) os = "Windows";
-  else if (ua.indexOf("Mac") > -1) os = "MacOS";
-  else if (ua.indexOf("X11") > -1) os = "UNIX";
-  else if (ua.indexOf("Linux") > -1) os = "Linux";
-  else if (/Android/.test(ua)) os = "Android";
-  else if (/iPhone|iPad|iPod/.test(ua)) os = "iOS";
-  return os;
-}
+  // Calculate TTL (30 days)
+  const expireDate = new Date();
+  expireDate.setDate(expireDate.getDate() + 30);
 
-export async function logError(module: string, action: string, error: any, metadata?: any) {
-  const message = error instanceof Error ? error.message : String(error);
-  const stack = error instanceof Error ? error.stack : undefined;
-  
   const entry: any = {
     userId: auth.currentUser?.uid || null,
     userEmail: auth.currentUser?.email || null,
@@ -73,45 +44,76 @@ export async function logError(module: string, action: string, error: any, metad
     module,
     action,
     message,
-    stack: stack || null,
-    level: LogLevel.ERROR,
+    level,
     browser: getBrowserInfo(),
     os: getOSInfo(),
     device: /Mobile|Android|iPhone/i.test(navigator.userAgent) ? 'Mobile' : 'Desktop',
-    sessionId: sessionStorage.getItem('sessionId') || (Math.random().toString(36).substring(2, 15) + Math.random().toString(36).substring(2, 15)),
+    sessionId: sessionStorage.getItem('sessionId') || (Math.random().toString(36).substring(2, 15)),
     requestId: Math.random().toString(36).substring(2, 9),
     metadata: deepClean(metadata),
     timestamp: serverTimestamp(),
+    expireAt: expireDate, // For Firestore TTL
   };
 
-  // If session ID wasn't set, set it now
   if (!sessionStorage.getItem('sessionId')) {
     sessionStorage.setItem('sessionId', entry.sessionId);
   }
 
-  // Extract API info if available in metadata
-  if (metadata?.apiEndpoint) entry.apiEndpoint = metadata.apiEndpoint;
-  if (metadata?.httpMethod) entry.httpMethod = metadata.httpMethod;
-  if (metadata?.statusCode) entry.statusCode = metadata.statusCode;
-  if (metadata?.requestPayload) entry.requestPayload = metadata.requestPayload;
-  if (metadata?.responsePayload) entry.responsePayload = metadata.responsePayload;
+  if (metadata?.stack) entry.stack = metadata.stack;
   if (metadata?.component) entry.component = metadata.component;
+  if (metadata?.libraryId) entry.libraryId = metadata.libraryId;
+  if (metadata?.libraryName) entry.libraryName = metadata.libraryName;
 
-  if (message.toLowerCase().includes('vite') || 
-      message.toLowerCase().includes('websocket') || 
-      message.toLowerCase().includes('hmr')) {
-     return;
-  }
-
-  if (!message.includes('vite') && !message.includes('websocket')) {
-     console.error(`[${module}:${action}]`, entry);
+  // Log to console for developer visibility
+  if (level === LogLevel.ERROR || level === LogLevel.CRITICAL) {
+    console.error(`[${level.toUpperCase()}] ${module}:${action} - ${message}`, entry);
+  } else if (level === LogLevel.WARN) {
+    console.warn(`[${level.toUpperCase()}] ${module}:${action} - ${message}`, entry);
   }
 
   try {
     await addDoc(collection(db, 'system_logs'), entry);
   } catch (e) {
-    // console.error('Failed to save log to Firestore:', e);
+    // Fail silently in UI to not disrupt user
   }
+}
+
+export async function logError(module: string, action: string, error: any, metadata?: any) {
+  const message = error instanceof Error ? error.message : String(error);
+  const stack = error instanceof Error ? error.stack : undefined;
+  
+  return logSystemEvent(
+    LogLevel.ERROR, 
+    module, 
+    action, 
+    message, 
+    { ...metadata, stack }
+  );
+}
+
+export async function logCritical(module: string, action: string, error: any, metadata?: any) {
+  const message = error instanceof Error ? error.message : String(error);
+  const stack = error instanceof Error ? error.stack : undefined;
+  
+  return logSystemEvent(
+    LogLevel.CRITICAL, 
+    module, 
+    action, 
+    message, 
+    { ...metadata, stack }
+  );
+}
+
+export async function logInfo(module: string, action: string, message: string, metadata?: any) {
+  return logSystemEvent(LogLevel.INFO, module, action, message, metadata);
+}
+
+export async function logWarn(module: string, action: string, message: string, metadata?: any) {
+  return logSystemEvent(LogLevel.WARN, module, action, message, metadata);
+}
+
+export async function logSuccess(module: string, action: string, message: string, metadata?: any) {
+  return logSystemEvent(LogLevel.SUCCESS, module, action, message, metadata);
 }
 
 export function initGlobalErrorLogging() {
@@ -123,4 +125,78 @@ export function initGlobalErrorLogging() {
     logError('Global', 'unhandledrejection', event.reason).catch(() => {});
     // event.preventDefault();
   };
+}
+
+export async function logAudit(action: string, details: any) {
+  try {
+    let userData = null;
+    try {
+      if (auth.currentUser) {
+        const userDoc = await getDoc(doc(db, 'users', auth.currentUser.uid));
+        userData = userDoc.exists() ? userDoc.data() : null;
+      }
+    } catch (readErr) {
+      // Ignore read errors for user doc during audit logging
+      console.warn("Could not fetch user data for audit log:", readErr);
+    }
+
+    const entry = {
+      action,
+      details: deepClean(details) || {},
+      timestamp: serverTimestamp(),
+      userId: auth.currentUser?.uid || 'anonymous',
+      userEmail: auth.currentUser?.email || null,
+      userRole: userData?.role || 'guest',
+      libraryId: (details?.libraryId || userData?.libraryId || null) as string | null,
+    };
+    await addDoc(collection(db, 'audit_logs'), entry);
+  } catch (err) {
+    console.error("Audit log failed:", err);
+  }
+}
+
+function getBrowserInfo(): string {
+  const ua = navigator.userAgent;
+  if (ua.includes('Firefox')) return 'Firefox';
+  if (ua.includes('Chrome')) return 'Chrome';
+  if (ua.includes('Safari')) return 'Safari';
+  if (ua.includes('Edge')) return 'Edge';
+  return 'Unknown';
+}
+
+function getOSInfo(): string {
+  const ua = navigator.userAgent;
+  if (ua.includes('Windows')) return 'Windows';
+  if (ua.includes('Mac')) return 'MacOS';
+  if (ua.includes('Linux')) return 'Linux';
+  if (ua.includes('Android')) return 'Android';
+  if (ua.includes('iPhone') || ua.includes('iPad')) return 'iOS';
+  return 'Unknown';
+}
+
+function deepClean(obj: any): any {
+  if (obj === null || obj === undefined) return null;
+  if (typeof obj !== 'object') return obj;
+  if (obj instanceof Error) return { message: obj.message, stack: obj.stack };
+  
+  if (Array.isArray(obj)) {
+    return obj.map(item => deepClean(item)).filter(item => item !== undefined);
+  }
+
+  const clean: any = {};
+  for (const key in obj) {
+    if (Object.prototype.hasOwnProperty.call(obj, key)) {
+      const val = obj[key];
+      if (val === undefined) continue;
+      // Skip potentially circular or too large objects
+      if (typeof val === 'function') continue;
+      if (val instanceof HTMLElement) continue;
+      
+      const cleanedVal = deepClean(val);
+      if (cleanedVal !== undefined) {
+        clean[key] = cleanedVal;
+      }
+    }
+  }
+  return clean;
 }
