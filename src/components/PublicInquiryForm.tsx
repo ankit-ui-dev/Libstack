@@ -5,12 +5,10 @@ import { doc, getDoc, collection, addDoc, serverTimestamp } from 'firebase/fires
 import { Library } from '../types';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from './ui/card';
 import { Button } from './ui/button';
-import { Input } from './ui/input';
-import { Label } from './ui/label';
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from './ui/select';
 import { toast } from 'sonner';
 import { Building2, Send, CheckCircle2, Phone } from 'lucide-react';
-import { cn, validatePhone, validateEmail } from '../lib/utils';
+import { validatePhone, validateEmail } from '../lib/utils';
+import { FormSelectInput, FormTextInput, FormEmailInput, FormPhoneInput } from './forms';
 
 export function PublicInquiryForm() {
   const { libraryId } = useParams();
@@ -84,7 +82,6 @@ export function PublicInquiryForm() {
         }
       } catch (notifyError) {
         console.error("Failed to create notification:", notifyError);
-        // We don't fail the whole inquiry submission if just notification fails
       }
 
       setSubmitted(true);
@@ -102,15 +99,15 @@ export function PublicInquiryForm() {
     return (
       <div className="min-h-screen bg-slate-50 flex items-center justify-center p-4">
         <Card className="w-full max-w-md border-none shadow-2xl text-center p-8">
-          <div className="mx-auto w-16 h-16 bg-success/10 rounded-full flex items-center justify-center mb-6">
-            <CheckCircle2 className="h-10 w-10 text-success" />
+          <div className="mx-auto w-16 h-16 bg-emerald-100 text-emerald-600 rounded-full flex items-center justify-center mb-6">
+            <CheckCircle2 className="h-10 w-10" />
           </div>
           <CardTitle className="text-2xl font-bold mb-2">Thank You!</CardTitle>
           <CardDescription className="text-base">
             Your inquiry has been received. Our team will contact you shortly.
           </CardDescription>
           <Button 
-            className="mt-8 w-full rounded-xl" 
+            className="mt-8 w-full rounded-xl font-bold" 
             variant="outline"
             onClick={() => setSubmitted(false)}
           >
@@ -124,92 +121,79 @@ export function PublicInquiryForm() {
   return (
     <div className="min-h-screen bg-slate-50 flex items-center justify-center p-4">
       <Card className="w-full max-w-md border-none shadow-2xl overflow-hidden">
-        <div className="h-2" style={{ backgroundColor: library?.branding?.enableCustomTheme ? library.branding.primaryColor : '' }} />
+        <div className="h-2 bg-primary" style={{ backgroundColor: library?.branding?.enableCustomTheme ? library.branding.primaryColor : undefined }} />
         <CardHeader className="space-y-1 pb-6 text-center">
           {library?.branding?.logoUrl ? (
             <div className="flex justify-center mb-4">
               <img src={library.branding.logoUrl} alt={library.name} className="h-16 w-16 object-contain" />
             </div>
           ) : (
-            <div className="mx-auto w-16 h-16 bg-primary/10 rounded-1xl flex items-center justify-center mb-4">
-              <Building2 className="h-8 w-8 text-primary" style={{ color: library?.branding?.enableCustomTheme ? library.branding.primaryColor : '' }} />
+            <div className="mx-auto w-16 h-16 bg-primary/10 rounded-2xl flex items-center justify-center mb-4">
+              <Building2 className="h-8 w-8 text-primary" style={{ color: library?.branding?.enableCustomTheme ? library.branding.primaryColor : undefined }} />
             </div>
           )}
-          <CardTitle className="text-3xl font-extrabold tracking-tight">
+          <CardTitle className="text-2xl font-extrabold tracking-tight">
             {library?.name || 'Join Our Library'}
           </CardTitle>
-          <CardDescription className="text-base pt-2">
+          <CardDescription className="text-sm pt-1">
             Fill out the form below and we'll get back to you with seat availability and plans.
           </CardDescription>
           {library?.ownerPhone && (
             <div className="mt-4 inline-flex items-center gap-2 bg-slate-100 px-4 py-1.5 rounded-full text-xs font-bold text-slate-600">
-              <Phone className="h-3 w-3" /> Call us: {library.ownerPhone}
+              <Phone className="h-3 w-3 text-primary" /> Call us: {library.ownerPhone}
             </div>
           )}
         </CardHeader>
         <CardContent>
-          <form onSubmit={handleSubmit} className="space-y-6">
-            <div className="flex flex-col gap-1.5">
-              <Label htmlFor="source" className="text-[10px] font-black uppercase tracking-[0.2em] text-slate-400">How did you hear about us? <span className="text-red-500">*</span></Label>
-              <Select value={formData.source} onValueChange={(v: any) => setFormData({...formData, source: v})}>
-                <SelectTrigger id="source" className="rounded-xl h-12 border-slate-200">
-                  <SelectValue placeholder="Select source" />
-                </SelectTrigger>
-                <SelectContent className="rounded-xl">
-                  <SelectItem value="online">Online Search / Google</SelectItem>
-                  <SelectItem value="social">Social Media (Instagram/Facebook)</SelectItem>
-                  <SelectItem value="friend">Friend / Referral</SelectItem>
-                  <SelectItem value="banner">Banner / Poster / Newspaper</SelectItem>
-                  <SelectItem value="other">Other</SelectItem>
-                </SelectContent>
-              </Select>
-            </div>
+          <form onSubmit={handleSubmit} className="space-y-4">
+            <FormSelectInput
+              id="source"
+              label="How did you hear about us?"
+              required
+              value={formData.source}
+              onValueChange={(v) => setFormData({...formData, source: v})}
+              options={[
+                { value: 'online', label: 'Online Search / Google' },
+                { value: 'social', label: 'Social Media (Instagram/Facebook)' },
+                { value: 'friend', label: 'Friend / Referral' },
+                { value: 'banner', label: 'Banner / Poster / Newspaper' },
+                { value: 'other', label: 'Other' }
+              ]}
+            />
 
-            <div className="flex flex-col gap-1.5">
-              <Label htmlFor="name" className="text-[10px] font-black uppercase tracking-[0.2em] text-slate-400">Full Name <span className="text-red-500">*</span></Label>
-              <Input 
-                id="name" 
-                placeholder="Enter your name" 
-                className={cn("rounded-xl h-12 border-slate-200", errors.name && "border-red-500")}
-                style={{ borderColor: errors.name ? '' : (library?.branding?.enableCustomTheme ? library.branding.primaryColor : '') }}
-                value={formData.name}
-                onChange={e => setFormData({...formData, name: e.target.value})}
-              />
-              {errors.name && <p className="text-[10px] font-bold text-red-500 uppercase tracking-tight">{errors.name}</p>}
-            </div>
+            <FormTextInput
+              id="name"
+              label="Full Name"
+              required
+              placeholder="Enter your name"
+              value={formData.name}
+              onChange={e => setFormData({...formData, name: e.target.value})}
+              error={errors.name}
+            />
 
-            <div className="flex flex-col gap-1.5">
-              <Label htmlFor="email" className="text-[10px] font-black uppercase tracking-[0.2em] text-slate-400">Email Address</Label>
-              <Input 
-                id="email" 
-                type="email"
-                placeholder="Enter your email address" 
-                className={cn("rounded-xl h-12 border-slate-200", errors.email && "border-red-500")}
-                style={{ borderColor: errors.email ? '' : (library?.branding?.enableCustomTheme ? library.branding.primaryColor : '') }}
-                value={formData.email}
-                onChange={e => setFormData({...formData, email: e.target.value})}
-              />
-              {errors.email && <p className="text-[10px] font-bold text-red-500 uppercase tracking-tight">{errors.email}</p>}
-            </div>
+            <FormEmailInput
+              id="email"
+              label="Email Address"
+              placeholder="Enter your email address"
+              value={formData.email}
+              onChange={e => setFormData({...formData, email: e.target.value})}
+              error={errors.email}
+            />
 
-            <div className="flex flex-col gap-1.5">
-              <Label htmlFor="phone" className="text-[10px] font-black uppercase tracking-[0.2em] text-slate-400">Phone Number <span className="text-red-500">*</span></Label>
-              <Input 
-                id="phone" 
-                type="tel" 
-                placeholder="Enter your phone number" 
-                className={cn("rounded-xl h-12 border-slate-200", errors.phone && "border-red-500")}
-                style={{ borderColor: errors.phone ? '' : (library?.branding?.enableCustomTheme ? library.branding.primaryColor : '') }}
-                value={formData.phone}
-                onChange={e => setFormData({...formData, phone: e.target.value})}
-              />
-              {errors.phone && <p className="text-[10px] font-bold text-red-500 uppercase tracking-tight">{errors.phone}</p>}
-            </div>
+            <FormPhoneInput
+              id="phone"
+              label="Phone Number"
+              required
+              placeholder="Enter your phone number"
+              value={formData.phone}
+              onChange={e => setFormData({...formData, phone: e.target.value})}
+              error={errors.phone}
+            />
 
             <Button 
               type="submit" 
-              className="w-full rounded-xl h-12 font-bold mt-4 shadow-lg"
-              style={{ backgroundColor: library?.branding?.enableCustomTheme ? library.branding.primaryColor : '' }}
+              className="w-full rounded-xl h-11 font-bold mt-2 shadow-lg"
+              style={{ backgroundColor: library?.branding?.enableCustomTheme ? library.branding.primaryColor : undefined }}
               disabled={loading}
             >
               {loading ? 'Submitting...' : (
@@ -220,10 +204,11 @@ export function PublicInquiryForm() {
             </Button>
           </form>
         </CardContent>
-        <div className="p-4 text-center text-xs text-slate-400 border-t border-slate-100 bg-slate-50">
+        <div className="p-4 text-center text-xs text-slate-400 border-t border-slate-100 bg-slate-50 font-medium">
           Powered by LibStack
         </div>
       </Card>
     </div>
   );
 }
+

@@ -7,15 +7,15 @@ import { CircleCheckIcon, InfoIcon, TriangleAlertIcon, OctagonXIcon, Loader2Icon
 const Toaster = ({ ...props }: ToasterProps) => {
   return (
     <Sonner
-      theme="light"
+      theme="dark"
       className="toaster group"
       toastOptions={{
         classNames: {
-          toast: "font-semibold shadow-xl border-0 rounded-xl text-white flex items-center gap-3 p-4",
+          toast: "bg-slate-900 border border-slate-800 font-semibold shadow-2xl rounded-xl text-white flex items-center gap-3 p-4",
           title: "text-white font-bold text-sm",
-          description: "text-white/90 text-xs",
-          actionButton: "bg-white/20 text-white hover:bg-white/30 font-bold rounded-lg px-3 py-1.5 text-xs",
-          cancelButton: "bg-white/20 text-white hover:bg-white/30 font-bold rounded-lg px-3 py-1.5 text-xs",
+          description: "text-slate-300 text-xs font-medium",
+          actionButton: "!bg-amber-500 !text-slate-950 hover:!bg-amber-400 font-bold rounded-lg px-3 py-1.5 text-xs transition-colors shrink-0",
+          cancelButton: "!bg-slate-800 !text-slate-300 hover:!bg-slate-700 font-bold rounded-lg px-3 py-1.5 text-xs transition-colors shrink-0",
           success: "!bg-emerald-600 !text-white !border-emerald-700",
           error: "!bg-red-600 !text-white !border-red-700",
           warning: "!bg-amber-500 !text-white !border-amber-600",

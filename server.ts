@@ -210,14 +210,7 @@ async function runDuplicateUserMigration(database: any) {
     });
 
     let mergedCount = 0;
-    if (!getAdminApps().length) {
-      const configPath = path.join(process.cwd(), "firebase-applet-config.json");
-      if (fs.existsSync(configPath)) {
-        const firebaseConfig = JSON.parse(fs.readFileSync(configPath, "utf8"));
-        initAdminApp({ projectId: firebaseConfig.projectId });
-      }
-    }
-    const auth = getAuth();
+    const auth = getAdminAuth();
 
     for (const [key, items] of groupsMap.entries()) {
       const uniqueUids = Array.from(new Set(items.map(i => i.doc.uid || i.doc.id))).filter(Boolean);
@@ -389,6 +382,21 @@ function getDb() {
   return dbWrapper;
 }
 
+function getAdminAuth() {
+  if (!getAdminApps().length) {
+    try {
+      const configPath = path.join(process.cwd(), "firebase-applet-config.json");
+      if (fs.existsSync(configPath)) {
+        const firebaseConfig = JSON.parse(fs.readFileSync(configPath, "utf8"));
+        initAdminApp({ projectId: firebaseConfig.projectId });
+      }
+    } catch (err) {
+      console.error("Failed to initialize Firebase Admin app:", err);
+    }
+  }
+  return getAuth();
+}
+
 let razorpay: Razorpay | null = null;
 
 function getRazorpay() {
@@ -418,14 +426,7 @@ async function startServer() {
 
     const idToken = authHeader.split("Bearer ")[1];
     try {
-      if (!getAdminApps().length) {
-        const configPath = path.join(process.cwd(), "firebase-applet-config.json");
-        if (fs.existsSync(configPath)) {
-          const firebaseConfig = JSON.parse(fs.readFileSync(configPath, "utf8"));
-          initAdminApp({ projectId: firebaseConfig.projectId });
-        }
-      }
-      const decodedToken = await getAuth().verifyIdToken(idToken);
+      const decodedToken = await getAdminAuth().verifyIdToken(idToken);
       const database = getDb();
       const userDoc = await database.collection("users").doc(decodedToken.uid).get();
       const userData = userDoc.data();
@@ -447,15 +448,16 @@ async function startServer() {
     if (!email) return res.status(400).json({ error: "Email required" });
 
     try {
+      const normEmail = email.trim().toLowerCase();
       const database = getDb();
-      const userSnap = await database.collection("users").where("email", "==", email).get();
+      const userSnap = await database.collection("users").where("email", "==", normEmail).get();
       
       let userData: any = null;
       if (!userSnap.empty) {
         userData = userSnap.docs[0].data();
       } else {
         // Check students collection if not in users
-        const studentSnap = await database.collection("students").where("email", "==", email).get();
+        const studentSnap = await database.collection("students").where("email", "==", normEmail).get();
         if (!studentSnap.empty) {
           const sData = studentSnap.docs[0].data();
           userData = {
@@ -476,7 +478,7 @@ async function startServer() {
         const belongsToLib = userData.libraryId === libraryId || (userData.memberships && userData.memberships[libraryId]);
         if (!belongsToLib) {
           // Double-check students collection for this library
-          const studentLibSnap = await database.collection("students").where("email", "==", email).where("libraryId", "==", libraryId).get();
+          const studentLibSnap = await database.collection("students").where("email", "==", normEmail).where("libraryId", "==", libraryId).get();
           if (studentLibSnap.empty) {
             return res.json({ status: "wrong_library" });
           }
@@ -511,8 +513,9 @@ async function startServer() {
     if (!email) return res.status(400).json({ error: "Email required" });
 
     try {
+      const normEmail = email.trim().toLowerCase();
       const database = getDb();
-      const userSnap = await database.collection("users").where("email", "==", email).get();
+      const userSnap = await database.collection("users").where("email", "==", normEmail).get();
       
       if (userSnap.empty) return res.json({ success: true }); // Ignore unregistered
 
@@ -715,8 +718,9 @@ async function queryFirestoreRest(collectionName: string) {
     if (!email) return res.status(400).json({ error: "Email required" });
 
     try {
+      const normEmail = email.trim().toLowerCase();
       const database = getDb();
-      const userSnap = await database.collection("users").where("email", "==", email).get();
+      const userSnap = await database.collection("users").where("email", "==", normEmail).get();
       if (!userSnap.empty) {
         await database.collection("users").doc(userSnap.docs[0].id).update({
           failedAttempts: 0,
@@ -735,7 +739,7 @@ async function queryFirestoreRest(collectionName: string) {
     const { phone, email } = req.body;
     try {
       getDb();
-      const auth = getAuth();
+      const auth = getAdminAuth();
       let primaryUid: string | null = null;
 
       const cleanPhone = phone ? phone.replace(/\D/g, '').replace(/^91/, '').slice(-10) : '';
@@ -826,7 +830,7 @@ async function queryFirestoreRest(collectionName: string) {
 
     try {
       getDb();
-      const auth = getAuth();
+      const auth = getAdminAuth();
       const cleanPhone = phone ? phone.replace(/\D/g, '').replace(/^91/, '').slice(-10) : '';
       const normEmail = email ? email.toLowerCase().trim() : '';
 
@@ -911,7 +915,7 @@ async function queryFirestoreRest(collectionName: string) {
 
     try {
       const database = getDb();
-      const auth = getAuth();
+      const auth = getAdminAuth();
 
       if (secondaryUid && secondaryUid !== primaryUid) {
         console.log(`[CONSOLIDATE] Merging secondary ${secondaryUid} into primary ${primaryUid}`);
@@ -979,7 +983,7 @@ async function queryFirestoreRest(collectionName: string) {
   app.post("/api/admin/cleanup-duplicates", verifySuperAdmin, async (req, res) => {
     try {
       const database = getDb();
-      const auth = getAuth();
+      const auth = getAdminAuth();
 
       const usersSnap = await database.collection("users").get();
       const seenPhones = new Map<string, string>(); // phone -> uid
@@ -1088,7 +1092,7 @@ async function queryFirestoreRest(collectionName: string) {
           updatedAt: FieldValue.serverTimestamp()
         }, { merge: true });
 
-        const auth = getAuth();
+        const auth = getAdminAuth();
         let customToken: string | null = null;
         try {
           customToken = await auth.createCustomToken(primaryUid);

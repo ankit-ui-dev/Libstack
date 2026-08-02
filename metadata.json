@@ -2,5 +2,5 @@
   "name": "LibSaaS: Multi-Tenant Library Management",
   "description": "A scalable multi-tenant SaaS platform for library management featuring seat booking, attendance tracking via QR, and revenue analytics.",
   "requestFramePermissions": ["camera"],
-  "majorCapabilities": []
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

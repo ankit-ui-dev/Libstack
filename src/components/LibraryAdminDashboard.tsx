@@ -24,7 +24,9 @@ import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, Di
 import { Label } from './ui/label';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from './ui/select';
 import { ScrollArea } from './ui/scroll-area';
+import { FormField, FormInput } from './ui/form-field';
 import { toast } from 'sonner';
+import { ConfirmationModal } from './ui/ConfirmationModal';
 import { 
   Users, 
   Armchair, 
@@ -63,11 +65,14 @@ import {
   IndianRupee,
   TrendingDown,
   Wallet,
+  Banknote,
   Calculator,
   QrCode,
   Copy,
   X,
   ChevronRight,
+  ChevronDown,
+  ChevronUp,
   Shield,
   Camera,
   CameraOff,
@@ -160,30 +165,50 @@ export function LibraryAdminDashboard({
 
   useEffect(() => {
     if (propActiveTab) {
+      const cleanTab = propActiveTab.replace(/^\//, '').toLowerCase();
       const tabMap: Record<string, string> = {
         'dashboard': 'overview',
+        'overview': 'overview',
         'students': 'students_group',
+        'student': 'students_group',
+        'students_group': 'students_group',
+        'members': 'students_group',
+        'member': 'students_group',
+        'registration': 'students_group',
+        'student_registration': 'students_group',
+        'approval': 'students_group',
         'seats': 'students_group',
+        'seat': 'students_group',
         'attendance': 'students_group',
+        'overtime': 'students_group',
         'payments': 'payments',
+        'payment': 'payments',
+        'billing': 'payments',
+        'payment_verification': 'payments',
+        'bill': 'payments',
         'staff': 'office_group',
+        'office': 'office_group',
+        'office_group': 'office_group',
         'followups': 'inquiry_group',
+        'followup': 'inquiry_group',
         'inquiries': 'inquiry_group',
+        'inquiry': 'inquiry_group',
+        'inquiry_group': 'inquiry_group',
         'settings': 'office_group'
       };
       
-      const targetTab = tabMap[propActiveTab] || 'overview';
+      const targetTab = tabMap[cleanTab] || 'overview';
       setActiveTab(targetTab);
       
       // Update sub-tabs if explicitly navigated from parent
-      if (propActiveTab === 'students') setStudentSubTab('people');
-      if (propActiveTab === 'seats') setStudentSubTab('seats');
-      if (propActiveTab === 'attendance') setStudentSubTab('attendance');
-      if (propActiveTab === 'inquiries') setInquirySubTab('inquiries');
-      if (propActiveTab === 'followups') setInquirySubTab('followups');
-      if (propActiveTab === 'payments') setExpenseSubTab('platform_fees');
-      if (propActiveTab === 'staff') setOfficeSubTab('staff');
-      if (propActiveTab === 'settings') setOfficeSubTab('settings');
+      if (['students', 'student', 'members', 'member', 'registration', 'student_registration', 'approval'].includes(cleanTab)) setStudentSubTab('people');
+      if (['seats', 'seat'].includes(cleanTab)) setStudentSubTab('seats');
+      if (['attendance', 'overtime'].includes(cleanTab)) setStudentSubTab('attendance');
+      if (['inquiries', 'inquiry', 'sales'].includes(cleanTab)) setInquirySubTab('inquiries');
+      if (['followups', 'followup', 'follow_up'].includes(cleanTab)) setInquirySubTab('followups');
+      if (['payments', 'payment', 'billing', 'payment_verification', 'bill'].includes(cleanTab)) setExpenseSubTab('platform_fees');
+      if (['staff'].includes(cleanTab)) setOfficeSubTab('staff');
+      if (['settings'].includes(cleanTab)) setOfficeSubTab('settings');
     }
   }, [propActiveTab]);
 
@@ -191,11 +216,7 @@ export function LibraryAdminDashboard({
     if (targetId && inquiries.length > 0) {
       const targetInq = inquiries.find(i => i.id === targetId);
       if (targetInq) {
-        setInquiryActionModal({
-          open: true,
-          type: 'view_history',
-          inquiry: targetInq
-        });
+        setInquiryStatusFilter('all');
       }
     }
   }, [targetId, inquiries]);
@@ -276,10 +297,45 @@ export function LibraryAdminDashboard({
   };
 
   const [isAddingStudent, setIsAddingStudent] = useState(false);
+  const [addStudentStep, setAddStudentStep] = useState(1);
   const [isAddingStaff, setIsAddingStaff] = useState(false);
   const [isAddingInquiry, setIsAddingInquiry] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [editingStudent, setEditingStudent] = useState<(Student & { amount?: number, paymentMethod?: 'cash' | 'online', paymentStatus?: 'pending' | 'paid', startDate?: string, planDuration?: '6h' | '12h' | '24h' }) | null>(null);
+  const [editStudentStep, setEditStudentStep] = useState(1);
+
+  const validateAddStudentStep = (step: number) => {
+    const errors: Record<string, string> = {};
+    if (step === 1) {
+      if (!newStudent.name?.trim()) errors.name = 'Full name is required';
+      if (!newStudent.phone?.trim()) errors.phone = 'Phone number is required';
+      else if (!validatePhone(newStudent.phone)) errors.phone = 'Enter a valid 10-digit phone number';
+      if (!newStudent.email?.trim() || !validateEmail(newStudent.email)) errors.email = 'A valid email is required for login';
+    } else if (step === 2) {
+      if (!newStudent.seatNumber || newStudent.seatNumber <= 0) errors.seatNumber = 'Please assign a seat';
+      if (!newStudent.startDate) errors.startDate = 'Joining date is required';
+      if (!newStudent.endDate) errors.endDate = 'Expiry date is required';
+    } else if (step === 3) {
+      if (!newStudent.paymentMethod) errors.paymentMethod = 'Please select a payment method';
+    }
+    setFormErrors(errors);
+    return Object.keys(errors).length === 0;
+  };
+
+  const validateEditStudentStep = (step: number) => {
+    if (!editingStudent) return false;
+    const errors: Record<string, string> = {};
+    if (step === 1) {
+      if (!editingStudent.name?.trim()) errors.name = 'Full name is required';
+      if (!editingStudent.phone?.trim()) errors.phone = 'Phone number is required';
+      else if (!validatePhone(editingStudent.phone)) errors.phone = 'Enter a valid 10-digit phone number';
+      if (editingStudent.email && !validateEmail(editingStudent.email)) errors.email = 'Enter a valid email address';
+    } else if (step === 2) {
+      if (!editingStudent.seatNumber) errors.seatNumber = 'Please assign a seat';
+    }
+    setFormErrors(errors);
+    return Object.keys(errors).length === 0;
+  };
   const [newStaff, setNewStaff] = useState({ name: '', email: '', phone: '', role: 'library-staff' as 'library-staff' });
   const [studentToDeactivate, setStudentToDeactivate] = useState<Student | null>(null);
   const [staffToDelete, setStaffToDelete] = useState<UserProfile | null>(null);
@@ -345,6 +401,22 @@ export function LibraryAdminDashboard({
   const [screenshotName, setScreenshotName] = useState<string>('');
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [isPaymentSimulating, setIsPaymentSimulating] = useState(false);
+  const [expandedTabs, setExpandedTabs] = useState<Record<string, boolean>>({});
+  const [confirmationModal, setConfirmationModal] = useState<{
+    isOpen: boolean;
+    title: string;
+    description: string;
+    onConfirm: () => void;
+    confirmText?: string;
+    cancelText?: string;
+    variant?: 'default' | 'destructive' | 'warning';
+    isLoading?: boolean;
+  }>({
+    isOpen: false,
+    title: '',
+    description: '',
+    onConfirm: () => {},
+  });
   const [convertingInquiryId, setConvertingInquiryId] = useState<string | null>(null);
   const [lastProcessedTime, setLastProcessedTime] = useState<Record<string, number>>({});
   const isProcessingRef = useRef(false);
@@ -588,6 +660,204 @@ export function LibraryAdminDashboard({
       autoArrangeSeats();
       setSeatOverrides({});
       toast.info("Seat layout reset to default.");
+    }
+  };
+
+  const downloadSeatLayoutPDF = () => {
+    try {
+      const doc = new jsPDF({
+        orientation: 'landscape',
+        unit: 'mm',
+        format: 'a4'
+      });
+      const pageWidth = doc.internal.pageSize.getWidth(); // 297
+      const pageHeight = doc.internal.pageSize.getHeight(); // 210
+
+      // 1. Header with subtle accent
+      doc.setFillColor(15, 23, 42); // Slate 900
+      doc.rect(15, 15, pageWidth - 30, 25, 'F'); // Dark header bar
+
+      doc.setTextColor(255, 255, 255);
+      doc.setFontSize(16);
+      doc.setFont('helvetica', 'bold');
+      doc.text(library?.name || 'Library', 20, 26);
+
+      doc.setFontSize(10);
+      doc.setFont('helvetica', 'normal');
+      doc.text(library?.address || 'Floor Seating Layout Plan', 20, 34);
+
+      // Right-aligned header info (Date & Stats)
+      doc.setFontSize(9);
+      doc.setFont('helvetica', 'bold');
+      const todayStr = format(new Date(), 'dd MMMM yyyy HH:mm');
+      doc.text(`Generated: ${todayStr}`, pageWidth - 20, 26, { align: 'right' });
+
+      const occupiedCount = students.filter(s => s.status === 'active' && s.seatNumber && s.seatNumber > 0).length;
+      const reservedCount = Object.values(seatOverrides).filter(o => o.status === 'reserved').length;
+      const maintCount = Object.values(seatOverrides).filter(o => o.status === 'maintenance').length;
+      const totalSeatsCount = library?.totalSeats || 0;
+      const freeCount = Math.max(0, totalSeatsCount - occupiedCount - reservedCount - maintCount);
+
+      doc.setFontSize(8);
+      doc.text(`Total: ${totalSeatsCount} | Occupied: ${occupiedCount} | Free: ${freeCount} | Reserved: ${reservedCount} | Maintenance: ${maintCount}`, pageWidth - 20, 34, { align: 'right' });
+
+      // 2. Legend
+      let startX = 15;
+      const legendY = 46;
+      const legendWidth = 8;
+      const legendHeight = 4;
+
+      const drawLegendItem = (x: number, label: string, fill: [number, number, number], stroke: [number, number, number]) => {
+        doc.setFillColor(fill[0], fill[1], fill[2]);
+        doc.setDrawColor(stroke[0], stroke[1], stroke[2]);
+        doc.setLineWidth(0.3);
+        doc.rect(x, legendY, legendWidth, legendHeight, 'FD');
+
+        doc.setTextColor(51, 65, 85); // Slate 700
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(8);
+        doc.text(label, x + legendWidth + 2, legendY + 3.2);
+        return x + legendWidth + 2 + doc.getTextWidth(label) + 10;
+      };
+
+      startX = drawLegendItem(startX, 'FREE', [240, 253, 244], [187, 247, 208]);
+      startX = drawLegendItem(startX, 'OCCUPIED', [254, 242, 242], [254, 205, 205]);
+      startX = drawLegendItem(startX, 'RESERVED', [254, 252, 232], [254, 240, 138]);
+      startX = drawLegendItem(startX, 'MAINTENANCE', [241, 245, 249], [226, 232, 240]);
+
+      // 3. Grid Divider
+      doc.setDrawColor(226, 232, 240); // Slate 200
+      doc.setLineWidth(0.5);
+      doc.line(15, 54, pageWidth - 15, 54);
+
+      // 4. Seating Grid Drawing
+      const gridXStart = 25;
+      const gridYStart = 64;
+      const gridWidthAvailable = pageWidth - 15 - gridXStart; // 257mm
+      const gridHeightAvailable = pageHeight - 15 - gridYStart; // 131mm
+
+      const gap = 1.5;
+      let colWidth = (gridWidthAvailable - (seatCols - 1) * gap) / seatCols;
+      let rowHeight = (gridHeightAvailable - (seatRows - 1) * gap) / seatRows;
+
+      // Cap sizes to look balanced on smaller grids
+      if (colWidth > 35) colWidth = 35;
+      if (rowHeight > 22) rowHeight = 22;
+
+      const finalGridWidth = seatCols * colWidth + (seatCols - 1) * gap;
+      const finalGridHeight = seatRows * rowHeight + (seatRows - 1) * gap;
+
+      const startXOffset = gridXStart + (gridWidthAvailable - finalGridWidth) / 2;
+      const startYOffset = gridYStart + (gridHeightAvailable - finalGridHeight) / 2;
+
+      // Draw Column Header Numbers
+      doc.setFontSize(8);
+      doc.setFont('helvetica', 'bold');
+      doc.setTextColor(148, 163, 184); // Slate 400
+      for (let c = 0; c < seatCols; c++) {
+        const cx = startXOffset + c * (colWidth + gap) + colWidth / 2;
+        const cy = startYOffset - 3;
+        doc.text((c + 1).toString(), cx, cy, { align: 'center' });
+      }
+
+      // Draw rows & seat cards
+      for (let r = 0; r < seatRows; r++) {
+        const rowLetter = String.fromCharCode(65 + r);
+        const ry = startYOffset + r * (rowHeight + gap);
+
+        // Draw Left Row Letter Label
+        doc.setFontSize(9);
+        doc.setFont('helvetica', 'bold');
+        doc.setTextColor(71, 85, 105); // Slate 600
+        doc.text(rowLetter, startXOffset - 6, ry + rowHeight / 2 + 1.5, { align: 'center' });
+
+        for (let c = 0; c < seatCols; c++) {
+          const rx = startXOffset + c * (colWidth + gap);
+          const cellKey = `${r}-${c}`;
+          const seatNum = seatMatrixMap[cellKey];
+
+          if (seatNum !== undefined) {
+            const student = students.find(s => s.seatNumber === seatNum && s.status === 'active');
+            let status: 'free' | 'occupied' | 'reserved' | 'maintenance' = 'free';
+            if (student) {
+              status = 'occupied';
+            } else if (seatOverrides[seatNum]?.status) {
+              status = seatOverrides[seatNum].status;
+            }
+
+            const displayNum = seatOverrides[seatNum]?.customLabel || seatNum.toString();
+
+            // Set colors based on status
+            let fill: [number, number, number] = [240, 253, 244];
+            let stroke: [number, number, number] = [187, 247, 208];
+            let textHex = '#065f46';
+            let subTextHex = '#047857';
+
+            if (status === 'occupied') {
+              fill = [254, 242, 242];
+              stroke = [254, 205, 205];
+              textHex = '#991b1b';
+              subTextHex = '#be123c';
+            } else if (status === 'reserved') {
+              fill = [254, 252, 232];
+              stroke = [254, 240, 138];
+              textHex = '#92400e';
+              subTextHex = '#b45309';
+            } else if (status === 'maintenance') {
+              fill = [241, 245, 249];
+              stroke = [226, 232, 240];
+              textHex = '#475569';
+              subTextHex = '#64748b';
+            }
+
+            doc.setFillColor(fill[0], fill[1], fill[2]);
+            doc.setDrawColor(stroke[0], stroke[1], stroke[2]);
+            doc.setLineWidth(0.3);
+
+            const isPill = seatShape === 'pill';
+            if (isPill) {
+              const radius = Math.min(colWidth, rowHeight) / 2;
+              doc.roundedRect(rx, ry, colWidth, rowHeight, radius, radius, 'FD');
+            } else {
+              doc.roundedRect(rx, ry, colWidth, rowHeight, 3, 3, 'FD');
+            }
+
+            // Seat Number text
+            doc.setFontSize(8);
+            doc.setFont('helvetica', 'bold');
+            doc.setTextColor(textHex);
+            doc.text(`#${displayNum}`, rx + colWidth / 2, ry + rowHeight / 2 - 1, { align: 'center' });
+
+            // Occupant Name or Status text
+            doc.setFontSize(6.5);
+            doc.setFont('helvetica', 'bold');
+            doc.setTextColor(subTextHex);
+            const displayStatusText = student ? student.name : status.toUpperCase();
+
+            let truncatedText = displayStatusText;
+            const maxTextWidth = colWidth - 2;
+            if (doc.getTextWidth(truncatedText) > maxTextWidth) {
+              while (truncatedText.length > 0 && doc.getTextWidth(truncatedText + '...') > maxTextWidth) {
+                truncatedText = truncatedText.substring(0, truncatedText.length - 1);
+              }
+              truncatedText = truncatedText + '...';
+            }
+            doc.text(truncatedText, rx + colWidth / 2, ry + rowHeight / 2 + 3, { align: 'center' });
+          } else {
+            // Empty Cell
+            doc.setFillColor(248, 250, 252);
+            doc.setDrawColor(241, 245, 249);
+            doc.setLineWidth(0.2);
+            doc.roundedRect(rx, ry, colWidth, rowHeight, 3, 3, 'FD');
+          }
+        }
+      }
+
+      doc.save(`${library?.name || 'Library'}_Seat_Layout_${format(new Date(), 'yyyyMMdd_HHmm')}.pdf`);
+      toast.success("Seat layout PDF downloaded successfully.");
+    } catch (err) {
+      console.error("Failed to generate seat layout PDF", err);
+      toast.error("An error occurred while generating the PDF");
     }
   };
 
@@ -1025,9 +1295,39 @@ export function LibraryAdminDashboard({
     return Object.keys(errors).length === 0;
   };
 
+  const handleResetAddStudentForm = () => {
+    setNewStudent({ 
+      name: '', 
+      email: '', 
+      phone: '', 
+      planType: 'custom_date', 
+      seatNumber: 0,
+      startDate: format(new Date(), 'yyyy-MM-dd'),
+      endDate: format(addMonths(new Date(), 1), 'yyyy-MM-dd'),
+      baseAmount: '',
+      discountType: 'flat',
+      discountValue: '',
+      amount: '',
+      paymentMethod: '',
+      paymentStatus: 'pending',
+      planDuration: '6h'
+    });
+    setAddStudentStep(1);
+    setFormErrors({});
+  };
+
   const handleAddStudent = async () => {
     if (!library) return;
-    if (!validateStudentForm(newStudent)) return;
+    if (!validateStudentForm(newStudent)) {
+      if (!newStudent.name?.trim() || !newStudent.phone?.trim() || !validatePhone(newStudent.phone) || !newStudent.email?.trim() || !validateEmail(newStudent.email)) {
+        setAddStudentStep(1);
+      } else if (!newStudent.seatNumber || newStudent.seatNumber <= 0 || !newStudent.startDate || !newStudent.endDate) {
+        setAddStudentStep(2);
+      } else if (!newStudent.paymentMethod) {
+        setAddStudentStep(3);
+      }
+      return;
+    }
     
     setIsSubmitting(true);
     
@@ -1038,20 +1338,21 @@ export function LibraryAdminDashboard({
     const qEmail = query(collection(db, 'students'), where('libraryId', '==', library.id), where('email', '==', newStudent.email.trim().toLowerCase()));
     const snapEmail = await getDocs(qEmail);
     if (!snapEmail.empty) {
-        errors.email = "This email address is already registered.";
+        errors.email = "This email address is already registered in this library.";
         hasDuplicate = true;
     }
 
     const qPhone = query(collection(db, 'students'), where('libraryId', '==', library.id), where('phone', '==', newStudent.phone.trim()));
     const snapPhone = await getDocs(qPhone);
     if (!snapPhone.empty) {
-        errors.phone = "This phone number is already registered.";
+        errors.phone = "This phone number is already registered in this library.";
         hasDuplicate = true;
     }
 
     if (hasDuplicate) {
         setFormErrors(errors);
         setIsSubmitting(false);
+        if (errors.email || errors.phone) setAddStudentStep(1);
         return;
     }
 
@@ -1071,44 +1372,42 @@ export function LibraryAdminDashboard({
       const existingUser = !userSnap.empty ? userSnap.docs[0].data() : (!snapPhone.empty ? snapPhone.docs[0].data() : null);
 
       if (existingUser) {
-        // User already exists, offer to send invitation
-        if (confirm(`${existingUser.name || 'User'} already has an account on LibStack. Would you like to send an invitation to join your library?`)) {
-          const inviteResp = await fetch('/api/invitations/send', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              senderLibraryId: library.id,
-              invitedMobile: newStudent.phone.trim(),
-              invitedEmail: newStudent.email.trim().toLowerCase(),
-              invitedRole: 'student'
-            })
-          });
+        // User already exists on LibStack, send invitation directly
+        const inviteResp = await fetch('/api/invitations/send', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            senderLibraryId: library.id,
+            invitedMobile: newStudent.phone.trim(),
+            invitedEmail: newStudent.email.trim().toLowerCase(),
+            invitedRole: 'student'
+          })
+        });
 
-          if (inviteResp.ok) {
-            toast.success('Invitation sent successfully via WhatsApp and Email.');
-            setIsSubmitting(false);
-            setNewStudent({ 
-              name: '', 
-              email: '', 
-              phone: '', 
-              planType: 'custom_date', 
-              seatNumber: 0,
-              startDate: format(new Date(), 'yyyy-MM-dd'),
-              endDate: format(addMonths(new Date(), 1), 'yyyy-MM-dd'),
-              baseAmount: '',
-              discountType: 'flat',
-              discountValue: '',
-              amount: '',
-              paymentMethod: '',
-              paymentStatus: 'pending',
-              planDuration: '6h'
-            });
-            setIsAddingStudent(false);
-            return;
-          } else {
-            const errData = await inviteResp.json();
-            toast.error(errData.error || 'Failed to send invitation');
-          }
+        if (inviteResp.ok) {
+          toast.success(`${existingUser.name || 'User'} already has a LibStack account. Invitation sent successfully via WhatsApp & Email!`);
+          setIsSubmitting(false);
+          setNewStudent({ 
+            name: '', 
+            email: '', 
+            phone: '', 
+            planType: 'custom_date', 
+            seatNumber: 0,
+            startDate: format(new Date(), 'yyyy-MM-dd'),
+            endDate: format(addMonths(new Date(), 1), 'yyyy-MM-dd'),
+            baseAmount: '',
+            discountType: 'flat',
+            discountValue: '',
+            amount: '',
+            paymentMethod: '',
+            paymentStatus: 'pending',
+            planDuration: '6h'
+          });
+          setIsAddingStudent(false);
+          return;
+        } else {
+          const errData = await inviteResp.json();
+          toast.error(errData.error || `${existingUser.name || 'User'} already has an account on LibStack.`);
         }
         setIsSubmitting(false);
         return;
@@ -1121,8 +1420,8 @@ export function LibraryAdminDashboard({
       isNewUser = true;
       await signOut(secondaryAuth);
 
-      // 3. Add to 'users' collection
-      const initialStudentStatus = (convertingInquiryId || newStudent.paymentStatus !== 'paid') ? 'pending' : 'active';
+      // 3. Atomically create profile, student document, and log mappings using writeBatch
+      const initialStudentStatus = newStudent.paymentStatus === 'paid' ? 'active' : 'pending';
 
       const userProfile: UserProfile = {
         uid: targetUid,
@@ -1140,9 +1439,7 @@ export function LibraryAdminDashboard({
           }
         }
       };
-      await setDoc(doc(db, 'users', targetUid), userProfile);
 
-      // 4. Add to 'students' tracking collection (using targetUid)
       const joiningDate = new Date(newStudent.startDate);
       let expiryDate = new Date(joiningDate);
       
@@ -1160,7 +1457,16 @@ export function LibraryAdminDashboard({
       const randomPart = Math.random().toString(36).substring(2, 7).toUpperCase();
       const customId = `${libPrefix}-${randomPart}`;
 
-      await setDoc(doc(db, 'students', targetUid), {
+      const currentMonthLabel = format(new Date(), 'MMMM yyyy');
+
+      // Initialize atomic transaction batch
+      const batch = writeBatch(db);
+
+      // Add to 'users' collection
+      batch.set(doc(db, 'users', targetUid), userProfile);
+
+      // Add to 'students' tracking collection
+      batch.set(doc(db, 'students', targetUid), {
         ...newStudent,
         studentCustomId: customId,
         libraryId: library.id,
@@ -1170,9 +1476,9 @@ export function LibraryAdminDashboard({
         lastPayment: newStudent.paymentStatus === 'paid' ? serverTimestamp() : null
       });
 
-      // 5. Create Payment Storage (student_payments) and Bill
-      const currentMonthLabel = format(new Date(), 'MMMM yyyy');
-      const billRef = await addDoc(collection(db, 'bills'), {
+      // Generate doc references for bills & payments
+      const billRef = doc(collection(db, 'bills'));
+      batch.set(billRef, {
         studentUid: targetUid,
         libraryId: library.id,
         amount: Number(newStudent.amount),
@@ -1182,7 +1488,8 @@ export function LibraryAdminDashboard({
         paidAt: newStudent.paymentStatus === 'paid' ? serverTimestamp() : null,
       });
 
-      await addDoc(collection(db, 'student_payments'), {
+      const paymentRef = doc(collection(db, 'student_payments'));
+      batch.set(paymentRef, {
         studentUid: targetUid,
         libraryId: library.id,
         amount: Number(newStudent.amount),
@@ -1193,16 +1500,16 @@ export function LibraryAdminDashboard({
         createdAt: serverTimestamp()
       });
 
-      await logAction('ADD_STUDENT', { studentId: targetUid, name: newStudent.name });
-      
+      // Update inquiry if onboarding from one
       if (convertingInquiryId) {
-        await updateDoc(doc(db, 'inquiries', convertingInquiryId), {
+        batch.update(doc(db, 'inquiries', convertingInquiryId), {
           status: 'converted'
         });
-        setConvertingInquiryId(null);
       }
 
-      await addDoc(collection(db, 'notifications'), {
+      // Add welcome notification
+      const notificationRef = doc(collection(db, 'notifications'));
+      batch.set(notificationRef, {
         user_uid: targetUid,
         title: 'Welcome to ' + library?.name,
         message: 'Your account has been created. We are excited to have you!',
@@ -1210,6 +1517,16 @@ export function LibraryAdminDashboard({
         read: false,
         created_at: serverTimestamp()
       });
+
+      // Commit entire onboarding transaction batch atomically
+      await batch.commit();
+
+      // Log the audit action successfully
+      await logAction('ADD_STUDENT', { studentId: targetUid, name: newStudent.name });
+      
+      if (convertingInquiryId) {
+        setConvertingInquiryId(null);
+      }
       
       setIsAddingStudent(false);
       setNewStudent({ 
@@ -1347,27 +1664,39 @@ export function LibraryAdminDashboard({
       const existingUser = !userSnap.empty ? userSnap.docs[0].data() as UserProfile : (!snapPhone.empty ? snapPhone.docs[0].data() as UserProfile : null);
 
       if (existingUser) {
-        if (confirm(`${existingUser.name || 'User'} already has an account on LibStack. Add them directly to this library as ${activeRoleLabel}?`)) {
-          const userRef = doc(db, 'users', existingUser.uid);
-          await setDoc(userRef, {
-            libraryId: library.id,
-            role: activeRole,
-            memberships: {
-              ...(existingUser.memberships || {}),
-              [library.id]: {
+        setConfirmationModal({
+          isOpen: true,
+          title: 'Add Existing User',
+          description: `${existingUser.name || 'User'} already has an account on LibStack. Add them directly to this library as ${activeRoleLabel}?`,
+          confirmText: `Add as ${activeRoleLabel}`,
+          onConfirm: async () => {
+            setConfirmationModal(prev => ({ ...prev, isLoading: true }));
+            try {
+              const userRef = doc(db, 'users', existingUser.uid);
+              await setDoc(userRef, {
+                libraryId: library.id,
                 role: activeRole,
-                status: 'active',
-                libraryName: library?.name
-              }
-            }
-          }, { merge: true });
+                memberships: {
+                  ...(existingUser.memberships || {}),
+                  [library.id]: {
+                    role: activeRole,
+                    status: 'active',
+                    libraryName: library?.name
+                  }
+                }
+              }, { merge: true });
 
-          toast.success(`User added to library as ${activeRoleLabel} successfully.`);
-          setIsSubmitting(false);
-          setNewStaff({ name: '', email: '', role: 'library-staff', phone: '' });
-          setIsAddingStaff(false);
-          return;
-        }
+              toast.success(`User added to library as ${activeRoleLabel} successfully.`);
+              setIsSubmitting(false);
+              setNewStaff({ name: '', email: '', role: 'library-staff', phone: '' });
+              setIsAddingStaff(false);
+            } catch (err) {
+              toast.error('Failed to add user');
+            } finally {
+              setConfirmationModal(prev => ({ ...prev, isOpen: false, isLoading: false }));
+            }
+          }
+        });
         setIsSubmitting(false);
         return;
       }
@@ -1471,26 +1800,34 @@ export function LibraryAdminDashboard({
       return;
     }
 
-    if (!confirm(`Are you sure you want to send reminders to ${expiringStudents.length} students?`)) return;
-
-    try {
-      setIsProcessing(true);
-      for (const student of expiringStudents) {
-        await addDoc(collection(db, 'notifications'), {
-          user_uid: student.id || student.uid,
-          title: 'Membership Expiry Reminder',
-          message: `Your membership at ${library?.name} is expiring soon (within ${expiryDaysFilter} days). Please renew it to continue using our services.`,
-          type: 'reminder',
-          created_at: serverTimestamp(),
-          read: false
-        });
+    setConfirmationModal({
+      isOpen: true,
+      title: 'Send Batch Reminders',
+      description: `Are you sure you want to send reminders to ${expiringStudents.length} students?`,
+      confirmText: 'Send Reminders',
+      onConfirm: async () => {
+        setConfirmationModal(prev => ({ ...prev, isLoading: true }));
+        try {
+          setIsProcessing(true);
+          for (const student of expiringStudents) {
+            await addDoc(collection(db, 'notifications'), {
+              user_uid: student.id || student.uid,
+              title: 'Membership Expiry Reminder',
+              message: `Your membership at ${library?.name} is expiring soon (within ${expiryDaysFilter} days). Please renew it to continue using our services.`,
+              type: 'reminder',
+              created_at: serverTimestamp(),
+              read: false
+            });
+          }
+          toast.success(`Reminders sent to ${expiringStudents.length} students`);
+        } catch (e) {
+          toast.error('Failed to send reminders');
+        } finally {
+          setIsProcessing(false);
+          setConfirmationModal(prev => ({ ...prev, isOpen: false, isLoading: false }));
+        }
       }
-      toast.success(`Reminders sent to ${expiringStudents.length} students`);
-    } catch (e) {
-      toast.error('Failed to send reminders');
-    } finally {
-      setIsProcessing(false);
-    }
+    });
   };
 
   const handleSendReminder = async (student: Student) => {
@@ -1572,87 +1909,112 @@ export function LibraryAdminDashboard({
   };
 
   const handleBatchRenewAllDue = async () => {
-    if (!library || !confirm('Are you sure you want to generate renewal bills for all students whose membership has expired?')) return;
-    setIsProcessing(true);
-    let createdCount = 0;
-    try {
-        for (const student of students) {
-            const expiry = toJSDate(student.expiryDate);
-            if (expiry && expiry <= new Date()) {
-                // Check if pending bill already exists
-                const existingBill = bills.find(b => 
-                  (b.studentUid === student.id || b.studentUid === student.uid) && 
-                  (b.status === 'pending' || b.status === 'rejected')
-                );
-                
-                if (existingBill) {
-                  // Update existing instead of creating duplicate
-                  await updateDoc(doc(db, 'bills', existingBill.id), {
-                    amount: student.amount || 0,
-                    status: 'pending',
-                    transactionId: null,
-                    screenshotUrl: null,
-                    createdAt: serverTimestamp(),
-                    isRenewal: true
-                  });
-                } else {
-                  await addDoc(collection(db, 'bills'), {
-                      studentUid: student.id || student.uid,
-                      libraryId: library.id,
-                      amount: student.amount || 0,
-                      status: 'pending',
-                      billingMonth: format(new Date(), 'MMMM yyyy'),
-                      createdAt: serverTimestamp(),
-                      isRenewal: true
-                  });
-                }
+    if (!library) return;
+    
+    setConfirmationModal({
+      isOpen: true,
+      title: 'Batch Renew Expired Students',
+      description: 'Are you sure you want to generate renewal bills for all students whose membership has expired?',
+      confirmText: 'Generate Bills',
+      onConfirm: async () => {
+        setConfirmationModal(prev => ({ ...prev, isLoading: true }));
+        let createdCount = 0;
+        try {
+            setIsProcessing(true);
+            for (const student of students) {
+                const expiry = toJSDate(student.expiryDate);
+                if (expiry && expiry <= new Date()) {
+                    // Check if pending bill already exists
+                    const existingBill = bills.find(b => 
+                      (b.studentUid === student.id || b.studentUid === student.uid) && 
+                      (b.status === 'pending' || b.status === 'rejected')
+                    );
+                    
+                    if (existingBill) {
+                      // Update existing instead of creating duplicate
+                      await updateDoc(doc(db, 'bills', existingBill.id), {
+                        amount: student.amount || 0,
+                        status: 'pending',
+                        transactionId: null,
+                        screenshotUrl: null,
+                        createdAt: serverTimestamp(),
+                        isRenewal: true
+                      });
+                    } else {
+                      await addDoc(collection(db, 'bills'), {
+                          studentUid: student.id || student.uid,
+                          libraryId: library.id,
+                          amount: student.amount || 0,
+                          status: 'pending',
+                          billingMonth: format(new Date(), 'MMMM yyyy'),
+                          createdAt: serverTimestamp(),
+                          isRenewal: true
+                      });
+                    }
 
-                // Notify student
-                await addDoc(collection(db, 'notifications'), {
-                    user_uid: student.id || student.uid,
-                    title: 'Membership Expired',
-                    message: 'Please pay your renewal bill.',
-                    type: 'bill',
-                    created_at: serverTimestamp(),
-                    read: false
-                });
-                createdCount++;
+                    // Notify student
+                    await addDoc(collection(db, 'notifications'), {
+                        user_uid: student.id || student.uid,
+                        title: 'Membership Expired',
+                        message: 'Please pay your renewal bill.',
+                        type: 'bill',
+                        created_at: serverTimestamp(),
+                        read: false
+                    });
+                    createdCount++;
+                }
             }
+            toast.success(`Generated/updated bills for ${createdCount} expired students.`);
+        } catch (e) {
+            toast.error('Failed to batch generate renewal bills');
+        } finally {
+            setIsProcessing(false);
+            setConfirmationModal(prev => ({ ...prev, isOpen: false, isLoading: false }));
         }
-        toast.success(`Generated/updated bills for ${createdCount} expired students.`);
-    } catch (e) {
-        toast.error('Failed to batch generate renewal bills');
-    } finally {
-        setIsProcessing(false);
-    }
+      }
+    });
   };
 
   const openRenewalForm = (student: Student) => {
     if (!library) return;
     
-    const expiryJS = student.expiryDate ? toJSDate(student.expiryDate) : null; const isExpired = student.status === "expired" || (expiryJS && expiryJS < new Date());
+    const performOpen = () => {
+      // Default dates
+      const _expJS = student.expiryDate ? toJSDate(student.expiryDate) : null; 
+      const startDate = _expJS || new Date();
+      
+      const endDate = new Date(startDate);
+      endDate.setMonth(endDate.getMonth() + 1);
+      
+      setRenewalForm({
+        startDate: format(startDate, 'yyyy-MM-dd'),
+        endDate: format(endDate, 'yyyy-MM-dd'),
+        amount: student.amount || 0,
+        discount: 0,
+        paymentStatus: 'pending',
+        paymentMethod: 'cash'
+      });
+      setRenewingStudent(student);
+    };
+
+    const expiryJS = student.expiryDate ? toJSDate(student.expiryDate) : null; 
+    const isExpired = student.status === "expired" || (expiryJS && expiryJS < new Date());
+    
     if (!isExpired) {
-        if (!confirm('Student is still active. Do you want to renew/create an advance invoice?')) {
-            return;
-        }
+        setConfirmationModal({
+          isOpen: true,
+          title: 'Confirm Renewal',
+          description: 'This student already has an active membership. Do you want to continue with the renewal and create an advance invoice?',
+          confirmText: 'Continue Renewal',
+          onConfirm: () => {
+            performOpen();
+            setConfirmationModal(prev => ({ ...prev, isOpen: false }));
+          }
+        });
+        return;
     }
     
-    // Default dates
-    const _expJS = student.expiryDate ? toJSDate(student.expiryDate) : null; const startDate = _expJS || new Date();
-    // if expired long ago, maybe start date should be today? The admin can change it anyway.
-    
-    const endDate = new Date(startDate);
-    endDate.setMonth(endDate.getMonth() + 1);
-    
-    setRenewalForm({
-      startDate: format(startDate, 'yyyy-MM-dd'),
-      endDate: format(endDate, 'yyyy-MM-dd'),
-      amount: student.amount || 0,
-      discount: 0,
-      paymentStatus: 'pending',
-      paymentMethod: 'cash'
-    });
-    setRenewingStudent(student);
+    performOpen();
   };
 
   const submitRenewalForm = async () => {
@@ -1663,6 +2025,18 @@ export function LibraryAdminDashboard({
       const payableAmount = Math.max(0, renewalForm.amount - renewalForm.discount);
       const startDate = new Date(renewalForm.startDate);
       const endDate = new Date(renewalForm.endDate);
+
+      const expiryJS = renewingStudent.expiryDate ? toJSDate(renewingStudent.expiryDate) : null;
+      if (expiryJS && expiryJS > new Date() && startDate < expiryJS) {
+        toast.error('Renewal start date must be after or on the current expiry date (' + format(expiryJS, 'MMM dd, yyyy') + ')');
+        setIsProcessing(false);
+        return;
+      }
+      if (endDate <= startDate) {
+        toast.error('End date must be after the start date.');
+        setIsProcessing(false);
+        return;
+      }
       
       const existingBill = bills.find(b => 
         (b.studentUid === renewingStudent.id || b.studentUid === renewingStudent.uid) && 
@@ -1908,6 +2282,7 @@ export function LibraryAdminDashboard({
   };
 
   const startEditingStudent = async (s: Student) => {
+    setEditStudentStep(1);
     let emailVal = s.email || '';
     if (!emailVal && (s.uid || s.id)) {
       try {
@@ -1991,7 +2366,20 @@ export function LibraryAdminDashboard({
         });
       }
       
-      if (amount && paymentStatus) {
+      const originalStudent = students.find(s => s.id === id);
+      const origPaymentStatus = originalStudent ? ((originalStudent as any).paymentStatus || (originalStudent.status === 'active' ? 'paid' : 'pending')) : 'pending';
+      
+      const isPaidTransition = origPaymentStatus !== 'paid' && paymentStatus === 'paid';
+      const isPendingAmountChange = origPaymentStatus !== 'paid' && originalStudent && originalStudent.amount !== amount;
+      const hasPendingBill = bills.some(b => b.studentUid === id && b.status === 'pending');
+      
+      const shouldUpdateBilling = amount && paymentStatus && (
+        isPaidTransition || 
+        isPendingAmountChange || 
+        (origPaymentStatus !== 'paid' && !hasPendingBill)
+      );
+
+      if (shouldUpdateBilling) {
         // Find existing PENDING bill for this student in the current month
         const currentMonthLabel = format(new Date(), 'MMMM yyyy');
         const existingBill = bills.find(b => 
@@ -2795,17 +3183,18 @@ export function LibraryAdminDashboard({
           <h1 className="text-3xl font-black tracking-tight text-slate-900 mb-0.5">{library?.name}</h1>
           <p className="text-sm font-semibold text-slate-500 uppercase tracking-wider">{library.address}</p>
         </div>
-        <div className="flex items-center gap-3 w-full sm:w-auto">
+        <div className="flex items-center gap-2 sm:gap-3 w-full sm:w-auto">
           <Button 
             variant="outline" 
-            className="h-11 flex-1 sm:flex-initial gap-2 rounded-xl border-slate-200 px-5 font-bold shadow-sm bg-white hover:bg-slate-50 transition-all active:scale-95" 
+            className="h-8 sm:h-11 flex-1 sm:flex-initial gap-1.5 sm:gap-2 rounded-lg sm:rounded-xl border-slate-200 px-2.5 sm:px-5 text-xs sm:text-sm font-medium sm:font-bold shadow-2xs sm:shadow-sm bg-white hover:bg-slate-50 transition-all active:scale-95" 
             onClick={startScanner}
           >
-            <QrCode size={18} /> Scan Attendance
+            <QrCode className="h-3.5 w-3.5 sm:h-4.5 sm:w-4.5 shrink-0" /> Scan Attendance
           </Button>
           <Dialog open={isAddingStudent} onOpenChange={(open) => {
             setIsAddingStudent(open);
             if (open) {
+              setAddStudentStep(1);
               let nextSeat = 0;
               for (let i = 1; i <= library.totalSeats; i++) {
                 const isOccupied = students.some(s => s.seatNumber === i && s.status === 'active');
@@ -2824,236 +3213,405 @@ export function LibraryAdminDashboard({
             }
           }}>
             <DialogTrigger render={
-              <Button className="h-11 gap-2 rounded-xl bg-primary px-6 font-bold shadow-xl">
-                <UserPlus size={18} /> New Student
+              <Button className="h-8 sm:h-11 flex-1 sm:flex-initial gap-1.5 sm:gap-2 rounded-lg sm:rounded-xl bg-primary px-3 sm:px-6 text-xs sm:text-sm font-medium sm:font-bold shadow-md sm:shadow-xl">
+                <UserPlus className="h-3.5 w-3.5 sm:h-4.5 sm:w-4.5 shrink-0" /> New Student
               </Button>
             } />
-            <DialogContent className="rounded-3xl">
-              <DialogHeader>
-                <DialogTitle>Register New Member</DialogTitle>
-              </DialogHeader>
-              <div className="grid gap-3 py-2">
-                <div className="grid grid-cols-2 gap-3">
-                  <div className="flex flex-col gap-1.5">
-                    <Label htmlFor="sname" className="text-[10px] font-black uppercase tracking-normal text-slate-400">Full Name <span className="text-red-500">*</span></Label>
-                    <Input 
-                      id="sname" 
-                      className={cn("rounded-xl h-12 border-slate-200 focus:border-primary", formErrors.name && "border-red-500 focus-visible:ring-red-500")} 
-                      value={newStudent.name} 
-                      onChange={e => {
-                        setNewStudent({...newStudent, name: e.target.value});
-                        if (formErrors.name) setFormErrors(prev => ({...prev, name: ''}));
-                      }} 
-                    />
-                    {formErrors.name && <p className="text-[10px] font-bold text-red-500">{formErrors.name}</p>}
-                  </div>
-                  <div className="flex flex-col gap-1.5">
-                    <Label htmlFor="semail" className="text-[10px] font-black uppercase tracking-normal text-slate-400">Email Address <span className="text-red-500">*</span></Label>
-                    <Input 
-                      id="semail" 
-                      type="email" 
-                      placeholder="student@example.com"
-                      className={cn("rounded-xl h-12 border-slate-200 focus:border-primary", formErrors.email && "border-red-500 focus-visible:ring-red-500")} 
-                      value={newStudent.email} 
-                      onChange={e => {
-                        setNewStudent({...newStudent, email: e.target.value});
-                        if (formErrors.email) setFormErrors(prev => ({...prev, email: ''}));
-                      }} 
-                    />
-                    {formErrors.email && <p className="text-[10px] font-bold text-red-500">{formErrors.email}</p>}
-                  </div>
+            <DialogContent className="rounded-3xl max-w-2xl max-h-[90vh] overflow-y-auto p-5 sm:p-6">
+              <DialogHeader className="pb-3 border-b border-slate-100">
+                <div className="flex items-center justify-between">
+                  <DialogTitle className="text-lg sm:text-xl font-bold text-slate-900">Register New Member</DialogTitle>
+                  <span className="text-xs font-black text-primary bg-primary/10 px-2.5 py-1 rounded-full">
+                    Step {addStudentStep} of 3
+                  </span>
                 </div>
+                <DialogDescription className="text-xs text-slate-500">
+                  {addStudentStep === 1 && "Step 1: Enter personal information for account registration."}
+                  {addStudentStep === 2 && "Step 2: Choose plan duration, dates, and assign a library seat."}
+                  {addStudentStep === 3 && "Step 3: Review pricing, discounts, and payment method."}
+                </DialogDescription>
 
-                <div className="grid grid-cols-2 gap-3">
-                  <div className="flex flex-col gap-1.5">
-                    <Label htmlFor="sphone" className="text-[10px] font-black uppercase tracking-normal text-slate-400">Phone Number <span className="text-red-500">*</span></Label>
-                    <Input 
-                      id="sphone" 
-                      className={cn("rounded-xl h-12 border-slate-200 focus:border-primary", formErrors.phone && "border-red-500 focus-visible:ring-red-500")} 
-                      value={newStudent.phone} 
-                      onChange={e => {
-                        setNewStudent({...newStudent, phone: normalizePhone(e.target.value)});
-                        if (formErrors.phone) setFormErrors(prev => ({...prev, phone: ''}));
-                      }} 
+                {/* Multi-step progress indicator */}
+                <div className="mt-3 space-y-2">
+                  <div className="w-full bg-slate-100 h-1.5 rounded-full overflow-hidden">
+                    <div 
+                      className="bg-primary h-full transition-all duration-300 rounded-full" 
+                      style={{ width: `${(addStudentStep / 3) * 100}%` }}
                     />
-                    {formErrors.phone && <p className="text-[10px] font-bold text-red-500">{formErrors.phone}</p>}
                   </div>
-                  <div className="flex flex-col gap-1.5">
-                    <Label htmlFor="sseat" className="text-[10px] font-black uppercase tracking-normal text-slate-400">Assign Seat <span className="text-red-500">*</span></Label>
-                    <div className="flex gap-2">
-                      <Button
-                        type="button"
-                        variant="outline"
-                        onClick={() => setIsSeatPickerOpen(true)}
-                        className={cn(
-                          "w-full h-12 rounded-xl font-bold text-xs justify-between bg-slate-50 border-slate-200 hover:bg-slate-100 transition-colors",
-                          formErrors.seatNumber && "border-red-500 text-red-500"
-                        )}
-                      >
-                        <span className="flex items-center gap-1.5 truncate">
-                          <Armchair className="w-4 h-4 shrink-0" />
-                          {newStudent.seatNumber > 0 ? (
-                            `Selected: Seat #${seatOverrides[newStudent.seatNumber]?.customLabel || newStudent.seatNumber}`
-                          ) : (
-                            "Select Seat..."
+                  <div className="grid grid-cols-3 gap-1.5 pt-1">
+                    {[
+                      { step: 1, label: '1. Personal' },
+                      { step: 2, label: '2. Plan & Seat' },
+                      { step: 3, label: '3. Fee & Payment' }
+                    ].map(s => {
+                      const isActive = addStudentStep === s.step;
+                      const isDone = addStudentStep > s.step;
+                      return (
+                        <button
+                          key={s.step}
+                          type="button"
+                          onClick={() => {
+                            if (isDone) setAddStudentStep(s.step);
+                            else if (s.step === 2 && addStudentStep === 1) {
+                              if (validateAddStudentStep(1)) setAddStudentStep(2);
+                            } else if (s.step === 3 && addStudentStep === 2) {
+                              if (validateAddStudentStep(2)) setAddStudentStep(3);
+                            }
+                          }}
+                          className={cn(
+                            "py-1.5 px-2 rounded-xl text-[11px] font-bold text-center transition-all border flex items-center justify-center gap-1 cursor-pointer",
+                            isActive && "bg-primary text-white border-primary shadow-sm",
+                            isDone && "bg-emerald-50 text-emerald-700 border-emerald-200 hover:bg-emerald-100",
+                            !isActive && !isDone && "bg-slate-50 text-slate-400 border-slate-200"
                           )}
-                        </span>
-                        <Grid className="w-4 h-4 shrink-0 opacity-60" />
-                      </Button>
-                    </div>
-                    {formErrors.seatNumber && <p className="text-[10px] font-bold text-red-500">{formErrors.seatNumber}</p>}
+                        >
+                          {isDone ? <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" /> : null}
+                          <span className="truncate">{s.label}</span>
+                        </button>
+                      );
+                    })}
                   </div>
                 </div>
+              </DialogHeader>
 
-                <div className="grid grid-cols-2 gap-3">
-                  <div className="flex flex-col gap-1.5 col-span-2">
-                    <Label htmlFor="spduration" className="text-[10px] font-black uppercase tracking-normal text-slate-400">Plan Duration <span className="text-red-500">*</span></Label>
-                    <Select value={newStudent.planDuration} onValueChange={(v: any) => setNewStudent({...newStudent, planDuration: v})}>
-                      <SelectTrigger className="rounded-xl h-12 border-slate-200">
-                        <SelectValue placeholder="Select duration" />
-                      </SelectTrigger>
-                      <SelectContent className="rounded-xl">
-                        <SelectItem value="6h">6 Hours</SelectItem>
-                        <SelectItem value="12h">12 Hours</SelectItem>
-                        <SelectItem value="24h">24 Hours</SelectItem>
-                      </SelectContent>
-                    </Select>
-                  </div>
-                </div>
-
-                <div className="grid grid-cols-2 gap-3">
-                  <div className="flex flex-col gap-1.5">
-                    <Label htmlFor="sstart" className="text-[10px] font-black uppercase tracking-normal text-slate-400">Joining Date <span className="text-red-500">*</span></Label>
-                    <Input 
-                      id="sstart" 
-                      type="date" 
-                      min={new Date().toISOString().split('T')[0]}
-                      className={cn("rounded-xl h-12 border-slate-200 focus:border-primary", formErrors.startDate && "border-red-500")} 
-                      value={newStudent.startDate} 
-                      onChange={e => {
-                        setNewStudent({...newStudent, startDate: e.target.value});
-                        if (formErrors.startDate) setFormErrors(prev => ({...prev, startDate: ''}));
-                      }} 
-                    />
-                    {formErrors.startDate && <p className="text-[10px] font-bold text-red-500 mt-0.5">{formErrors.startDate}</p>}
-                  </div>
-                  <div className="flex flex-col gap-1.5">
-                    <Label htmlFor="send" className="text-[10px] font-black uppercase tracking-normal text-slate-400">Expiry Date <span className="text-red-500">*</span></Label>
-                    <Input 
-                      id="send" 
-                      type="date" 
-                      min={new Date().toISOString().split('T')[0]}
-                      className={cn("rounded-xl h-12 border-slate-200 focus:border-primary", formErrors.endDate && "border-red-500")} 
-                      value={newStudent.endDate} 
-                      onChange={e => {
-                        setNewStudent({...newStudent, endDate: e.target.value});
-                        if (formErrors.endDate) setFormErrors(prev => ({...prev, endDate: ''}));
-                      }} 
-                    />
-                    {formErrors.endDate && <p className="text-[10px] font-bold text-red-500 mt-0.5">{formErrors.endDate}</p>}
-                  </div>
-                </div>
-
-                <div className="grid grid-cols-2 gap-3">
-                  <div className="flex flex-col gap-1.5">
-                    <Label htmlFor="sbase-amount" className="text-[10px] font-black uppercase tracking-normal text-slate-400">Base Amount (₹) <span className="text-red-500">*</span></Label>
-                    <Input 
-                      id="sbase-amount" 
-                      type="number" 
-                      className="rounded-xl h-12 border-slate-200 focus:border-primary" 
-                      value={newStudent.baseAmount || ''} 
-                      onFocus={e => e.target.select()}
-                      onChange={e => {
-                        const base = e.target.value === '' ? 0 : Number(e.target.value);
-                        const disc = newStudent.discountType === 'percent' ? (base * Number(newStudent.discountValue)) / 100 : Number(newStudent.discountValue);
-                        setNewStudent({...newStudent, baseAmount: base, amount: Math.max(0, base - disc)});
-                      }} 
-                    />
-                  </div>
-                  <div className="flex flex-col gap-1.5">
-                    <Label className="text-[10px] font-black uppercase tracking-normal text-slate-400">Discount</Label>
-                    <div className="flex gap-1">
-                      <Select 
-                        value={newStudent.discountType} 
-                        onValueChange={(v: any) => {
-                          const disc = v === 'percent' ? (Number(newStudent.baseAmount) * Number(newStudent.discountValue)) / 100 : Number(newStudent.discountValue);
-                          setNewStudent({...newStudent, discountType: v, amount: Math.max(0, Number(newStudent.baseAmount) - disc)});
-                        }}
-                      >
-                        <SelectTrigger className="rounded-xl h-12 w-[70px] text-xs">
-                          <SelectValue />
-                        </SelectTrigger>
-                        <SelectContent className="rounded-xl">
-                          <SelectItem value="percent">%</SelectItem>
-                          <SelectItem value="flat">₹</SelectItem>
-                        </SelectContent>
-                      </Select>
-                      <Input 
-                        type="number" 
-                        className="rounded-xl h-12 flex-1 border-slate-200 focus:border-primary" 
-                        value={newStudent.discountValue || ''}
-                        onFocus={e => e.target.select()}
+              <div className="py-4">
+                {/* Step 1: Member Info */}
+                {addStudentStep === 1 && (
+                  <div className="space-y-4">
+                    <h3 className="text-xs font-bold uppercase tracking-wider text-slate-400">Personal Details</h3>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                      <FormInput 
+                        id="sname" 
+                        label="Full Name"
+                        required
+                        placeholder="e.g. Rahul"
+                        error={formErrors.name}
+                        containerClassName="sm:col-span-2"
+                        value={newStudent.name} 
                         onChange={e => {
-                          const val = e.target.value;
-                          const valNum = val === '' ? 0 : Number(val);
-                          const baseNum = newStudent.baseAmount === '' ? 0 : Number(newStudent.baseAmount);
-                          const disc = newStudent.discountType === 'percent' ? (baseNum * valNum) / 100 : valNum;
-                          setNewStudent({...newStudent, discountValue: val, amount: Math.max(0, baseNum - disc)});
-                        }}
+                          setNewStudent({...newStudent, name: e.target.value});
+                          if (formErrors.name) setFormErrors(prev => ({...prev, name: ''}));
+                        }} 
+                      />
+
+                      <FormInput 
+                        id="sphone" 
+                        label="Phone Number"
+                        required
+                        placeholder="e.g. 9876543210"
+                        error={formErrors.phone}
+                        value={newStudent.phone} 
+                        onChange={e => {
+                          setNewStudent({...newStudent, phone: normalizePhone(e.target.value)});
+                          if (formErrors.phone) setFormErrors(prev => ({...prev, phone: ''}));
+                        }} 
+                      />
+
+                      <FormInput 
+                        id="semail" 
+                        label="Email Address"
+                        required
+                        type="email" 
+                        placeholder="student@example.com"
+                        error={formErrors.email}
+                        value={newStudent.email} 
+                        onChange={e => {
+                          setNewStudent({...newStudent, email: e.target.value});
+                          if (formErrors.email) setFormErrors(prev => ({...prev, email: ''}));
+                        }} 
                       />
                     </div>
                   </div>
+                )}
+
+                {/* Step 2: Membership & Seat */}
+                {addStudentStep === 2 && (
+                  <div className="space-y-4">
+                    <h3 className="text-xs font-bold uppercase tracking-wider text-slate-400">Plan & Seat Allocation</h3>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                      <FormField label="Plan Duration" required error={formErrors.planDuration}>
+                        <Select value={newStudent.planDuration} onValueChange={(v: any) => setNewStudent({...newStudent, planDuration: v})}>
+                          <SelectTrigger className="rounded-xl h-11 border-slate-200">
+                            <SelectValue placeholder="Select duration" />
+                          </SelectTrigger>
+                          <SelectContent className="rounded-xl">
+                            <SelectItem value="6h">6 Hours</SelectItem>
+                            <SelectItem value="12h">12 Hours</SelectItem>
+                            <SelectItem value="24h">24 Hours</SelectItem>
+                          </SelectContent>
+                        </Select>
+                      </FormField>
+
+                      <FormField label="Assign Seat" required error={formErrors.seatNumber}>
+                        <Button
+                          type="button"
+                          variant="outline"
+                          onClick={() => setIsSeatPickerOpen(true)}
+                          className={cn(
+                            "w-full h-11 rounded-xl font-bold text-xs justify-between bg-slate-50 border-slate-200 hover:bg-slate-100 transition-colors",
+                            formErrors.seatNumber && "border-red-500 text-red-500"
+                          )}
+                        >
+                          <span className="flex items-center gap-1.5 truncate">
+                            <Armchair className="w-4 h-4 shrink-0 text-emerald-600" />
+                            {newStudent.seatNumber > 0 ? (
+                              `Selected: Seat #${seatOverrides[newStudent.seatNumber]?.customLabel || newStudent.seatNumber}`
+                            ) : (
+                              "Select Seat..."
+                            )}
+                          </span>
+                          <Grid className="w-4 h-4 shrink-0 opacity-60" />
+                        </Button>
+                      </FormField>
+
+                      <FormInput 
+                        id="sstart" 
+                        label="Joining Date"
+                        required
+                        type="date" 
+                        min={new Date().toISOString().split('T')[0]}
+                        error={formErrors.startDate}
+                        value={newStudent.startDate} 
+                        onChange={e => {
+                          setNewStudent({...newStudent, startDate: e.target.value});
+                          if (formErrors.startDate) setFormErrors(prev => ({...prev, startDate: ''}));
+                        }} 
+                      />
+
+                      <FormInput 
+                        id="send" 
+                        label="Expiry Date"
+                        required
+                        type="date" 
+                        min={new Date().toISOString().split('T')[0]}
+                        error={formErrors.endDate}
+                        value={newStudent.endDate} 
+                        onChange={e => {
+                          setNewStudent({...newStudent, endDate: e.target.value});
+                          if (formErrors.endDate) setFormErrors(prev => ({...prev, endDate: ''}));
+                        }} 
+                      />
+                    </div>
+                  </div>
+                )}
+
+                {/* Step 3: Fees & Payment */}
+                {addStudentStep === 3 && (
+                  <div className="space-y-4">
+                    <h3 className="text-xs font-bold uppercase tracking-wider text-slate-400">Fee & Payment Details</h3>
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                      <div className="flex flex-col gap-1.5">
+                        <Label htmlFor="sbase-amount" className="text-[10px] font-black uppercase tracking-wider text-slate-400">Base Amount (₹) <span className="text-red-500">*</span></Label>
+                        <Input 
+                          id="sbase-amount" 
+                          type="number" 
+                          className="rounded-xl h-11 border-slate-200 focus:border-primary" 
+                          value={newStudent.baseAmount || ''} 
+                          onFocus={e => e.target.select()}
+                          onChange={e => {
+                            const base = e.target.value === '' ? 0 : Number(e.target.value);
+                            const disc = newStudent.discountType === 'percent' ? (base * Number(newStudent.discountValue)) / 100 : Number(newStudent.discountValue);
+                            setNewStudent({...newStudent, baseAmount: base, amount: Math.max(0, base - disc)});
+                          }} 
+                        />
+                      </div>
+
+                      <div className="flex flex-col gap-1.5">
+                        <Label className="text-[10px] font-black uppercase tracking-wider text-slate-400">Discount</Label>
+                        <div className="flex gap-1.5">
+                          <Select 
+                            value={newStudent.discountType} 
+                            onValueChange={(v: any) => {
+                              const disc = v === 'percent' ? (Number(newStudent.baseAmount) * Number(newStudent.discountValue)) / 100 : Number(newStudent.discountValue);
+                              setNewStudent({...newStudent, discountType: v, amount: Math.max(0, Number(newStudent.baseAmount) - disc)});
+                            }}
+                          >
+                            <SelectTrigger className="rounded-xl h-11 w-[70px] text-xs shrink-0">
+                              <SelectValue />
+                            </SelectTrigger>
+                            <SelectContent className="rounded-xl">
+                              <SelectItem value="percent">%</SelectItem>
+                              <SelectItem value="flat">₹</SelectItem>
+                            </SelectContent>
+                          </Select>
+                          <Input 
+                            type="number" 
+                            className="rounded-xl h-11 flex-1 border-slate-200 focus:border-primary" 
+                            value={newStudent.discountValue || ''}
+                            onFocus={e => e.target.select()}
+                            onChange={e => {
+                              const val = e.target.value;
+                              const valNum = val === '' ? 0 : Number(val);
+                              const baseNum = newStudent.baseAmount === '' ? 0 : Number(newStudent.baseAmount);
+                              const disc = newStudent.discountType === 'percent' ? (baseNum * valNum) / 100 : valNum;
+                              setNewStudent({...newStudent, discountValue: val, amount: Math.max(0, baseNum - disc)});
+                            }}
+                          />
+                        </div>
+                      </div>
+
+                      <div className="flex flex-col gap-1.5">
+                        <div className="flex items-center justify-between">
+                          <Label htmlFor="samount" className="text-[10px] font-black uppercase tracking-wider text-slate-400">Total Payable (₹) <span className="text-red-500">*</span></Label>
+                          {Number(newStudent.baseAmount) > Number(newStudent.amount) && (
+                            <span className="text-[10px] font-bold text-emerald-600 bg-emerald-50 px-1.5 py-0.5 rounded-md">
+                              Save ₹{Math.max(0, Number(newStudent.baseAmount) - Number(newStudent.amount))}
+                            </span>
+                          )}
+                        </div>
+                        <Input 
+                          id="samount" 
+                          type="number" 
+                          className="rounded-xl h-11 bg-slate-50 border-slate-200 font-bold text-primary" 
+                          value={newStudent.amount.toString()} 
+                          readOnly
+                        />
+                      </div>
+                    </div>
+
+                    <div className="flex flex-col gap-1.5 pt-2">
+                      <Label htmlFor="spayment" className="text-[10px] font-black uppercase tracking-wider text-slate-400">Payment Method <span className="text-red-500">*</span></Label>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        <div 
+                          onClick={() => {
+                            setNewStudent({
+                              ...newStudent, 
+                              paymentMethod: 'cash', 
+                              paymentStatus: 'paid' 
+                            });
+                            if (formErrors.paymentMethod) setFormErrors(prev => ({ ...prev, paymentMethod: '' }));
+                          }}
+                          className={cn(
+                            "cursor-pointer rounded-2xl border p-3.5 flex flex-col justify-between transition-all",
+                            newStudent.paymentMethod === 'cash' ? "border-primary bg-primary/5 shadow-sm" : "border-slate-200 bg-white hover:border-slate-300"
+                          )}
+                        >
+                          <div className="flex items-center justify-between mb-1">
+                            <div className="flex items-center gap-2">
+                              <div className="w-8 h-11 rounded-xl bg-emerald-100 text-emerald-600 flex items-center justify-center font-bold">
+                                <Banknote className="w-4 h-4" />
+                              </div>
+                              <span className="text-sm font-bold text-slate-900">Cash</span>
+                            </div>
+                            <input type="radio" checked={newStudent.paymentMethod === 'cash'} readOnly className="accent-primary" />
+                          </div>
+                          <p className="text-[11px] text-slate-500 font-medium">Collect payment in cash</p>
+                        </div>
+
+                        <div 
+                          onClick={() => {
+                            setNewStudent({
+                              ...newStudent, 
+                              paymentMethod: 'online', 
+                              paymentStatus: 'pending' 
+                            });
+                            if (formErrors.paymentMethod) setFormErrors(prev => ({ ...prev, paymentMethod: '' }));
+                          }}
+                          className={cn(
+                            "cursor-pointer rounded-2xl border p-3.5 flex flex-col justify-between transition-all",
+                            newStudent.paymentMethod === 'online' ? "border-primary bg-primary/5 shadow-sm" : "border-slate-200 bg-white hover:border-slate-300"
+                          )}
+                        >
+                          <div className="flex items-center justify-between mb-1">
+                            <div className="flex items-center gap-2">
+                              <div className="w-8 h-11 rounded-xl bg-blue-100 text-blue-600 flex items-center justify-center font-bold">
+                                <CreditCard className="w-4 h-4" />
+                              </div>
+                              <span className="text-sm font-bold text-slate-900">Online</span>
+                            </div>
+                            <input type="radio" checked={newStudent.paymentMethod === 'online'} readOnly className="accent-primary" />
+                          </div>
+                          <p className="text-[11px] text-slate-500 font-medium">Accept payment through online gateway</p>
+                        </div>
+                      </div>
+                      {newStudent.paymentMethod === 'cash' && (
+                        <div className="p-2.5 bg-emerald-50 border border-emerald-200 rounded-xl text-emerald-800 text-xs font-medium flex items-center gap-2 mt-1">
+                          <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                          <span>Cash selected: Payment status will be marked as <strong>Paid</strong> upon registration.</span>
+                        </div>
+                      )}
+                      {newStudent.paymentMethod === 'online' && (
+                        <div className="p-2.5 bg-blue-50 border border-blue-200 rounded-xl text-blue-800 text-xs font-medium flex items-center gap-2 mt-1">
+                          <Info className="w-4 h-4 text-blue-600 shrink-0" />
+                          <span>Online selected: Payment status will be set to <strong>Pending</strong> until gateway verification.</span>
+                        </div>
+                      )}
+                      {formErrors.paymentMethod && <p className="text-[10px] font-bold text-red-500">{formErrors.paymentMethod}</p>}
+                    </div>
+
+                    {/* Summary Card */}
+                    <div className="bg-slate-50 p-3.5 rounded-2xl border border-slate-200/80 space-y-1.5 text-xs text-slate-600">
+                      <p className="font-bold text-slate-900 uppercase text-[10px] tracking-wider">Registration Summary</p>
+                      <div className="flex justify-between"><span>Member:</span><strong className="text-slate-900">{newStudent.name || '--'}</strong></div>
+                      <div className="flex justify-between"><span>Assigned Seat:</span><strong className="text-slate-900">#{newStudent.seatNumber || '--'}</strong></div>
+                      <div className="flex justify-between"><span>Plan Duration:</span><strong className="text-slate-900 uppercase">{newStudent.planDuration || '6h'}</strong></div>
+                      <div className="flex justify-between"><span>Joining to Expiry:</span><strong className="text-slate-900">{newStudent.startDate} to {newStudent.endDate}</strong></div>
+                      <div className="flex justify-between pt-1 border-t border-slate-200"><span>Total Payable:</span><strong className="text-primary text-sm font-extrabold">₹{newStudent.amount || 0}</strong></div>
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              <DialogFooter className="pt-3 border-t border-slate-100 flex flex-row items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <Button 
+                    type="button" 
+                    variant="outline" 
+                    onClick={() => {
+                      if (addStudentStep > 1) {
+                        setAddStudentStep(addStudentStep - 1);
+                      } else {
+                        setIsAddingStudent(false);
+                      }
+                    }} 
+                    className="rounded-xl font-bold text-xs h-10 px-4"
+                  >
+                    {addStudentStep > 1 ? '← Back' : 'Cancel'}
+                  </Button>
+
+                  <Button 
+                    type="button" 
+                    variant="ghost" 
+                    onClick={handleResetAddStudentForm}
+                    className="rounded-xl font-bold text-xs h-10 px-4 text-slate-500 hover:text-red-600 hover:bg-red-50 transition-colors"
+                  >
+                    Reset
+                  </Button>
                 </div>
 
-                <div className="grid grid-cols-2 gap-3">
-                  <div className="flex flex-col gap-1.5">
-                    <Label htmlFor="samount" className="text-[10px] font-black uppercase tracking-normal text-slate-400">Total to Pay (₹) <span className="text-red-500">*</span></Label>
-                    <Input 
-                      id="samount" 
-                      type="number" 
-                      className="rounded-xl h-12 bg-slate-50 border-slate-200 font-bold text-primary" 
-                      value={newStudent.amount.toString()} 
-                      readOnly
-                    />
-                  </div>
-                  <div className="flex flex-col gap-1.5">
-                    <Label htmlFor="spayment" className="text-[10px] font-black uppercase tracking-normal text-slate-400">Payment Method <span className="text-red-500">*</span></Label>
-                    <Select value={newStudent.paymentMethod || ""} onValueChange={(v: any) => {
-                      setNewStudent({
-                        ...newStudent, 
-                        paymentMethod: v, 
-                        paymentStatus: v === 'cash' ? 'paid' : 'pending' 
-                      });
-                      if (formErrors.paymentMethod) setFormErrors(prev => ({ ...prev, paymentMethod: '' }));
-                    }}>
-                      <SelectTrigger className={cn("rounded-xl h-12 border-slate-200 focus:border-primary", formErrors.paymentMethod && "border-red-500")}>
-                        <SelectValue placeholder="Select Method" />
-                      </SelectTrigger>
-                      <SelectContent className="rounded-xl">
-                        <SelectItem value="cash">Cash</SelectItem>
-                        <SelectItem value="online">Online</SelectItem>
-                      </SelectContent>
-                    </Select>
-                    {formErrors.paymentMethod && <p className="text-[10px] font-bold text-red-500">{formErrors.paymentMethod}</p>}
-                  </div>
-                </div>                  <div className="grid gap-1.5 text-[10px] text-slate-400 font-bold flex flex-col justify-center pt-5">
-                     <span>Savings: ₹{Math.max(0, Number(newStudent.baseAmount) - Number(newStudent.amount))}</span>
-                  </div>
-                </div>
-              <DialogFooter>
-                <Button onClick={handleAddStudent} className="rounded-xl" disabled={isSubmitting}>
-                  {isSubmitting ? (
-                    <div className="h-4 w-4 border-2 border-white border-t-transparent rounded-full animate-spin mr-2" />
-                  ) : null}
-                  Register Student
-                </Button>
+                {addStudentStep < 3 ? (
+                  <Button 
+                    type="button" 
+                    onClick={() => {
+                      if (validateAddStudentStep(addStudentStep)) {
+                        setAddStudentStep(addStudentStep + 1);
+                      }
+                    }} 
+                    className="rounded-xl font-bold text-xs h-10 px-5 bg-primary hover:bg-primary/90 text-white"
+                  >
+                    Next Step →
+                  </Button>
+                ) : (
+                  <Button 
+                    type="button"
+                    onClick={handleAddStudent} 
+                    className="rounded-xl font-bold text-xs h-10 px-5 bg-primary hover:bg-primary/90 text-white" 
+                    disabled={isSubmitting}
+                  >
+                    {isSubmitting ? (
+                      <div className="h-4 w-4 border-2 border-white border-t-transparent rounded-full animate-spin mr-2" />
+                    ) : null}
+                    Register Student
+                  </Button>
+                )}
               </DialogFooter>
             </DialogContent>
           </Dialog>
 
           {/* Seat Picker Modal for New Member Registration */}
           <Dialog open={isSeatPickerOpen} onOpenChange={setIsSeatPickerOpen}>
-            <DialogContent className="rounded-3xl max-w-4xl max-h-[90vh] overflow-y-auto p-6">
+            <DialogContent className="rounded-3xl max-w-4xl max-h-[90vh] overflow-y-auto p-6 z-[100]">
               <DialogHeader>
                 <DialogTitle className="text-lg font-black text-slate-900 flex items-center gap-2">
                   <Armchair className="w-5 h-5 text-emerald-600" /> Choose Available Seat
@@ -3114,13 +3672,13 @@ export function LibraryAdminDashboard({
                                 const seatNum = seatMatrixMap[cellKey];
 
                                 if (seatNum !== undefined) {
-                                  const isStudentOccupied = students.some(s => s.seatNumber === seatNum && s.status === 'active');
+                                  const isStudentOccupied = students.some(s => s.seatNumber === seatNum && s.status === 'active' && (!editingStudent || s.id !== editingStudent.id));
                                   const override = seatOverrides[seatNum];
                                   const isReserved = override?.status === 'reserved';
                                   const isMaintenance = override?.status === 'maintenance';
                                   const isAvailable = !isStudentOccupied && !isReserved && !isMaintenance;
                                   const displayNum = override?.customLabel || seatNum.toString();
-                                  const isSelected = newStudent.seatNumber === seatNum;
+                                  const isSelected = editingStudent ? editingStudent.seatNumber === seatNum : newStudent.seatNumber === seatNum;
 
                                   return (
                                     <button
@@ -3129,7 +3687,11 @@ export function LibraryAdminDashboard({
                                       disabled={!isAvailable}
                                       onClick={() => {
                                         if (isAvailable) {
-                                          setNewStudent({ ...newStudent, seatNumber: seatNum });
+                                          if (editingStudent) {
+                                            setEditingStudent({ ...editingStudent, seatNumber: seatNum });
+                                          } else {
+                                            setNewStudent({ ...newStudent, seatNumber: seatNum });
+                                          }
                                           setIsSeatPickerOpen(false);
                                           toast.success(`Seat #${displayNum} selected!`);
                                         }
@@ -3408,8 +3970,8 @@ export function LibraryAdminDashboard({
                       variant="ghost" 
                       className="w-full justify-between bg-white border border-amber-200 text-amber-700 hover:bg-amber-100 rounded-xl font-bold h-11"
                       onClick={() => {
-                        setActiveTab('inquiry_group');
                         setInquirySubTab('followups');
+                        handleTabChange('inquiry_group');
                       }}
                     >
                       Process Now <ArrowRight className="h-4 w-4" />
@@ -3510,7 +4072,7 @@ export function LibraryAdminDashboard({
                   <CardTitle className="text-xl font-black text-slate-800">Live Activity Feed</CardTitle>
                   <CardDescription className="text-xs font-bold text-slate-400 uppercase tracking-wider mt-1">Real-time Library Traffic</CardDescription>
                 </div>
-                <Button variant="outline" size="sm" className="rounded-xl border-slate-200 font-bold text-[10px] uppercase h-9 px-4 shrink-0" onClick={() => { setActiveTab('students_group'); setStudentSubTab('attendance'); }}>
+                <Button variant="outline" size="sm" className="rounded-xl border-slate-200 font-bold text-[10px] uppercase h-9 px-4 shrink-0" onClick={() => { setStudentSubTab('attendance'); handleTabChange('students_group'); }}>
                   Full History
                 </Button>
               </CardHeader>
@@ -3616,11 +4178,15 @@ export function LibraryAdminDashboard({
               <Card className="border-none shadow-2xl bg-white overflow-hidden">
                 <CardHeader className="bg-slate-900 text-white px-6 py-4 flex flex-row items-center justify-between">
                   <CardTitle className="text-lg font-black tracking-tight">Recent Inquiries</CardTitle>
-                  <Button variant="ghost" size="sm" className="text-slate-400 hover:text-white font-bold text-[10px] uppercase" onClick={() => setActiveTab('inquiry_group')}>Manage</Button>
+                  <Button variant="ghost" size="sm" className="text-slate-400 hover:text-white font-bold text-[10px] uppercase" onClick={() => { setInquirySubTab('inquiries'); handleTabChange('inquiry_group'); }}>Manage</Button>
                 </CardHeader>
                 <CardContent className="p-0">
                   <div className="divide-y divide-slate-50">
-                    {[...inquiries].sort((a, b) => (b.createdAt?.toMillis() || 0) - (a.createdAt?.toMillis() || 0)).slice(0, 3).map((inq) => (
+                    {[...inquiries].sort((a, b) => {
+                      const tA = a.createdAt ? (typeof a.createdAt.toMillis === 'function' ? a.createdAt.toMillis() : (toJSDate(a.createdAt)?.getTime() || 0)) : 0;
+                      const tB = b.createdAt ? (typeof b.createdAt.toMillis === 'function' ? b.createdAt.toMillis() : (toJSDate(b.createdAt)?.getTime() || 0)) : 0;
+                      return tB - tA;
+                    }).slice(0, 3).map((inq) => (
                       <div key={inq.id} className="flex items-center justify-between p-6 hover:bg-slate-50 transition-colors">
                         <div className="flex items-center gap-4">
                           <div className="h-10 w-10 rounded-xl bg-slate-100 text-slate-400 flex items-center justify-center">
@@ -3645,7 +4211,72 @@ export function LibraryAdminDashboard({
 
         <TabsContent value="students_group">
           <Tabs value={studentSubTab} onValueChange={setStudentSubTab} className="w-full">
-            <TabsList className="bg-slate-100 p-1 rounded-xl mb-6 inline-flex overflow-x-auto scrollbar-none flex-nowrap md:flex-wrap h-auto gap-1 w-fit">
+            {/* Mobile Collapsible Tabs */}
+            <div className="md:hidden mb-6 w-full">
+              <Button
+                variant="outline"
+                onClick={() => setExpandedTabs(prev => ({ ...prev, students: !prev.students }))}
+                className="w-full justify-between h-12 rounded-xl bg-slate-100 border-none font-black text-slate-800 shadow-sm"
+              >
+                <span className="flex items-center gap-2">
+                  {studentSubTab === 'people' && <Users className="w-4 h-4 text-primary" />}
+                  {studentSubTab === 'seats' && <Armchair className="w-4 h-4 text-primary" />}
+                  {studentSubTab === 'attendance' && <CalendarCheck className="w-4 h-4 text-primary" />}
+                  {studentSubTab === 'limit_exhaust' && <Zap className="w-4 h-4 text-primary" />}
+                  {studentSubTab === 'disabled_students' && <Ban className="w-4 h-4 text-primary" />}
+                  {studentSubTab === 'people' ? 'Active Students' : 
+                   studentSubTab === 'seats' ? 'Seats' : 
+                   studentSubTab === 'attendance' ? 'Attendance' : 
+                   studentSubTab === 'limit_exhaust' ? 'Limit Exhaust' : 'Disabled Students'}
+                </span>
+                <div className="flex items-center gap-2">
+                  <span className="text-[10px] font-black text-primary bg-primary/10 px-2 py-0.5 rounded-full uppercase">Menu</span>
+                  {expandedTabs.students ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
+                </div>
+              </Button>
+
+              <AnimatePresence>
+                {expandedTabs.students && (
+                  <motion.div
+                    initial={{ height: 0, opacity: 0 }}
+                    animate={{ height: 'auto', opacity: 1 }}
+                    exit={{ height: 0, opacity: 0 }}
+                    className="overflow-hidden bg-white rounded-2xl border border-slate-100 shadow-lg mt-2"
+                  >
+                    <div className="p-2 flex flex-col gap-1.5">
+                      {[
+                        { value: 'people', label: 'Active Students', icon: <Users className="w-4 h-4" /> },
+                        { value: 'seats', label: 'Seats', icon: <Armchair className="w-4 h-4" /> },
+                        { value: 'attendance', label: 'Attendance', icon: <CalendarCheck className="w-4 h-4" /> },
+                        { value: 'limit_exhaust', label: 'Limit Exhaust', icon: <Zap className="w-4 h-4" /> },
+                        { value: 'disabled_students', label: 'Disabled Students', icon: <Ban className="w-4 h-4" /> }
+                      ].map((t) => (
+                        <Button
+                          key={t.value}
+                          variant="ghost"
+                          onClick={() => {
+                            setStudentSubTab(t.value);
+                            setExpandedTabs(prev => ({ ...prev, students: false }));
+                          }}
+                          className={cn(
+                            "w-full justify-start h-12 rounded-xl font-bold text-sm transition-all px-4",
+                            studentSubTab === t.value 
+                              ? "bg-primary text-white shadow-md shadow-primary/20" 
+                              : "text-slate-600 hover:bg-slate-50"
+                          )}
+                        >
+                          <span className={cn("mr-3", studentSubTab === t.value ? "text-white" : "text-slate-400")}>{t.icon}</span>
+                          {t.label}
+                        </Button>
+                      ))}
+                    </div>
+                  </motion.div>
+                )}
+              </AnimatePresence>
+            </div>
+
+            {/* Desktop TabsList */}
+            <TabsList className="hidden md:flex bg-slate-100 p-1 rounded-xl mb-6 h-auto gap-1 w-fit">
               <TabsTrigger value="people" className="rounded-lg font-bold">Active Students</TabsTrigger>
               <TabsTrigger value="seats" className="rounded-lg font-bold">Seats</TabsTrigger>
               <TabsTrigger value="attendance" className="rounded-lg font-bold">Attendance</TabsTrigger>
@@ -3692,10 +4323,11 @@ export function LibraryAdminDashboard({
                               "rounded-full px-2 py-0.5 text-[9px] font-bold uppercase",
                               s.status === 'active' ? "bg-emerald-50 text-emerald-700 border-emerald-200" : 
                               s.status === 'expired' ? "bg-red-50 text-red-700 border-red-200" :
+                              s.status === 'pending' ? "bg-amber-50 text-amber-700 border-amber-200" :
                               "bg-slate-100 text-slate-700 border-slate-300"
                             )}
                           >
-                            {s.status === 'active' ? 'Active' : s.status === 'expired' ? 'Expired' : 'Inactive'}
+                            {s.status === 'active' ? 'Active' : s.status === 'expired' ? 'Expired' : s.status === 'pending' ? 'Pending' : 'Inactive'}
                           </Badge>
                         </div>
                       </div>
@@ -3704,7 +4336,7 @@ export function LibraryAdminDashboard({
                           <span className="text-[9px] text-slate-400 font-bold uppercase tracking-wider">Seat</span>
                           <span>#{s.seatNumber}</span>
                         </div>
-                        <div className="w-px h-8 bg-slate-200" />
+                        <div className="w-px h-11 bg-slate-200" />
                         <div className="flex flex-col gap-0.5 text-center px-2">
                           <span className="text-[9px] text-slate-400 font-bold uppercase tracking-wider">Plan</span>
                           <span className="capitalize">{s.planDuration || '12h'}</span>
@@ -3728,11 +4360,268 @@ export function LibraryAdminDashboard({
                               </Button>
                             } />
                           {editingStudent && (
-                            <DialogContent className="rounded-3xl max-w-sm max-h-[90vh] overflow-y-auto">
-                              <DialogHeader>
-                                <DialogTitle>Edit Student: {editingStudent.name}</DialogTitle>
+                            <DialogContent className="rounded-3xl max-w-2xl max-h-[90vh] overflow-y-auto p-5 sm:p-6">
+                              <DialogHeader className="pb-3 border-b border-slate-100">
+                                <div className="flex items-center justify-between">
+                                  <DialogTitle className="text-lg sm:text-xl font-bold text-slate-900">Edit Member: {editingStudent.name}</DialogTitle>
+                                  <span className="text-xs font-black text-primary bg-primary/10 px-2.5 py-1 rounded-full">
+                                    Step {editStudentStep} of 3
+                                  </span>
+                                </div>
+                                <DialogDescription className="text-xs text-slate-500">
+                                  {editStudentStep === 1 && "Step 1: Update contact & basic profile details."}
+                                  {editStudentStep === 2 && "Step 2: Update member status, plan duration, or seat selection."}
+                                  {editStudentStep === 3 && "Step 3: Modify subscription dates, renewal pricing, and payment verification."}
+                                </DialogDescription>
+
+                                <div className="mt-3 space-y-2">
+                                  <div className="w-full bg-slate-100 h-1.5 rounded-full overflow-hidden">
+                                    <div 
+                                      className="bg-primary h-full transition-all duration-300 rounded-full" 
+                                      style={{ width: `${(editStudentStep / 3) * 100}%` }}
+                                    />
+                                  </div>
+                                  <div className="grid grid-cols-3 gap-1.5 pt-1">
+                                    {[
+                                      { step: 1, label: '1. Personal' },
+                                      { step: 2, label: '2. Plan & Seat' },
+                                      { step: 3, label: '3. Renewal & Status' }
+                                    ].map(s => {
+                                      const isActive = editStudentStep === s.step;
+                                      const isDone = editStudentStep > s.step;
+                                      return (
+                                        <button
+                                          key={s.step}
+                                          type="button"
+                                          onClick={() => {
+                                            if (isDone) setEditStudentStep(s.step);
+                                            else if (s.step === 2 && editStudentStep === 1) {
+                                              if (validateEditStudentStep(1)) setEditStudentStep(2);
+                                            } else if (s.step === 3 && editStudentStep === 2) {
+                                              if (validateEditStudentStep(2)) setEditStudentStep(3);
+                                            }
+                                          }}
+                                          className={cn(
+                                            "py-1.5 px-2 rounded-xl text-[11px] font-bold text-center transition-all border flex items-center justify-center gap-1 cursor-pointer",
+                                            isActive && "bg-primary text-white border-primary shadow-sm",
+                                            isDone && "bg-emerald-50 text-emerald-700 border-emerald-200 hover:bg-emerald-100",
+                                            !isActive && !isDone && "bg-slate-50 text-slate-400 border-slate-200"
+                                          )}
+                                        >
+                                          {isDone ? <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" /> : null}
+                                          <span className="truncate">{s.label}</span>
+                                        </button>
+                                      );
+                                    })}
+                                  </div>
+                                </div>
                               </DialogHeader>
-                              <div className="text-sm p-4 text-center">Please switch to desktop or view in landscape to edit student details fully.</div>
+
+                              <div className="py-4">
+                                {/* Step 1: Personal Details */}
+                                {editStudentStep === 1 && (
+                                  <div className="space-y-4">
+                                    <h3 className="text-xs font-bold uppercase tracking-wider text-slate-400">Personal Details</h3>
+                                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                                      <FormInput 
+                                        label="Full Name"
+                                        required
+                                        value={editingStudent.name || ''} 
+                                        onChange={e => setEditingStudent({...editingStudent, name: e.target.value})} 
+                                        error={formErrors.name}
+                                        placeholder="Full Name"
+                                      />
+
+                                      <FormInput 
+                                        label="Phone Number"
+                                        required
+                                        value={editingStudent.phone || ''} 
+                                        onChange={e => setEditingStudent({...editingStudent, phone: normalizePhone(e.target.value)})} 
+                                        error={formErrors.phone}
+                                        placeholder="Phone Number"
+                                      />
+
+                                      <FormInput 
+                                        label="Email Address"
+                                        required
+                                        type="email"
+                                        value={editingStudent.email || ''} 
+                                        onChange={e => setEditingStudent({...editingStudent, email: e.target.value})} 
+                                        error={formErrors.email}
+                                        placeholder="student@example.com"
+                                        containerClassName="sm:col-span-2"
+                                      />
+                                    </div>
+                                  </div>
+                                )}
+
+                                {/* Step 2: Plan & Seat */}
+                                {editStudentStep === 2 && (
+                                  <div className="space-y-4">
+                                    <h3 className="text-xs font-bold uppercase tracking-wider text-slate-400">Plan & Seat Allocation</h3>
+                                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
+                                      <FormField label="Status">
+                                        <Select 
+                                          value={editingStudent.status || "active"} 
+                                          onValueChange={(v: any) => setEditingStudent({...editingStudent, status: v})}
+                                        >
+                                          <SelectTrigger className="rounded-xl h-11 border-slate-200">
+                                            <SelectValue />
+                                          </SelectTrigger>
+                                          <SelectContent className="rounded-xl">
+                                            <SelectItem value="active">Active</SelectItem>
+                                            <SelectItem value="expired">Expired</SelectItem>
+                                            <SelectItem value="pending">Pending</SelectItem>
+                                          </SelectContent>
+                                        </Select>
+                                      </FormField>
+
+                                      <FormField label="Plan Duration">
+                                        <Select 
+                                          value={editingStudent.planDuration || '6h'} 
+                                          onValueChange={(v: any) => setEditingStudent({...editingStudent, planDuration: v})}
+                                        >
+                                          <SelectTrigger className="rounded-xl h-11 border-slate-200">
+                                            <SelectValue />
+                                          </SelectTrigger>
+                                          <SelectContent className="rounded-xl">
+                                            <SelectItem value="6h">6 Hours</SelectItem>
+                                            <SelectItem value="12h">12 Hours</SelectItem>
+                                            <SelectItem value="24h">24 Hours</SelectItem>
+                                          </SelectContent>
+                                        </Select>
+                                      </FormField>
+
+                                      <FormField label="Assign Seat" error={formErrors.seatNumber}>
+                                        <Button
+                                          type="button"
+                                          variant="outline"
+                                          onClick={() => setIsSeatPickerOpen(true)}
+                                          className={cn(
+                                            "w-full h-11 rounded-xl font-bold text-xs justify-between bg-slate-50 border-slate-200 hover:bg-slate-100 transition-colors",
+                                            formErrors.seatNumber && "border-red-500 text-red-500"
+                                          )}
+                                        >
+                                          <span className="flex items-center gap-1.5 truncate">
+                                            <Armchair className="w-4 h-4 shrink-0 text-emerald-600" />
+                                            {editingStudent.seatNumber ? (
+                                              `Seat #${seatOverrides[editingStudent.seatNumber]?.customLabel || editingStudent.seatNumber}`
+                                            ) : (
+                                              "Select Seat..."
+                                            )}
+                                          </span>
+                                          <Grid className="w-4 h-4 shrink-0 opacity-60" />
+                                        </Button>
+                                      </FormField>
+                                    </div>
+                                  </div>
+                                )}
+
+                                {/* Step 3: Subscription & Renewal Details */}
+                                {editStudentStep === 3 && (
+                                  <div className="space-y-4">
+                                    <h3 className="text-xs font-bold uppercase tracking-wider text-slate-400">Subscription & Renewal Details</h3>
+                                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                                      <FormInput 
+                                        label="Joining Date"
+                                        type="date" 
+                                        min={new Date().toISOString().split('T')[0]}
+                                        error={formErrors.startDate}
+                                        value={formatForInput(editingStudent.joiningDate)} 
+                                        disabled={editingStudent.status === 'active'}
+                                        onChange={e => setEditingStudent({...editingStudent, joiningDate: new Date(e.target.value)})} 
+                                      />
+
+                                      <FormInput 
+                                        label="Expiry Date"
+                                        type="date" 
+                                        min={new Date().toISOString().split('T')[0]}
+                                        error={formErrors.endDate}
+                                        value={formatForInput(editingStudent.expiryDate)} 
+                                        disabled={editingStudent.status === 'active'}
+                                        onChange={e => setEditingStudent({...editingStudent, expiryDate: new Date(e.target.value)})} 
+                                      />
+
+                                      <FormInput 
+                                        label="Renewal Amount (₹)"
+                                        type="number" 
+                                        value={editingStudent.amount === 0 ? '' : editingStudent.amount || ''} 
+                                        onFocus={e => e.target.select()}
+                                        disabled={editingStudent.status === 'active'}
+                                        onChange={e => setEditingStudent({...editingStudent, amount: e.target.value === '' ? 0 : parseInt(e.target.value) || 0})} 
+                                        placeholder="Renewal Amount (₹)"
+                                      />
+
+                                      <FormField label="Payment Method">
+                                        <Select disabled={editingStudent.status === 'active'} value={editingStudent.paymentMethod || 'cash'} onValueChange={(v: any) => setEditingStudent({...editingStudent, paymentMethod: v})}>
+                                          <SelectTrigger className="rounded-xl h-11 border-slate-200">
+                                            <SelectValue />
+                                          </SelectTrigger>
+                                          <SelectContent className="rounded-xl">
+                                            <SelectItem value="cash">Cash</SelectItem>
+                                            <SelectItem value="online">Online/UPI</SelectItem>
+                                          </SelectContent>
+                                        </Select>
+                                      </FormField>
+
+                                      <FormField label="Payment Status" containerClassName="sm:col-span-2">
+                                        <Select disabled={editingStudent.status === 'active'} value={editingStudent.paymentStatus || 'pending'} onValueChange={(v: any) => setEditingStudent({...editingStudent, paymentStatus: v})}>
+                                          <SelectTrigger className="rounded-xl h-11 border-slate-200">
+                                            <SelectValue />
+                                          </SelectTrigger>
+                                          <SelectContent className="rounded-xl">
+                                            <SelectItem value="pending">Pending</SelectItem>
+                                            <SelectItem value="verifying">Verifying</SelectItem>
+                                            <SelectItem value="rejected">Rejected</SelectItem>
+                                            <SelectItem value="paid">Paid</SelectItem>
+                                          </SelectContent>
+                                        </Select>
+                                      </FormField>
+                                    </div>
+                                  </div>
+                                )}
+                              </div>
+
+                              <DialogFooter className="pt-3 border-t border-slate-100 flex flex-row items-center justify-between gap-2">
+                                <Button 
+                                  type="button" 
+                                  variant="outline" 
+                                  onClick={() => {
+                                    if (editStudentStep > 1) {
+                                      setEditStudentStep(editStudentStep - 1);
+                                    } else {
+                                      setEditingStudent(null);
+                                    }
+                                  }} 
+                                  className="rounded-xl font-bold text-xs h-10 px-4"
+                                >
+                                  {editStudentStep > 1 ? '← Back' : 'Cancel'}
+                                </Button>
+
+                                {editStudentStep < 3 ? (
+                                  <Button 
+                                    type="button" 
+                                    onClick={() => {
+                                      if (validateEditStudentStep(editStudentStep)) {
+                                        setEditStudentStep(editStudentStep + 1);
+                                      }
+                                    }} 
+                                    className="rounded-xl font-bold text-xs h-10 px-5 bg-primary hover:bg-primary/90 text-white"
+                                  >
+                                    Next Step →
+                                  </Button>
+                                ) : (
+                                  <Button 
+                                    type="button" 
+                                    onClick={handleUpdateStudent} 
+                                    className="rounded-xl font-bold text-xs h-10 px-5 flex items-center justify-center gap-1.5 bg-primary hover:bg-primary/90 text-white" 
+                                    disabled={isSubmitting}
+                                  >
+                                    {isSubmitting && <Loader2 className="h-4 w-4 animate-spin" />}
+                                    {isSubmitting ? 'Saving Changes...' : 'Save Changes'}
+                                  </Button>
+                                )}
+                              </DialogFooter>
                             </DialogContent>
                           )}
                         </Dialog>
@@ -3791,10 +4680,11 @@ export function LibraryAdminDashboard({
                               "rounded-full px-3 py-0.5 text-[10px] font-bold uppercase w-fit",
                               s.status === 'active' ? "bg-emerald-50 text-emerald-700 border-emerald-200" : 
                               s.status === 'expired' ? "bg-red-50 text-red-700 border-red-200" :
+                              s.status === 'pending' ? "bg-amber-50 text-amber-700 border-amber-200" :
                               "bg-slate-100 text-slate-700 border-slate-300"
                             )}
                           >
-                            {s.status === 'active' ? 'Active' : s.status === 'expired' ? 'Expired' : 'Inactive'}
+                            {s.status === 'active' ? 'Active' : s.status === 'expired' ? 'Expired' : s.status === 'pending' ? 'Pending' : 'Inactive'}
                           </Badge>
                           
                         </div>
@@ -3802,177 +4692,273 @@ export function LibraryAdminDashboard({
                       <TableCell className="text-right">
                         <div className="flex items-center justify-end gap-2">
                           <Dialog open={!!editingStudent} onOpenChange={(open) => !open && setEditingStudent(null)}>
-                            <DialogTrigger render={<Button variant="ghost" size="sm" className="rounded-lg font-bold text-xs h-8" onClick={() => startEditingStudent(s)} />}>
-                              Edit
-                            </DialogTrigger>
+                            <DialogTrigger render={
+                              <Button variant="ghost" size="sm" className="rounded-lg font-bold text-xs h-8" onClick={() => startEditingStudent(s)}>
+                                Edit
+                              </Button>
+                            } />
                             {editingStudent && (
-                              <DialogContent className="rounded-3xl">
-                                <DialogHeader>
-                                  <DialogTitle>Edit Student: {editingStudent.name}</DialogTitle>
+                              <DialogContent className="rounded-3xl max-w-2xl max-h-[90vh] overflow-y-auto p-5 sm:p-6">
+                                <DialogHeader className="pb-3 border-b border-slate-100">
+                                  <div className="flex items-center justify-between">
+                                    <DialogTitle className="text-lg sm:text-xl font-bold text-slate-900">Edit Member: {editingStudent.name}</DialogTitle>
+                                    <span className="text-xs font-black text-primary bg-primary/10 px-2.5 py-1 rounded-full">
+                                      Step {editStudentStep} of 3
+                                    </span>
+                                  </div>
+                                  <DialogDescription className="text-xs text-slate-500">
+                                    {editStudentStep === 1 && "Step 1: Update contact & basic profile details."}
+                                    {editStudentStep === 2 && "Step 2: Update member status, plan duration, or seat selection."}
+                                    {editStudentStep === 3 && "Step 3: Modify subscription dates, renewal pricing, and payment verification."}
+                                  </DialogDescription>
+
+                                  <div className="mt-3 space-y-2">
+                                    <div className="w-full bg-slate-100 h-1.5 rounded-full overflow-hidden">
+                                      <div 
+                                        className="bg-primary h-full transition-all duration-300 rounded-full" 
+                                        style={{ width: `${(editStudentStep / 3) * 100}%` }}
+                                      />
+                                    </div>
+                                    <div className="grid grid-cols-3 gap-1.5 pt-1">
+                                      {[
+                                        { step: 1, label: '1. Personal' },
+                                        { step: 2, label: '2. Plan & Seat' },
+                                        { step: 3, label: '3. Renewal & Status' }
+                                      ].map(s => {
+                                        const isActive = editStudentStep === s.step;
+                                        const isDone = editStudentStep > s.step;
+                                        return (
+                                          <button
+                                            key={s.step}
+                                            type="button"
+                                            onClick={() => {
+                                              if (isDone) setEditStudentStep(s.step);
+                                              else if (s.step === 2 && editStudentStep === 1) {
+                                                if (validateEditStudentStep(1)) setEditStudentStep(2);
+                                              } else if (s.step === 3 && editStudentStep === 2) {
+                                                if (validateEditStudentStep(2)) setEditStudentStep(3);
+                                              }
+                                            }}
+                                            className={cn(
+                                              "py-1.5 px-2 rounded-xl text-[11px] font-bold text-center transition-all border flex items-center justify-center gap-1 cursor-pointer",
+                                              isActive && "bg-primary text-white border-primary shadow-sm",
+                                              isDone && "bg-emerald-50 text-emerald-700 border-emerald-200 hover:bg-emerald-100",
+                                              !isActive && !isDone && "bg-slate-50 text-slate-400 border-slate-200"
+                                            )}
+                                          >
+                                            {isDone ? <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" /> : null}
+                                            <span className="truncate">{s.label}</span>
+                                          </button>
+                                        );
+                                      })}
+                                    </div>
+                                  </div>
                                 </DialogHeader>
-                                <div className="grid gap-4 py-4">
-                                  <div className="grid gap-2">
-                                    <Label className={formErrors.name ? "text-red-500 font-bold" : ""}>Name</Label>
-                                    <Input 
-                                      value={editingStudent.name || ''} 
-                                      onChange={e => setEditingStudent({...editingStudent, name: e.target.value})} 
-                                      className={cn("rounded-xl", formErrors.name && "border-red-500")}
-                                    />
-                                    {formErrors.name && <p className="text-[10px] font-bold text-red-500">{formErrors.name}</p>}
-                                  </div>
-                                  <div className="grid gap-2">
-                                    <Label className={formErrors.phone ? "text-red-500 font-bold" : ""}>Phone</Label>
-                                    <Input 
-                                      value={editingStudent.phone || ''} 
-                                      onChange={e => setEditingStudent({...editingStudent, phone: normalizePhone(e.target.value)})} 
-                                      className={cn("rounded-xl", formErrors.phone && "border-red-500")}
-                                    />
-                                    {formErrors.phone && <p className="text-[10px] font-bold text-red-500">{formErrors.phone}</p>}
-                                  </div>
-                                  <div className="grid gap-2">
-                                    <Label className={formErrors.email ? "text-red-500 font-bold" : ""}>Email Address</Label>
-                                    <Input 
-                                      type="email"
-                                      value={editingStudent.email || ''} 
-                                      onChange={e => setEditingStudent({...editingStudent, email: e.target.value})} 
-                                      className={cn("rounded-xl", formErrors.email && "border-red-500")}
-                                      placeholder="student@example.com"
-                                    />
-                                    {formErrors.email && <p className="text-[10px] font-bold text-red-500">{formErrors.email}</p>}
-                                  </div>
-                                  <div className="grid gap-2">
-                                    <Label className={formErrors.seatNumber ? "text-red-500 font-bold" : ""}>Seat Number</Label>
-                                    <Select 
-                                      value={editingStudent.seatNumber?.toString() || ""} 
-                                      onValueChange={(v: any) => {
-                                        setEditingStudent({...editingStudent, seatNumber: parseInt(v)});
-                                        if (formErrors.seatNumber) setFormErrors(prev => ({...prev, seatNumber: ''}));
-                                      }}
-                                    >
-                                      <SelectTrigger className={cn("rounded-xl", formErrors.seatNumber && "border-red-500")}>
-                                        <SelectValue />
-                                      </SelectTrigger>
-                                      <SelectContent className="rounded-xl">
-                                        {Array.from({ length: library.totalSeats }).map((_, i) => {
-                                          const seatNum = i + 1;
-                                          const isOccupied = students.some(st => st.seatNumber === seatNum && st.status === 'active' && st.id !== editingStudent.id);
-                                          if (isOccupied) return null;
-                                          return (
-                                            <SelectItem key={seatNum} value={seatNum.toString()}>
-                                              Seat #{seatNum}
-                                            </SelectItem>
-                                          );
-                                        })}
-                                      </SelectContent>
-                                    </Select>
-                                  </div>
-                                  <div className="grid gap-2">
-                                    <Label>Status</Label>
-                                    <Select 
-                                      value={editingStudent.status || ""} 
-                                      onValueChange={(v: any) => setEditingStudent({...editingStudent, status: v})}
-                                    >
-                                      <SelectTrigger className="rounded-xl">
-                                        <SelectValue />
-                                      </SelectTrigger>
-                                      <SelectContent className="rounded-xl">
-                                        <SelectItem value="active">Active</SelectItem>
-                                        <SelectItem value="expired">Expired</SelectItem>
-                                        <SelectItem value="pending">Pending</SelectItem>
-                                      </SelectContent>
-                                    </Select>
-                                  </div>
-                                  <div className="grid gap-2">
-                                    <Label>Plan Duration</Label>
-                                    <Select 
-                                      value={editingStudent.planDuration || '6h'} 
-                                      onValueChange={(v: any) => setEditingStudent({...editingStudent, planDuration: v})}
-                                    >
-                                      <SelectTrigger className="rounded-xl">
-                                        <SelectValue />
-                                      </SelectTrigger>
-                                      <SelectContent className="rounded-xl">
-                                        <SelectItem value="6h">6 Hours</SelectItem>
-                                        <SelectItem value="12h">12 Hours</SelectItem>
-                                        <SelectItem value="24h">24 Hours</SelectItem>
-                                      </SelectContent>
-                                    </Select>
-                                  </div>
-                                  <div className="pt-4 border-t border-slate-100">
-                                    <h4 className="text-sm font-bold text-slate-700 mb-4">Renew / Update Details</h4>
-                                    
-                                    <div className="grid grid-cols-2 gap-4 mb-4">
-                                      <div className="grid gap-2">
-                                        <Label>Joining Date</Label>
-                                        <Input 
-                                          type="date" 
-                                          min={new Date().toISOString().split('T')[0]}
-                                          className={cn("rounded-xl", formErrors.startDate && "border-red-500")}
-                                          value={formatForInput(editingStudent.joiningDate)} 
-                                          onChange={e => setEditingStudent({...editingStudent, joiningDate: new Date(e.target.value)})} 
+
+                                <div className="py-4">
+                                  {/* Step 1: Personal Details */}
+                                  {editStudentStep === 1 && (
+                                    <div className="space-y-4">
+                                      <h3 className="text-xs font-bold uppercase tracking-wider text-slate-400">Personal Details</h3>
+                                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                                        <FormInput 
+                                          label="Full Name"
+                                          required
+                                          value={editingStudent.name || ''} 
+                                          onChange={e => setEditingStudent({...editingStudent, name: e.target.value})} 
+                                          error={formErrors.name}
+                                          placeholder="Full Name"
                                         />
-                                        {formErrors.startDate && <p className="text-[10px] font-bold text-red-500 mt-0.5">{formErrors.startDate}</p>}
-                                      </div>
-                                      <div className="grid gap-2">
-                                        <Label>Expiry Date</Label>
-                                        <Input 
-                                          type="date" 
-                                          min={new Date().toISOString().split('T')[0]}
-                                          className={cn("rounded-xl", formErrors.endDate && "border-red-500")}
-                                          value={formatForInput(editingStudent.expiryDate)} 
-                                          onChange={e => setEditingStudent({...editingStudent, expiryDate: new Date(e.target.value)})} 
+
+                                        <FormInput 
+                                          label="Phone Number"
+                                          required
+                                          value={editingStudent.phone || ''} 
+                                          onChange={e => setEditingStudent({...editingStudent, phone: normalizePhone(e.target.value)})} 
+                                          error={formErrors.phone}
+                                          placeholder="Phone Number"
                                         />
-                                        {formErrors.endDate && <p className="text-[10px] font-bold text-red-500 mt-0.5">{formErrors.endDate}</p>}
+
+                                        <FormInput 
+                                          label="Email Address"
+                                          required
+                                          type="email"
+                                          value={editingStudent.email || ''} 
+                                          onChange={e => setEditingStudent({...editingStudent, email: e.target.value})} 
+                                          error={formErrors.email}
+                                          placeholder="student@example.com"
+                                          containerClassName="sm:col-span-2"
+                                        />
                                       </div>
                                     </div>
-                                    
-                                    <div className="grid grid-cols-2 gap-4">
-                                      <div className="grid gap-2">
-                                        <Label>Renewal Amount (₹)</Label>
-                                        <Input 
+                                  )}
+
+                                  {/* Step 2: Plan & Seat */}
+                                  {editStudentStep === 2 && (
+                                    <div className="space-y-4">
+                                      <h3 className="text-xs font-bold uppercase tracking-wider text-slate-400">Plan & Seat Allocation</h3>
+                                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
+                                        <FormField label="Status">
+                                          <Select 
+                                            value={editingStudent.status || "active"} 
+                                            onValueChange={(v: any) => setEditingStudent({...editingStudent, status: v})}
+                                          >
+                                            <SelectTrigger className="rounded-xl h-11 border-slate-200">
+                                              <SelectValue />
+                                            </SelectTrigger>
+                                            <SelectContent className="rounded-xl">
+                                              <SelectItem value="active">Active</SelectItem>
+                                              <SelectItem value="expired">Expired</SelectItem>
+                                              <SelectItem value="pending">Pending</SelectItem>
+                                            </SelectContent>
+                                          </Select>
+                                        </FormField>
+
+                                        <FormField label="Plan Duration">
+                                          <Select 
+                                            value={editingStudent.planDuration || '6h'} 
+                                            onValueChange={(v: any) => setEditingStudent({...editingStudent, planDuration: v})}
+                                          >
+                                            <SelectTrigger className="rounded-xl h-11 border-slate-200">
+                                              <SelectValue />
+                                            </SelectTrigger>
+                                            <SelectContent className="rounded-xl">
+                                              <SelectItem value="6h">6 Hours</SelectItem>
+                                              <SelectItem value="12h">12 Hours</SelectItem>
+                                              <SelectItem value="24h">24 Hours</SelectItem>
+                                            </SelectContent>
+                                          </Select>
+                                        </FormField>
+
+                                        <FormField label="Assign Seat" error={formErrors.seatNumber}>
+                                          <Button
+                                            type="button"
+                                            variant="outline"
+                                            onClick={() => setIsSeatPickerOpen(true)}
+                                            className={cn(
+                                              "w-full h-11 rounded-xl font-bold text-xs justify-between bg-slate-50 border-slate-200 hover:bg-slate-100 transition-colors",
+                                              formErrors.seatNumber && "border-red-500 text-red-500"
+                                            )}
+                                          >
+                                            <span className="flex items-center gap-1.5 truncate">
+                                              <Armchair className="w-4 h-4 shrink-0 text-emerald-600" />
+                                              {editingStudent.seatNumber ? (
+                                                `Seat #${seatOverrides[editingStudent.seatNumber]?.customLabel || editingStudent.seatNumber}`
+                                              ) : (
+                                                "Select Seat..."
+                                              )}
+                                            </span>
+                                            <Grid className="w-4 h-4 shrink-0 opacity-60" />
+                                          </Button>
+                                        </FormField>
+                                      </div>
+                                    </div>
+                                  )}
+
+                                  {/* Step 3: Subscription & Renewal Details */}
+                                  {editStudentStep === 3 && (
+                                    <div className="space-y-4">
+                                      <h3 className="text-xs font-bold uppercase tracking-wider text-slate-400">Subscription & Renewal Details</h3>
+                                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                                        <FormInput 
+                                          label="Joining Date"
+                                          type="date" 
+                                          min={new Date().toISOString().split('T')[0]}
+                                          error={formErrors.startDate}
+                                          value={formatForInput(editingStudent.joiningDate)} 
+                                          disabled={editingStudent.status === 'active'}
+                                          onChange={e => setEditingStudent({...editingStudent, joiningDate: new Date(e.target.value)})} 
+                                        />
+
+                                        <FormInput 
+                                          label="Expiry Date"
+                                          type="date" 
+                                          min={new Date().toISOString().split('T')[0]}
+                                          error={formErrors.endDate}
+                                          value={formatForInput(editingStudent.expiryDate)} 
+                                          disabled={editingStudent.status === 'active'}
+                                          onChange={e => setEditingStudent({...editingStudent, expiryDate: new Date(e.target.value)})} 
+                                        />
+
+                                        <FormInput 
+                                          label="Renewal Amount (₹)"
                                           type="number" 
-                                          className="rounded-xl" 
                                           value={editingStudent.amount === 0 ? '' : editingStudent.amount || ''} 
                                           onFocus={e => e.target.select()}
                                           disabled={editingStudent.status === 'active'}
                                           onChange={e => setEditingStudent({...editingStudent, amount: e.target.value === '' ? 0 : parseInt(e.target.value) || 0})} 
                                           placeholder="Renewal Amount (₹)"
                                         />
-                                      </div>
-                                      <div className="grid gap-2">
-                                        <Label>Payment Method</Label>
-                                        <Select disabled={editingStudent.status === 'active'} value={editingStudent.paymentMethod || 'cash'} onValueChange={(v: any) => setEditingStudent({...editingStudent, paymentMethod: v})}>
-                                          <SelectTrigger className="rounded-xl">
-                                            <SelectValue />
-                                          </SelectTrigger>
-                                          <SelectContent className="rounded-xl">
-                                            <SelectItem value="cash">Cash</SelectItem>
-                                            <SelectItem value="online">Online/UPI</SelectItem>
-                                          </SelectContent>
-                                        </Select>
+
+                                        <FormField label="Payment Method">
+                                          <Select disabled={editingStudent.status === 'active'} value={editingStudent.paymentMethod || 'cash'} onValueChange={(v: any) => setEditingStudent({...editingStudent, paymentMethod: v})}>
+                                            <SelectTrigger className="rounded-xl h-11 border-slate-200">
+                                              <SelectValue />
+                                            </SelectTrigger>
+                                            <SelectContent className="rounded-xl">
+                                              <SelectItem value="cash">Cash</SelectItem>
+                                              <SelectItem value="online">Online/UPI</SelectItem>
+                                            </SelectContent>
+                                          </Select>
+                                        </FormField>
+
+                                        <FormField label="Payment Status" containerClassName="sm:col-span-2">
+                                          <Select disabled={editingStudent.status === 'active'} value={editingStudent.paymentStatus || 'pending'} onValueChange={(v: any) => setEditingStudent({...editingStudent, paymentStatus: v})}>
+                                            <SelectTrigger className="rounded-xl h-11 border-slate-200">
+                                              <SelectValue />
+                                            </SelectTrigger>
+                                            <SelectContent className="rounded-xl">
+                                              <SelectItem value="pending">Pending</SelectItem>
+                                              <SelectItem value="verifying">Verifying</SelectItem>
+                                              <SelectItem value="rejected">Rejected</SelectItem>
+                                              <SelectItem value="paid">Paid</SelectItem>
+                                            </SelectContent>
+                                          </Select>
+                                        </FormField>
                                       </div>
                                     </div>
-                                    <div className="grid gap-2 mt-4">
-                                      <Label>Payment Status</Label>
-                                      <Select value={editingStudent.paymentStatus || 'pending'} onValueChange={(v: any) => setEditingStudent({...editingStudent, paymentStatus: v})}>
-                                        <SelectTrigger className="rounded-xl">
-                                          <SelectValue />
-                                        </SelectTrigger>
-                                        <SelectContent className="rounded-xl">
-                                          <SelectItem value="pending">Pending</SelectItem>
-                                          <SelectItem value="verifying">Verifying</SelectItem>
-                                          <SelectItem value="rejected">Rejected</SelectItem>
-                                          <SelectItem value="paid">Paid</SelectItem>
-                                        </SelectContent>
-                                      </Select>
-                                    </div>
-                                  </div>
+                                  )}
                                 </div>
-                                <DialogFooter>
-                                  <Button onClick={handleUpdateStudent} className="rounded-xl flex items-center justify-center gap-1.5" disabled={isSubmitting}>
-                                    {isSubmitting && <Loader2 className="h-4 w-4 animate-spin" />}
-                                    {isSubmitting ? 'Saving Changes...' : 'Save Changes'}
+
+                                <DialogFooter className="pt-3 border-t border-slate-100 flex flex-row items-center justify-between gap-2">
+                                  <Button 
+                                    type="button" 
+                                    variant="outline" 
+                                    onClick={() => {
+                                      if (editStudentStep > 1) {
+                                        setEditStudentStep(editStudentStep - 1);
+                                      } else {
+                                        setEditingStudent(null);
+                                      }
+                                    }} 
+                                    className="rounded-xl font-bold text-xs h-10 px-4"
+                                  >
+                                    {editStudentStep > 1 ? '← Back' : 'Cancel'}
                                   </Button>
+
+                                  {editStudentStep < 3 ? (
+                                    <Button 
+                                      type="button" 
+                                      onClick={() => {
+                                        if (validateEditStudentStep(editStudentStep)) {
+                                          setEditStudentStep(editStudentStep + 1);
+                                        }
+                                      }} 
+                                      className="rounded-xl font-bold text-xs h-10 px-5 bg-primary hover:bg-primary/90 text-white"
+                                    >
+                                      Next Step →
+                                    </Button>
+                                  ) : (
+                                    <Button 
+                                      type="button" 
+                                      onClick={handleUpdateStudent} 
+                                      className="rounded-xl font-bold text-xs h-10 px-5 flex items-center justify-center gap-1.5 bg-primary hover:bg-primary/90 text-white" 
+                                      disabled={isSubmitting}
+                                    >
+                                      {isSubmitting && <Loader2 className="h-4 w-4 animate-spin" />}
+                                      {isSubmitting ? 'Saving Changes...' : 'Save Changes'}
+                                    </Button>
+                                  )}
                                 </DialogFooter>
                               </DialogContent>
                             )}
@@ -4046,7 +5032,7 @@ export function LibraryAdminDashboard({
                   This will move the student to the Disabled Students list. Their records, payment history, and attendance will remain intact.
                 </p>
               </div>
-              <DialogFooter className="gap-2 sm:gap-0">
+              <DialogFooter className="gap-2">
                 <Button variant="outline" className="rounded-xl font-bold" onClick={() => setStudentToDeactivate(null)} disabled={isDeactivating}>Cancel</Button>
                 <Button 
                   variant="default" 
@@ -4069,51 +5055,63 @@ export function LibraryAdminDashboard({
         </TabsContent>
 
           <Dialog open={!!renewingStudent} onOpenChange={(open) => !open && setRenewingStudent(null)}>
-            <DialogContent className="rounded-3xl sm:max-w-[425px]">
+            <DialogContent className="rounded-3xl sm:max-w-[480px]">
               <DialogHeader>
-                <DialogTitle className="flex items-center gap-2">
+                <DialogTitle className="flex items-center gap-2 text-lg font-black text-slate-900">
                   <Receipt className="h-5 w-5 text-primary" /> Renew Student
                 </DialogTitle>
-                <DialogDescription>
+                <DialogDescription className="text-xs text-slate-500 font-medium">
                   Generate a renewal bill for {renewingStudent?.name}.
                 </DialogDescription>
               </DialogHeader>
-              <div className="grid gap-4 py-4">
-                <div className="grid grid-cols-2 gap-4">
-                  <div className="grid gap-2">
-                    <Label>Start Date</Label>
+              <div className="grid gap-3 py-2">
+                <div className="grid grid-cols-2 gap-3">
+                  <div className="flex flex-col gap-1.5">
+                    <Label className="text-[10px] font-black uppercase tracking-normal text-slate-400">Start Date <span className="text-red-500">*</span></Label>
                     <Input 
                       type="date"
-                      min={new Date().toISOString().split('T')[0]}
+                      min={
+                        (() => {
+                          const expiryJS = renewingStudent?.expiryDate ? toJSDate(renewingStudent.expiryDate) : null;
+                          if (expiryJS && expiryJS > new Date()) {
+                            return format(expiryJS, 'yyyy-MM-dd');
+                          }
+                          return new Date().toISOString().split('T')[0];
+                        })()
+                      }
+                      className="rounded-xl h-12 border-slate-200 focus:border-primary"
                       value={renewalForm.startDate}
                       onChange={e => setRenewalForm({...renewalForm, startDate: e.target.value})}
                     />
                   </div>
-                  <div className="grid gap-2">
-                    <Label>End Date</Label>
+                  <div className="flex flex-col gap-1.5">
+                    <Label className="text-[10px] font-black uppercase tracking-normal text-slate-400">End Date <span className="text-red-500">*</span></Label>
                     <Input 
                       type="date"
-                      min={new Date().toISOString().split('T')[0]}
+                      min={renewalForm.startDate || new Date().toISOString().split('T')[0]}
+                      className="rounded-xl h-12 border-slate-200 focus:border-primary"
                       value={renewalForm.endDate}
                       onChange={e => setRenewalForm({...renewalForm, endDate: e.target.value})}
                     />
                   </div>
                 </div>
                 
-                <div className="grid grid-cols-2 gap-4">
-                  <div className="grid gap-2">
-                    <Label>Amount</Label>
+                <div className="grid grid-cols-2 gap-3">
+                  <div className="flex flex-col gap-1.5">
+                    <Label className="text-[10px] font-black uppercase tracking-normal text-slate-400">Amount (₹) <span className="text-red-500">*</span></Label>
                     <Input 
                       type="number"
+                      className="rounded-xl h-12 border-slate-200 focus:border-primary"
                       value={renewalForm.amount === 0 ? '' : renewalForm.amount}
                       onChange={e => setRenewalForm({...renewalForm, amount: parseInt(e.target.value) || 0})}
                       placeholder="e.g. 500"
                     />
                   </div>
-                  <div className="grid gap-2">
-                    <Label>Discount</Label>
+                  <div className="flex flex-col gap-1.5">
+                    <Label className="text-[10px] font-black uppercase tracking-normal text-slate-400">Discount (₹)</Label>
                     <Input 
                       type="number"
+                      className="rounded-xl h-12 border-slate-200 focus:border-primary"
                       value={renewalForm.discount === 0 ? '' : renewalForm.discount}
                       onChange={e => setRenewalForm({...renewalForm, discount: parseInt(e.target.value) || 0})}
                       placeholder="e.g. 50"
@@ -4121,31 +5119,31 @@ export function LibraryAdminDashboard({
                   </div>
                 </div>
 
-                <div className="p-3 bg-slate-50 rounded-xl border border-slate-100 flex justify-between items-center">
-                  <span className="text-sm font-semibold text-slate-600">Final Payable Amount:</span>
-                  <span className="text-lg font-bold text-slate-900">₹{Math.max(0, renewalForm.amount - renewalForm.discount)}</span>
+                <div className="p-3.5 bg-slate-50 rounded-xl border border-slate-200/80 flex justify-between items-center my-1">
+                  <span className="text-xs font-bold text-slate-600 uppercase tracking-wider">Final Payable Amount:</span>
+                  <span className="text-lg font-black text-primary">₹{Math.max(0, renewalForm.amount - renewalForm.discount)}</span>
                 </div>
 
-                <div className="grid grid-cols-2 gap-4">
-                  <div className="grid gap-2">
-                    <Label>Payment Status</Label>
+                <div className="grid grid-cols-2 gap-3">
+                  <div className="flex flex-col gap-1.5">
+                    <Label className="text-[10px] font-black uppercase tracking-normal text-slate-400">Payment Status <span className="text-red-500">*</span></Label>
                     <Select value={renewalForm.paymentStatus} onValueChange={(v: any) => setRenewalForm({...renewalForm, paymentStatus: v})}>
-                      <SelectTrigger>
+                      <SelectTrigger className="rounded-xl h-12 border-slate-200">
                         <SelectValue />
                       </SelectTrigger>
-                      <SelectContent>
+                      <SelectContent className="rounded-xl">
                         <SelectItem value="pending">Pending</SelectItem>
                         <SelectItem value="paid">Paid</SelectItem>
                       </SelectContent>
                     </Select>
                   </div>
-                  <div className="grid gap-2">
-                    <Label>Payment Method</Label>
+                  <div className="flex flex-col gap-1.5">
+                    <Label className="text-[10px] font-black uppercase tracking-normal text-slate-400">Payment Method <span className="text-red-500">*</span></Label>
                     <Select disabled={renewalForm.paymentStatus === 'pending'} value={renewalForm.paymentMethod} onValueChange={(v: any) => setRenewalForm({...renewalForm, paymentMethod: v})}>
-                      <SelectTrigger>
+                      <SelectTrigger className="rounded-xl h-12 border-slate-200">
                         <SelectValue />
                       </SelectTrigger>
-                      <SelectContent>
+                      <SelectContent className="rounded-xl">
                         <SelectItem value="cash">Cash</SelectItem>
                         <SelectItem value="upi">UPI</SelectItem>
                         <SelectItem value="card">Card</SelectItem>
@@ -4154,9 +5152,9 @@ export function LibraryAdminDashboard({
                   </div>
                 </div>
               </div>
-              <DialogFooter>
-                <Button variant="outline" className="rounded-xl font-bold" onClick={() => setRenewingStudent(null)} disabled={isProcessing}>Cancel</Button>
-                <Button className="rounded-xl font-bold bg-primary flex items-center justify-center gap-1.5" onClick={submitRenewalForm} disabled={isProcessing}>
+              <DialogFooter className="gap-2 pt-2">
+                <Button variant="outline" className="rounded-xl font-bold h-11" onClick={() => setRenewingStudent(null)} disabled={isProcessing}>Cancel</Button>
+                <Button className="rounded-xl font-bold bg-primary hover:bg-primary/90 text-white h-11 px-6 flex items-center justify-center gap-1.5 shadow-lg shadow-primary/20" onClick={submitRenewalForm} disabled={isProcessing}>
                   {isProcessing && <Loader2 className="h-4 w-4 animate-spin" />}
                   Generate Bill
                 </Button>
@@ -4383,10 +5381,23 @@ export function LibraryAdminDashboard({
                   <Button 
                     variant="outline" 
                     size="sm" 
-                    onClick={() => setIsPrintSeatMapOpen(true)}
+                    onClick={() => {
+                      setConfirmationModal({
+                        isOpen: true,
+                        title: 'Download Seat Layout',
+                        description: 'Do you want to download the seat layout as a PDF?',
+                        confirmText: 'Download',
+                        cancelText: 'Cancel',
+                        variant: 'default',
+                        onConfirm: () => {
+                          downloadSeatLayoutPDF();
+                          setConfirmationModal(prev => ({ ...prev, isOpen: false }));
+                        }
+                      });
+                    }}
                     className="rounded-xl h-9 font-bold text-xs border-slate-200 bg-white hover:bg-slate-50 shadow-2xs"
                   >
-                    <Printer className="w-3.5 h-3.5 mr-1.5 text-slate-600" /> Print Floor Map
+                    <Download className="w-3.5 h-3.5 mr-1.5 text-slate-600" /> Download Layout
                   </Button>
                 </div>
               </div>
@@ -4415,24 +5426,24 @@ export function LibraryAdminDashboard({
                           </p>
                         </div>
 
-                        <div className="grid grid-cols-5 gap-2 text-center min-w-[320px] sm:min-w-[450px]">
-                          <div className="bg-slate-100/80 p-2 rounded-xl">
+                        <div className="flex flex-wrap gap-2 text-center justify-center sm:justify-end">
+                          <div className="bg-slate-100/80 p-2 rounded-xl min-w-[70px] flex-1 sm:flex-none">
                             <span className="text-[9px] font-extrabold text-slate-500 block uppercase tracking-wider">Total</span>
                             <span className="text-sm font-black text-slate-900">{total}</span>
                           </div>
-                          <div className="bg-emerald-50 p-2 rounded-xl border border-emerald-100">
+                          <div className="bg-emerald-50 p-2 rounded-xl border border-emerald-100 min-w-[70px] flex-1 sm:flex-none">
                             <span className="text-[9px] font-extrabold text-emerald-600 block uppercase tracking-wider">Free</span>
                             <span className="text-sm font-black text-emerald-700">{free}</span>
                           </div>
-                          <div className="bg-rose-50 p-2 rounded-xl border border-rose-100">
+                          <div className="bg-rose-50 p-2 rounded-xl border border-rose-100 min-w-[70px] flex-1 sm:flex-none">
                             <span className="text-[9px] font-extrabold text-rose-600 block uppercase tracking-wider">Occupied</span>
                             <span className="text-sm font-black text-rose-700">{occupied}</span>
                           </div>
-                          <div className="bg-amber-50 p-2 rounded-xl border border-amber-100">
+                          <div className="bg-amber-50 p-2 rounded-xl border border-amber-100 min-w-[70px] flex-1 sm:flex-none">
                             <span className="text-[9px] font-extrabold text-amber-600 block uppercase tracking-wider">Reserved</span>
                             <span className="text-sm font-black text-amber-700">{reserved}</span>
                           </div>
-                          <div className="bg-slate-200/60 p-2 rounded-xl border border-slate-300">
+                          <div className="bg-slate-200/60 p-2 rounded-xl border border-slate-300 min-w-[70px] flex-1 sm:flex-none">
                             <span className="text-[9px] font-extrabold text-slate-600 block uppercase tracking-wider">Maint.</span>
                             <span className="text-sm font-black text-slate-700">{maintenance}</span>
                           </div>
@@ -4852,7 +5863,7 @@ export function LibraryAdminDashboard({
                   {editingSeatItem && (
                     <div className="space-y-4 py-2">
                       <div className="space-y-1">
-                        <Label className="text-xs font-bold text-slate-700">Seat Custom Label / Code</Label>
+                        <Label className="text-[10px] font-black uppercase tracking-wider text-slate-400">Seat Custom Label / Code</Label>
                         <Input
                           value={editingSeatItem.label}
                           onChange={e => setEditingSeatItem({ ...editingSeatItem, label: e.target.value })}
@@ -4862,7 +5873,7 @@ export function LibraryAdminDashboard({
                       </div>
 
                       <div className="space-y-1">
-                        <Label className="text-xs font-bold text-slate-700">Status Override</Label>
+                        <Label className="text-[10px] font-black uppercase tracking-wider text-slate-400">Status Override</Label>
                         <Select
                           value={editingSeatItem.status}
                           onValueChange={(val: any) => setEditingSeatItem({ ...editingSeatItem, status: val })}
@@ -5144,151 +6155,6 @@ export function LibraryAdminDashboard({
                   </DialogFooter>
                 </DialogContent>
               </Dialog>
-
-              {/* Printable Floor Map Modal */}
-              <Dialog open={isPrintSeatMapOpen} onOpenChange={setIsPrintSeatMapOpen}>
-                <DialogContent className="rounded-3xl max-w-[90vw] w-[1200px] p-6 max-h-[90vh] overflow-hidden flex flex-col print:!p-0 print:!shadow-none print:!border-none print:!max-w-none print:!m-0 print:!overflow-visible">
-                  <style>
-                    {`
-                      @media print {
-                        body * { visibility: hidden; }
-                        [data-print-container], [data-print-container] * { visibility: visible; }
-                        [data-print-container] {
-                          position: absolute;
-                          left: 0;
-                          top: 0;
-                          width: 100%;
-                          background: white;
-                        }
-                        @page { margin: 1cm; size: landscape; }
-                      }
-                    `}
-                  </style>
-                  <DialogHeader className="print:hidden flex-shrink-0">
-                    <DialogTitle className="text-lg font-bold flex items-center justify-between">
-                      <span>{library?.name} - Floor Seat Plan</span>
-                      <Button 
-                        type="button"
-                        onClick={() => window.print()}
-                        className="rounded-xl font-bold text-xs bg-primary hover:bg-primary/90 text-white shadow-sm"
-                        title="Print Floor Map"
-                      >
-                        <Printer className="w-4 h-4" />
-                      </Button>
-                    </DialogTitle>
-                    <DialogDescription className="text-xs">
-                      Official seating layout as of {format(new Date(), 'dd MMMM yyyy')}.
-                    </DialogDescription>
-                  </DialogHeader>
-
-                  <ScrollArea className="flex-1 p-4 bg-white rounded-1xl border border-slate-100 print:!border-none print:!overflow-visible print:!h-auto print:!p-0 print:!block" data-print-container>
-                    <div className="space-y-6">
-                      {/* Header in Print */}
-                      <div className="flex justify-between items-center pb-4 border-b border-slate-200">
-                        <div>
-                          <h2 className="text-2xl font-black text-slate-900 tracking-tight">{library?.name}</h2>
-                          <p className="text-sm text-slate-500 font-semibold mt-1">{library?.address}</p>
-                        </div>
-                        <div className="flex items-center gap-6">
-                          <div className="text-right">
-                            <p className="text-[10px] font-extrabold text-slate-400 uppercase tracking-wider">Total Seats</p>
-                            <p className="text-xl font-black text-slate-800">{library?.totalSeats || 0}</p>
-                          </div>
-                          <div className="text-right">
-                            <p className="text-[10px] font-extrabold text-emerald-600 uppercase tracking-wider">Occupied</p>
-                            <p className="text-xl font-black text-emerald-700">
-                              {students.filter(s => s.status === 'active' && s.seatNumber && s.seatNumber > 0).length}
-                            </p>
-                          </div>
-                        </div>
-                      </div>
-
-                      {/* Seat Layout Grid */}
-                      <div className="overflow-x-auto print:overflow-visible">
-                        <div className="min-w-[800px] print:min-w-full">
-                          {/* Column Header Index Row */}
-                          <div className="flex items-center gap-2 mb-2 pl-8">
-                            {Array.from({ length: seatCols }).map((_, colIdx) => (
-                              <div key={colIdx} className="flex-1 text-center text-xs font-extrabold text-slate-400">
-                                {colIdx + 1}
-                              </div>
-                            ))}
-                          </div>
-
-                          {/* Grid Rows */}
-                          <div className="space-y-2">
-                            {Array.from({ length: seatRows }).map((_, rowIdx) => {
-                              const rowLetter = String.fromCharCode(65 + rowIdx);
-                              return (
-                                <div key={rowIdx} className="flex items-center gap-2">
-                                  {/* Left Row Header Label */}
-                                  <div className="w-6 text-center text-xs font-black text-slate-700">
-                                    {rowLetter}
-                                  </div>
-
-                                  {/* Row Cells */}
-                                  <div 
-                                    className="flex-1 grid gap-2"
-                                    style={{
-                                      gridTemplateColumns: `repeat(${seatCols}, minmax(0, 1fr))`
-                                    }}
-                                  >
-                                    {Array.from({ length: seatCols }).map((_, colIdx) => {
-                                      const cellKey = `${rowIdx}-${colIdx}`;
-                                      const seatNum = seatMatrixMap[cellKey];
-
-                                      if (seatNum !== undefined) {
-                                        const student = students.find(s => s.seatNumber === seatNum && s.status === 'active');
-                                        let status: 'free' | 'occupied' | 'reserved' | 'maintenance' = 'free';
-                                        if (student) {
-                                          status = 'occupied';
-                                        } else if (seatOverrides[seatNum]?.status) {
-                                          status = seatOverrides[seatNum].status;
-                                        }
-
-                                        const displayNum = seatOverrides[seatNum]?.customLabel || seatNum.toString();
-
-                                        let statusStyle = "bg-emerald-50/50 border-emerald-200 text-emerald-800";
-                                        if (status === 'occupied') statusStyle = "bg-rose-50/50 border-rose-200 text-rose-800";
-                                        if (status === 'reserved') statusStyle = "bg-amber-50/50 border-amber-200 text-amber-800";
-                                        if (status === 'maintenance') statusStyle = "bg-slate-100/50 border-slate-200 text-slate-500";
-
-                                        return (
-                                          <div
-                                            key={cellKey}
-                                            className={cn(
-                                              "relative border rounded-xl flex flex-col items-center justify-center transition-all p-1.5 h-16",
-                                              seatShape === 'pill' ? 'rounded-full aspect-square' : 'rounded-xl',
-                                              statusStyle
-                                            )}
-                                          >
-                                            <span className="text-[10px] font-black opacity-80 mb-0.5">#{displayNum}</span>
-                                            <span className="text-[9px] font-bold line-clamp-1 truncate text-center w-full px-1">
-                                              {student ? student.name : status.toUpperCase()}
-                                            </span>
-                                          </div>
-                                        );
-                                      }
-
-                                      // Empty Cell
-                                      return (
-                                        <div 
-                                          key={cellKey}
-                                          className="border border-dashed border-slate-200 bg-slate-50/30 rounded-xl h-16 flex items-center justify-center opacity-40"
-                                        />
-                                      );
-                                    })}
-                                  </div>
-                                </div>
-                              );
-                            })}
-                          </div>
-                        </div>
-                      </div>
-                    </div>
-                  </ScrollArea>
-                </DialogContent>
-              </Dialog>
             </TabsContent>
             <TabsContent value="attendance" className="space-y-6">
           {overtimeStudents.length > 0 && (
@@ -5349,30 +6215,32 @@ export function LibraryAdminDashboard({
             </Card>
           )}
 
-          <div className="flex items-center gap-4 mb-4">
+          <div className="flex flex-col sm:flex-row sm:items-center gap-3 mb-4 w-full">
             <Input 
               placeholder="Search by student name..." 
               value={attendanceSearch}
               onChange={(e) => setAttendanceSearch(e.target.value)}
-              className="max-w-xs rounded-xl"
+              className="w-full sm:max-w-xs rounded-xl h-11"
             />
-            <Input 
-              type="date"
-              value={attendanceDate}
-              onChange={(e) => setAttendanceDate(e.target.value)}
-              className="max-w-[150px] rounded-xl"
-            />
-            <Select value={attendanceStatusFilter} onValueChange={(v: any) => setAttendanceStatusFilter(v)}>
-              <SelectTrigger className="w-[150px] rounded-xl">
-                <SelectValue placeholder="Status" />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="all">All Status</SelectItem>
-                <SelectItem value="active">Active</SelectItem>
-                <SelectItem value="completed">Completed</SelectItem>
-              </SelectContent>
-            </Select>
-            <Button variant="outline" className="rounded-xl" onClick={() => {
+            <div className="grid grid-cols-2 gap-2 w-full sm:flex sm:w-auto sm:items-center sm:gap-3">
+              <Input 
+                type="date"
+                value={attendanceDate}
+                onChange={(e) => setAttendanceDate(e.target.value)}
+                className="w-full sm:max-w-[150px] rounded-xl h-11"
+              />
+              <Select value={attendanceStatusFilter} onValueChange={(v: any) => setAttendanceStatusFilter(v)}>
+                <SelectTrigger className="w-full sm:w-[150px] rounded-xl h-11">
+                  <SelectValue placeholder="Status" />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="all">All Status</SelectItem>
+                  <SelectItem value="active">Active</SelectItem>
+                  <SelectItem value="completed">Completed</SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
+            <Button variant="outline" className="w-full sm:w-auto rounded-xl h-11 flex-shrink-0" onClick={() => {
               const doc = new jsPDF();
               autoTable(doc, {
                 startY: 20,
@@ -5605,8 +6473,85 @@ export function LibraryAdminDashboard({
 
         <TabsContent value="inquiry_group">
           <Tabs value={inquirySubTab} defaultValue="inquiries" onValueChange={setInquirySubTab} className="w-full">
-            <TabsList className="bg-slate-100 p-1 rounded-xl mb-6 inline-flex overflow-x-auto scrollbar-none flex-nowrap md:flex-wrap h-auto gap-1 w-fit">
-            <TabsTrigger value="inquiries" className="rounded-lg font-bold">Inquiries</TabsTrigger>
+            {/* Mobile Collapsible Tabs */}
+            <div className="md:hidden mb-6 w-full">
+              <Button
+                variant="outline"
+                onClick={() => setExpandedTabs(prev => ({ ...prev, inquiries: !prev.inquiries }))}
+                className="w-full justify-between h-12 rounded-xl bg-slate-100 border-none font-black text-slate-800 shadow-sm"
+              >
+                <span className="flex items-center gap-2">
+                  {inquirySubTab === 'inquiries' ? <MessageSquare className="w-4 h-4 text-primary" /> : <Clock className="w-4 h-4 text-primary" />}
+                  {inquirySubTab === 'inquiries' ? 'Inquiries' : 'Follow-ups'}
+                  {inquirySubTab === 'followups' && inquiries.filter(inq => inq.followUpDate && toJSDate(inq.followUpDate) && isSameDay(toJSDate(inq.followUpDate)!, startOfToday()) && !['converted', 'rejected', 'closed'].includes(inq.status || '')).length > 0 && (
+                    <span className="flex h-4 w-4 items-center justify-center rounded-full bg-primary text-[10px] text-white">
+                      {inquiries.filter(inq => inq.followUpDate && toJSDate(inq.followUpDate) && isSameDay(toJSDate(inq.followUpDate)!, startOfToday()) && !['converted', 'rejected', 'closed'].includes(inq.status || '')).length}
+                    </span>
+                  )}
+                </span>
+                <div className="flex items-center gap-2">
+                  <span className="text-[10px] font-black text-primary bg-primary/10 px-2 py-0.5 rounded-full uppercase">Menu</span>
+                  {expandedTabs.inquiries ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
+                </div>
+              </Button>
+
+              <AnimatePresence>
+                {expandedTabs.inquiries && (
+                  <motion.div
+                    initial={{ height: 0, opacity: 0 }}
+                    animate={{ height: 'auto', opacity: 1 }}
+                    exit={{ height: 0, opacity: 0 }}
+                    className="overflow-hidden bg-white rounded-2xl border border-slate-100 shadow-lg mt-2"
+                  >
+                    <div className="p-2 flex flex-col gap-1.5">
+                      {[
+                        { 
+                          value: 'inquiries', 
+                          label: 'Inquiries', 
+                          icon: <MessageSquare className="w-4 h-4" /> 
+                        },
+                        { 
+                          value: 'followups', 
+                          label: 'Follow-ups', 
+                          icon: <Clock className="w-4 h-4" />,
+                          count: inquiries.filter(inq => inq.followUpDate && toJSDate(inq.followUpDate) && isSameDay(toJSDate(inq.followUpDate)!, startOfToday()) && !['converted', 'rejected', 'closed'].includes(inq.status || '')).length
+                        }
+                      ].map((t) => (
+                        <Button
+                          key={t.value}
+                          variant="ghost"
+                          onClick={() => {
+                            setInquirySubTab(t.value);
+                            setExpandedTabs(prev => ({ ...prev, inquiries: false }));
+                          }}
+                          className={cn(
+                            "w-full justify-start h-12 rounded-xl font-bold text-sm transition-all px-4",
+                            inquirySubTab === t.value 
+                              ? "bg-primary text-white shadow-md shadow-primary/20" 
+                              : "text-slate-600 hover:bg-slate-50"
+                          )}
+                        >
+                          <span className={cn("mr-3", inquirySubTab === t.value ? "text-white" : "text-slate-400")}>{t.icon}</span>
+                          {t.label}
+                          {t.count && t.count > 0 && (
+                            <span className={cn(
+                              "ml-auto flex h-5 w-5 items-center justify-center rounded-full text-[10px]",
+                              inquirySubTab === t.value ? "bg-white text-primary" : "bg-primary text-white"
+                            )}>
+                              {t.count}
+                            </span>
+                          )}
+                        </Button>
+                      ))}
+                    </div>
+                  </motion.div>
+                )}
+              </AnimatePresence>
+            </div>
+
+            {/* Desktop TabsList */}
+            <TabsList className="hidden md:flex bg-slate-100 p-1 rounded-xl mb-6 h-auto gap-1 w-fit">
+              <TabsTrigger value="inquiries" className="rounded-lg font-bold">Inquiries</TabsTrigger>
               <TabsTrigger value="followups" className="rounded-lg font-bold flex items-center justify-center gap-2">
                 Follow-ups
                 {inquiries.filter(inq => inq.followUpDate && toJSDate(inq.followUpDate) && isSameDay(toJSDate(inq.followUpDate)!, startOfToday()) && !['converted', 'rejected', 'closed'].includes(inq.status || '')).length > 0 && (
@@ -5791,38 +6736,41 @@ export function LibraryAdminDashboard({
                       <Plus className="mr-2 h-4 w-4" /> New Inquiry
                     </Button>
                   } />
-                  <DialogContent className="sm:max-w-[425px]">
+                  <DialogContent className="sm:max-w-[480px] rounded-3xl">
                     <DialogHeader>
-                      <DialogTitle>Add New Inquiry</DialogTitle>
+                      <DialogTitle className="text-lg font-black text-slate-900">Add New Inquiry</DialogTitle>
+                      <DialogDescription className="text-xs text-slate-500 font-medium">Record a prospective student inquiry.</DialogDescription>
                     </DialogHeader>
-                    <div className="grid gap-4 py-4">
-                      <div className="grid gap-2">
-                        <Label htmlFor="inq-name" className={formErrors.inqName ? "text-red-500 font-bold" : "font-semibold"}>Full Name</Label>
+                    <div className="grid gap-3 py-2">
+                      <div className="flex flex-col gap-1.5">
+                        <Label htmlFor="inq-name" className="text-[10px] font-black uppercase tracking-normal text-slate-400">Full Name <span className="text-red-500">*</span></Label>
                         <Input 
                           id="inq-name" 
-                          className={cn("rounded-xl", formErrors.inqName && "border-red-500 focus-visible:ring-red-500")}
+                          placeholder="e.g. Rahul Sharma"
+                          className={cn("rounded-xl h-12 border-slate-200 focus:border-primary", formErrors.inqName && "border-red-500")}
                           value={newInquiry.name} 
                           onChange={e => setNewInquiry({...newInquiry, name: e.target.value})} 
                         />
                         {formErrors.inqName && <p className="text-[10px] font-bold text-red-500">{formErrors.inqName}</p>}
                       </div>
-                      <div className="grid gap-2">
-                        <Label htmlFor="inq-phone" className={formErrors.inqPhone ? "text-red-500 font-bold" : "font-semibold"}>Phone Number</Label>
+                      <div className="flex flex-col gap-1.5">
+                        <Label htmlFor="inq-phone" className="text-[10px] font-black uppercase tracking-normal text-slate-400">Phone Number <span className="text-red-500">*</span></Label>
                         <Input 
                           id="inq-phone" 
-                          className={cn("rounded-xl", formErrors.inqPhone && "border-red-500 focus-visible:ring-red-500")}
+                          placeholder="10-digit mobile number"
+                          className={cn("rounded-xl h-12 border-slate-200 focus:border-primary", formErrors.inqPhone && "border-red-500")}
                           value={newInquiry.phone} 
                           onChange={e => setNewInquiry({...newInquiry, phone: normalizePhone(e.target.value)})} 
                         />
                         {formErrors.inqPhone && <p className="text-[10px] font-bold text-red-500">{formErrors.inqPhone}</p>}
                       </div>
-                      <div className="grid gap-2">
-                        <Label htmlFor="inq-source">Source</Label>
+                      <div className="flex flex-col gap-1.5">
+                        <Label htmlFor="inq-source" className="text-[10px] font-black uppercase tracking-normal text-slate-400">Source <span className="text-red-500">*</span></Label>
                         <Select value={newInquiry.source} onValueChange={(v: any) => setNewInquiry({...newInquiry, source: v})}>
-                          <SelectTrigger>
+                          <SelectTrigger className="rounded-xl h-12 border-slate-200">
                             <SelectValue placeholder="Select source" />
                           </SelectTrigger>
-                          <SelectContent>
+                          <SelectContent className="rounded-xl">
                             <SelectItem value="walk-in">Walk-in</SelectItem>
                             <SelectItem value="google">Google/Online</SelectItem>
                             <SelectItem value="referral">Referral</SelectItem>
@@ -5830,8 +6778,8 @@ export function LibraryAdminDashboard({
                           </SelectContent>
                         </Select>
                       </div>
-                      <div className="grid gap-2">
-                        <Label htmlFor="inq-followup" className="font-bold flex items-center justify-between">
+                      <div className="flex flex-col gap-1.5">
+                        <Label htmlFor="inq-followup" className="text-[10px] font-black uppercase tracking-normal text-slate-400 flex items-center justify-between">
                           Follow-up Date 
                           <span className="text-[10px] text-slate-400 uppercase font-bold tracking-wider">Optional</span>
                         </Label>
@@ -5839,16 +6787,16 @@ export function LibraryAdminDashboard({
                           <Input 
                             id="inq-followup" 
                             type="date" 
-                            className="rounded-xl h-11 bg-slate-50 border-slate-200 focus:bg-white transition-all appearance-none"
+                            className="rounded-xl h-12 bg-slate-50 border-slate-200 focus:bg-white transition-all appearance-none"
                             style={{ WebkitAppearance: 'none' }}
                             onChange={e => setNewInquiry({...newInquiry, followUpDate: e.target.value ? new Date(e.target.value) : undefined})} 
                           />
                         </div>
                       </div>
                     </div>
-                    <DialogFooter>
-                      <Button variant="outline" onClick={() => setIsAddingInquiry(false)} disabled={isSubmitting}>Cancel</Button>
-                      <Button onClick={handleAddInquiry} disabled={isSubmitting} className="flex items-center justify-center gap-1.5">
+                    <DialogFooter className="gap-2 pt-2">
+                      <Button variant="outline" className="rounded-xl font-bold h-11" onClick={() => setIsAddingInquiry(false)} disabled={isSubmitting}>Cancel</Button>
+                      <Button onClick={handleAddInquiry} disabled={isSubmitting} className="rounded-xl font-bold bg-primary hover:bg-primary/90 text-white h-11 px-6 flex items-center justify-center gap-1.5 shadow-lg shadow-primary/20">
                         {isSubmitting && <Loader2 className="h-4 w-4 animate-spin" />}
                         {isSubmitting ? 'Saving...' : 'Save Inquiry'}
                       </Button>
@@ -5924,13 +6872,13 @@ export function LibraryAdminDashboard({
                               <div className="grid gap-4 w-full">
                                 {paginate(filteredInqList, inquiriesPage, inquiriesPageSize).map((inq) => (
                                   <div key={inq.id} className="p-4 rounded-xl border border-slate-100 bg-white shadow-sm flex flex-col gap-3">
-                                    <div className="flex justify-between items-start">
+                                    <div className="flex justify-between items-start gap-2">
                                       <div>
-                                        <p className="font-bold text-slate-900 border-b border-slate-100 pb-1 mb-1">{inq.name}</p>
+                                        <p className="font-bold text-slate-900 pb-0.5">{inq.name}</p>
                                         {inq.email && <p className="text-[10px] text-primary font-medium lowercase mb-0.5">{inq.email}</p>}
                                         <p className="text-[10px] text-slate-500 uppercase font-bold">{inq.source}</p>
                                       </div>
-                                      <div className="flex flex-col items-end gap-1">
+                                      <div className="flex items-center gap-1.5 flex-wrap justify-end">
                                         <Badge variant="outline" className={`rounded-full px-2 py-0.5 text-[9px] font-bold uppercase ${
                                           inq.status === 'converted' ? 'bg-success/5 text-success border-success/10' :
                                           inq.status === 'rejected' ? 'bg-danger/5 text-danger border-danger/10' :
@@ -5938,12 +6886,35 @@ export function LibraryAdminDashboard({
                                         }`}>
                                           {inq.status || 'pending'}
                                         </Badge>
-                                        <a href={`tel:${inq.phone}`} className="flex items-center gap-1 text-[10px] font-bold text-primary bg-primary/10 px-2 py-1 rounded-full">
+                                        <a href={`tel:${inq.phone}`} className="flex items-center gap-1 text-[10px] font-bold text-primary bg-primary/10 px-2.5 py-1 rounded-full hover:bg-primary hover:text-white transition-all">
                                           <Phone className="h-3 w-3" /> Call
                                         </a>
+                                        <Button 
+                                          size="sm" 
+                                          variant="ghost" 
+                                          className="h-7 w-7 p-0 rounded-lg text-slate-400 hover:text-primary hover:bg-slate-100"
+                                          onClick={() => setInquiryActionModal({ open: true, type: 'view_history', inquiry: inq })}
+                                          title="Inquiry History"
+                                        >
+                                          <Clock className="h-3.5 w-3.5" />
+                                        </Button>
+                                        {!['converted', 'rejected', 'closed'].includes(inq.status || '') && (
+                                          <Button 
+                                            size="sm" 
+                                            variant="ghost" 
+                                            className="h-7 w-7 p-0 rounded-lg text-slate-400 hover:text-amber-600 hover:bg-amber-50"
+                                            onClick={() => {
+                                              setInquiryActionModal({ open: true, type: 'follow_up', inquiry: inq });
+                                              setActionFollowUpDate(inq.followUpDate ? format(toJSDate(inq.followUpDate)!, 'yyyy-MM-dd') : format(new Date(), 'yyyy-MM-dd'));
+                                            }}
+                                            title="Schedule & Status Management"
+                                          >
+                                            <Calendar className="h-3.5 w-3.5" />
+                                          </Button>
+                                        )}
                                       </div>
                                     </div>
-                                    <div className="flex justify-between items-center text-xs font-medium text-slate-600 bg-slate-50 p-2.5 rounded-lg border border-slate-100">
+                                    <div className="flex justify-between items-center text-xs font-medium text-slate-600 bg-slate-50 p-2.5 rounded-lg border border-slate-100 mt-1">
                                       <div className="flex flex-col gap-0.5 px-2">
                                         <span className="text-[9px] text-slate-400 font-bold uppercase tracking-wider">Date</span>
                                         <span>{inq.createdAt ? format(toJSDate(inq.createdAt)!, 'MMM dd') : '...'}</span>
@@ -5952,40 +6923,13 @@ export function LibraryAdminDashboard({
                                       <div className="flex flex-col gap-0.5 px-2">
                                         <span className="text-[9px] text-slate-400 font-bold uppercase tracking-wider">Follow-up</span>
                                         {inq.followUpDate ? (
-                                          <span className={inq.followUpDate && toJSDate(inq.followUpDate) && isSameDay(toJSDate(inq.followUpDate)!, startOfToday()) ? 'text-primary' : ''}>
+                                          <span className={inq.followUpDate && toJSDate(inq.followUpDate) && isSameDay(toJSDate(inq.followUpDate)!, startOfToday()) ? 'text-primary font-bold' : ''}>
                                             {inq.followUpDate && toJSDate(inq.followUpDate) ? format(toJSDate(inq.followUpDate)!, 'MMM dd') : '--'}
                                           </span>
                                         ) : (
                                           <span className="text-slate-400">None</span>
                                         )}
                                       </div>
-                                    </div>
-                                    <div className="flex items-center justify-end gap-1 pt-2 border-t border-slate-50">
-                                      <Button 
-                                        size="sm" 
-                                        variant="ghost" 
-                                        className="h-8 w-8 p-0 rounded-lg text-slate-400 hover:text-primary"
-                                        onClick={() => setInquiryActionModal({ open: true, type: 'view_history', inquiry: inq })}
-                                      >
-                                        <Clock className="h-4 w-4" />
-                                      </Button>
-
-                                      {!['converted', 'rejected', 'closed'].includes(inq.status || '') && (
-                                        <>
-                                          <Button 
-                                            size="sm" 
-                                            variant="ghost" 
-                                            className="h-8 w-8 p-0 rounded-lg text-slate-400 hover:text-amber-600"
-                                            onClick={() => {
-                                              setInquiryActionModal({ open: true, type: 'follow_up', inquiry: inq });
-                                              setActionFollowUpDate(inq.followUpDate ? format(toJSDate(inq.followUpDate)!, 'yyyy-MM-dd') : format(new Date(), 'yyyy-MM-dd'));
-                                            }}
-                                            title="Schedule & Status Management"
-                                          >
-                                            <Calendar className="h-4 w-4" />
-                                          </Button>
-                                        </>
-                                      )}
                                     </div>
                                   </div>
                                 ))}
@@ -6121,7 +7065,66 @@ export function LibraryAdminDashboard({
 
         <TabsContent value="payments" className="space-y-6">
           <Tabs value={expenseSubTab} onValueChange={setExpenseSubTab} className="w-full">
-            <TabsList className="bg-slate-100 p-1 rounded-xl mb-6 inline-flex overflow-x-auto scrollbar-none flex-nowrap md:flex-wrap h-auto gap-1 w-fit">
+            {/* Mobile Collapsible Tabs */}
+            <div className="md:hidden mb-6 w-full">
+              <Button
+                variant="outline"
+                onClick={() => setExpandedTabs(prev => ({ ...prev, payments: !prev.payments }))}
+                className="w-full justify-between h-12 rounded-xl bg-slate-100 border-none font-black text-slate-800 shadow-sm"
+              >
+                <span className="flex items-center gap-2">
+                  {expenseSubTab === 'platform_fees' && <CreditCard className="w-4 h-4 text-primary" />}
+                  {expenseSubTab === 'platform_revenue' && <IndianRupee className="w-4 h-4 text-primary" />}
+                  {expenseSubTab === 'expenses_profit' && <Wallet className="w-4 h-4 text-primary" />}
+                  {expenseSubTab === 'platform_fees' ? 'Platform Fees' : 
+                   expenseSubTab === 'platform_revenue' ? 'Library Revenue' : 'Expenses & Profit'}
+                </span>
+                <div className="flex items-center gap-2">
+                  <span className="text-[10px] font-black text-primary bg-primary/10 px-2 py-0.5 rounded-full uppercase">Menu</span>
+                  {expandedTabs.payments ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
+                </div>
+              </Button>
+
+              <AnimatePresence>
+                {expandedTabs.payments && (
+                  <motion.div
+                    initial={{ height: 0, opacity: 0 }}
+                    animate={{ height: 'auto', opacity: 1 }}
+                    exit={{ height: 0, opacity: 0 }}
+                    className="overflow-hidden bg-white rounded-2xl border border-slate-100 shadow-lg mt-2"
+                  >
+                    <div className="p-2 flex flex-col gap-1.5">
+                      {[
+                        { value: 'platform_fees', label: 'Platform Fees', icon: <CreditCard className="w-4 h-4" /> },
+                        { value: 'platform_revenue', label: 'Library Revenue', icon: <IndianRupee className="w-4 h-4" /> },
+                        { value: 'expenses_profit', label: 'Expenses & Profit', icon: <Wallet className="w-4 h-4" /> }
+                      ].map((t) => (
+                        <Button
+                          key={t.value}
+                          variant="ghost"
+                          onClick={() => {
+                            setExpenseSubTab(t.value);
+                            setExpandedTabs(prev => ({ ...prev, payments: false }));
+                          }}
+                          className={cn(
+                            "w-full justify-start h-12 rounded-xl font-bold text-sm transition-all px-4",
+                            expenseSubTab === t.value 
+                              ? "bg-primary text-white shadow-md shadow-primary/20" 
+                              : "text-slate-600 hover:bg-slate-50"
+                          )}
+                        >
+                          <span className={cn("mr-3", expenseSubTab === t.value ? "text-white" : "text-slate-400")}>{t.icon}</span>
+                          {t.label}
+                        </Button>
+                      ))}
+                    </div>
+                  </motion.div>
+                )}
+              </AnimatePresence>
+            </div>
+
+            {/* Desktop TabsList */}
+            <TabsList className="hidden md:flex bg-slate-100 p-1 rounded-xl mb-6 h-auto gap-1 w-fit">
               <TabsTrigger value="platform_fees" className="rounded-xl font-bold">Platform Fees</TabsTrigger>
               <TabsTrigger value="platform_revenue" className="rounded-xl font-bold">Library Revenue</TabsTrigger>
               <TabsTrigger value="expenses_profit" className="rounded-xl font-bold">Expenses & Profit</TabsTrigger>
@@ -6577,25 +7580,25 @@ export function LibraryAdminDashboard({
                     <div className="grid gap-6 lg:grid-cols-3">
                       <Card className="border-none shadow-xl lg:col-span-1">
                         <CardHeader>
-                          <CardTitle className="text-lg font-bold">Add Expense</CardTitle>
-                          <CardDescription>Record a new operational cost</CardDescription>
+                          <CardTitle className="text-lg font-black text-slate-900">Add Expense</CardTitle>
+                          <CardDescription className="text-xs text-slate-500 font-medium">Record a new operational cost</CardDescription>
                         </CardHeader>
-                        <CardContent className="space-y-4">
-                          <div className="space-y-2">
-                             <Label>Select Month</Label>
+                        <CardContent className="space-y-3">
+                          <div className="flex flex-col gap-1.5">
+                             <Label className="text-[10px] font-black uppercase tracking-normal text-slate-400">Select Month <span className="text-red-500">*</span></Label>
                              <Input 
                                type="month" 
                                value={reportDate} 
                                onChange={e => setReportDate(e.target.value)}
-                               className="rounded-xl"
+                               className="rounded-xl h-12 border-slate-200 focus:border-primary"
                              />
                           </div>
-                          <div className="space-y-2">
-                            <Label htmlFor="expLabel">Expense Label</Label>
+                          <div className="flex flex-col gap-1.5">
+                            <Label htmlFor="expLabel" className="text-[10px] font-black uppercase tracking-normal text-slate-400">Expense Label <span className="text-red-500">*</span></Label>
                             <Input 
                               id="expLabel" 
                               placeholder="e.g. Electricity Bill, Rent" 
-                              className="rounded-xl"
+                              className="rounded-xl h-12 border-slate-200 focus:border-primary"
                               onKeyDown={(e) => {
                                 if (e.key === 'Enter') {
                                   const amountInput = document.getElementById('expAmount') as HTMLInputElement;
@@ -6604,17 +7607,17 @@ export function LibraryAdminDashboard({
                               }}
                             />
                           </div>
-                          <div className="space-y-2">
-                            <Label htmlFor="expAmount">Amount (₹)</Label>
+                          <div className="flex flex-col gap-1.5">
+                            <Label htmlFor="expAmount" className="text-[10px] font-black uppercase tracking-normal text-slate-400">Amount (₹) <span className="text-red-500">*</span></Label>
                             <Input 
                               id="expAmount" 
                               type="number" 
                               placeholder="0" 
-                              className="rounded-xl"
+                              className="rounded-xl h-12 border-slate-200 focus:border-primary"
                             />
                           </div>
                           <Button 
-                            className="w-full rounded-xl font-bold h-11 bg-slate-900 flex items-center justify-center gap-1.5"
+                            className="w-full rounded-xl font-bold h-12 bg-primary hover:bg-primary/90 text-white flex items-center justify-center gap-1.5 shadow-lg shadow-primary/20 mt-2"
                             disabled={isSubmitting}
                             onClick={async () => {
                               const labelInput = document.getElementById('expLabel') as HTMLInputElement;
@@ -6770,92 +7773,143 @@ export function LibraryAdminDashboard({
 
         <TabsContent value="office_group">
           <Tabs value={officeSubTab} onValueChange={setOfficeSubTab} className="w-full">
-            <TabsList className="bg-slate-100 p-1 rounded-xl mb-6 inline-flex overflow-x-auto scrollbar-none flex-nowrap md:flex-wrap h-auto gap-1 w-fit">
+            {/* Mobile Collapsible Tabs */}
+            <div className="md:hidden mb-6 w-full">
+              <Button
+                variant="outline"
+                onClick={() => setExpandedTabs(prev => ({ ...prev, office: !prev.office }))}
+                className="w-full justify-between h-12 rounded-xl bg-slate-100 border-none font-black text-slate-800 shadow-sm"
+              >
+                <span className="flex items-center gap-2">
+                  {officeSubTab === 'staff' && <ShieldCheck className="w-4 h-4 text-primary" />}
+                  {officeSubTab === 'invitations' && <UserPlus className="w-4 h-4 text-primary" />}
+                  {officeSubTab === 'access_links' && <ExternalLink className="w-4 h-4 text-primary" />}
+                  {officeSubTab === 'settings' && <SettingsIcon className="w-4 h-4 text-primary" />}
+                  {officeSubTab === 'staff' ? 'Library Staff' : 
+                   officeSubTab === 'invitations' ? 'Invitations' : 
+                   officeSubTab === 'access_links' ? 'Access Links' : 'Settings'}
+                </span>
+                <div className="flex items-center gap-2">
+                  <span className="text-[10px] font-black text-primary bg-primary/10 px-2 py-0.5 rounded-full uppercase">Menu</span>
+                  {expandedTabs.office ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
+                </div>
+              </Button>
+
+              <AnimatePresence>
+                {expandedTabs.office && (
+                  <motion.div
+                    initial={{ height: 0, opacity: 0 }}
+                    animate={{ height: 'auto', opacity: 1 }}
+                    exit={{ height: 0, opacity: 0 }}
+                    className="overflow-hidden bg-white rounded-2xl border border-slate-100 shadow-lg mt-2"
+                  >
+                    <div className="p-2 flex flex-col gap-1.5">
+                      {[
+                        { value: 'staff', label: 'Library Staff', icon: <ShieldCheck className="w-4 h-4" />, show: isAdmin || isStaff },
+                        { value: 'invitations', label: 'Invitations', icon: <UserPlus className="w-4 h-4" />, show: isAdmin || isStaff },
+                        { value: 'access_links', label: 'Access Links', icon: <ExternalLink className="w-4 h-4" />, show: true },
+                        { value: 'settings', label: 'Settings', icon: <SettingsIcon className="w-4 h-4" />, show: true }
+                      ].filter(t => t.show).map((t) => (
+                        <Button
+                          key={t.value}
+                          variant="ghost"
+                          onClick={() => {
+                            setOfficeSubTab(t.value);
+                            setExpandedTabs(prev => ({ ...prev, office: false }));
+                          }}
+                          className={cn(
+                            "w-full justify-start h-12 rounded-xl font-bold text-sm transition-all px-4",
+                            officeSubTab === t.value 
+                              ? "bg-primary text-white shadow-md shadow-primary/20" 
+                              : "text-slate-600 hover:bg-slate-50"
+                          )}
+                        >
+                          <span className={cn("mr-3", officeSubTab === t.value ? "text-white" : "text-slate-400")}>{t.icon}</span>
+                          {t.label}
+                        </Button>
+                      ))}
+                    </div>
+                  </motion.div>
+                )}
+              </AnimatePresence>
+            </div>
+
+            {/* Desktop TabsList */}
+            <TabsList className="hidden md:flex bg-slate-100 p-1 rounded-xl mb-6 h-auto gap-1 w-fit">
               {(isAdmin || isStaff) && <TabsTrigger value="staff" className="rounded-lg font-bold">Library Staff</TabsTrigger>}
-              {(isAdmin || isStaff) && <TabsTrigger value="library-admin" className="rounded-lg font-bold">Library Admin</TabsTrigger>}
               {(isAdmin || isStaff) && <TabsTrigger value="invitations" className="rounded-lg font-bold">Invitations</TabsTrigger>}
               <TabsTrigger value="access_links" className="rounded-lg font-bold">Access Links</TabsTrigger>
               <TabsTrigger value="settings" className="rounded-lg font-bold">Settings</TabsTrigger>
             </TabsList>
-            {(isAdmin || isStaff) && (officeSubTab === 'staff' || officeSubTab === 'library-admin') && (
-              <TabsContent value={officeSubTab} className="space-y-6">
+            {(isAdmin || isStaff) && officeSubTab === 'staff' && (
+              <TabsContent value="staff" className="space-y-6">
                 {(() => {
-                  const currentRole = officeSubTab === 'library-admin' ? 'library-admin' : 'library-staff';
-                  const roleLabel = officeSubTab === 'library-admin' ? 'Library Admin' : 'Library Staff';
-                  const filteredStaff = staff.filter(s => s.role === currentRole);
+                  const currentRole = 'library-staff';
+                  const roleLabel = 'Library Staff';
+                  const filteredStaff = staff.filter(s => s.role === 'library-staff');
                   return (
                     <Card className="border-none shadow-xl">
                       <CardHeader className="flex flex-row items-center justify-between">
                         <div>
-                          <CardTitle className="text-lg font-bold">{roleLabel} Management</CardTitle>
-                          <CardDescription>Manage your library {officeSubTab === 'library-admin' ? 'admins' : 'staff'}</CardDescription>
+                          <CardTitle className="text-lg font-bold">Library Staff Management</CardTitle>
+                          <CardDescription>Manage your library staff accounts and permissions</CardDescription>
                         </div>
                         {isAdmin && (
                           <Dialog open={isAddingStaff} onOpenChange={setIsAddingStaff}>
                             <DialogTrigger render={
-                              <Button className="rounded-xl"><Plus className="mr-2 h-4 w-4" /> Add {officeSubTab === 'library-admin' ? 'Admin' : 'Staff'}</Button>
+                              <Button className="rounded-xl"><Plus className="mr-2 h-4 w-4" /> Add Staff Member</Button>
                             } />
-                            <DialogContent className="rounded-3xl">
+                            <DialogContent className="rounded-3xl sm:max-w-[480px]">
                               <DialogHeader>
-                                <DialogTitle>Add New {officeSubTab === 'library-admin' ? 'Admin' : 'Staff'}</DialogTitle>
+                                <DialogTitle className="text-lg font-black text-slate-900">Add New Staff Member</DialogTitle>
+                                <DialogDescription className="text-xs text-slate-500 font-medium">Add a new staff member to your library.</DialogDescription>
                               </DialogHeader>
-                              <div className="grid gap-4 py-4">
-                                <div className="space-y-1.5">
-                                  <Label htmlFor="add-staff-name" className="text-xs font-bold text-slate-700">Full Name</Label>
-                                  <Input 
-                                    id="add-staff-name"
-                                    placeholder="Name" 
-                                    value={newStaff.name} 
-                                    onChange={e => {
-                                      const val = e.target.value;
-                                      setNewStaff({...newStaff, name: val});
-                                      setAddStaffNameError(validateStaffName(val));
-                                    }} 
-                                    className={addStaffNameError ? "border-red-500 rounded-xl" : "rounded-xl"}
-                                  />
-                                  {addStaffNameError && (
-                                    <p className="text-[10px] text-red-600 font-bold uppercase leading-tight mt-1">{addStaffNameError}</p>
-                                  )}
-                                </div>
+                              <div className="grid gap-3.5 py-2">
+                                <FormInput 
+                                  id="add-staff-name"
+                                  label="Full Name"
+                                  required
+                                  placeholder="e.g. John Doe" 
+                                  value={newStaff.name} 
+                                  error={addStaffNameError || undefined}
+                                  onChange={e => {
+                                    const val = e.target.value;
+                                    setNewStaff({...newStaff, name: val});
+                                    setAddStaffNameError(validateStaffName(val));
+                                  }} 
+                                />
 
-                                <div className="space-y-1.5">
-                                  <Label htmlFor="add-staff-phone" className="text-xs font-bold text-slate-700">Phone Number</Label>
-                                  <Input 
-                                    id="add-staff-phone"
-                                    placeholder="Phone Number" 
-                                    value={newStaff.phone} 
-                                    onChange={e => {
-                                      const val = e.target.value;
-                                      setNewStaff({...newStaff, phone: val});
-                                      setAddStaffPhoneError(validateStaffPhone(val));
-                                    }} 
-                                    className={addStaffPhoneError ? "border-red-500 rounded-xl" : "rounded-xl"}
-                                  />
-                                  {addStaffPhoneError && (
-                                    <p className="text-[10px] text-red-600 font-bold uppercase leading-tight mt-1">{addStaffPhoneError}</p>
-                                  )}
-                                </div>
+                                <FormInput 
+                                  id="add-staff-phone"
+                                  label="Phone Number"
+                                  required
+                                  placeholder="10-digit mobile number" 
+                                  value={newStaff.phone} 
+                                  error={addStaffPhoneError || undefined}
+                                  onChange={e => {
+                                    const val = e.target.value;
+                                    setNewStaff({...newStaff, phone: val});
+                                    setAddStaffPhoneError(validateStaffPhone(val));
+                                  }} 
+                                />
 
-                                <div className="space-y-1.5">
-                                  <Label htmlFor="add-staff-email" className="text-xs font-bold text-slate-700">Email Address</Label>
-                                  <Input 
-                                    id="add-staff-email"
-                                    placeholder="Email" 
-                                    value={newStaff.email} 
-                                    onChange={e => {
-                                      const val = e.target.value;
-                                      setNewStaff({...newStaff, email: val});
-                                      setAddStaffEmailError(validateStaffEmail(val));
-                                    }} 
-                                    className={(addStaffEmailError || staffEmailError) ? "border-red-500 rounded-xl" : "rounded-xl"}
-                                  />
-                                  {(addStaffEmailError || staffEmailError) && (
-                                    <p className="text-[10px] text-red-600 font-bold uppercase leading-tight mt-1">{addStaffEmailError || staffEmailError}</p>
-                                  )}
-                                </div>
+                                <FormInput 
+                                  id="add-staff-email"
+                                  label="Email Address"
+                                  required
+                                  placeholder="staff@example.com" 
+                                  value={newStaff.email} 
+                                  error={addStaffEmailError || staffEmailError || undefined}
+                                  onChange={e => {
+                                    const val = e.target.value;
+                                    setNewStaff({...newStaff, email: val});
+                                    setAddStaffEmailError(validateStaffEmail(val));
+                                  }} 
+                                />
                               </div>
-                              <DialogFooter>
-                                <Button onClick={handleAddStaff} disabled={isSubmitting || !!staffEmailError} className="rounded-xl flex items-center justify-center gap-1.5">
+                              <DialogFooter className="gap-2 pt-2">
+                                <Button variant="outline" onClick={() => setIsAddingStaff(false)} className="rounded-xl font-bold h-11">Cancel</Button>
+                                <Button onClick={handleAddStaff} disabled={isSubmitting || !!staffEmailError} className="rounded-xl font-bold bg-primary hover:bg-primary/90 text-white h-11 px-6 flex items-center justify-center gap-1.5 shadow-lg shadow-primary/20">
                                   {isSubmitting && <Loader2 className="h-4 w-4 animate-spin" />}
                                   {isSubmitting ? 'Submitting...' : 'Submit'}
                                 </Button>
@@ -6914,7 +7968,7 @@ export function LibraryAdminDashboard({
                                 <Badge className="w-fit text-[10px] capitalize bg-slate-100 text-slate-700 hover:bg-slate-200 border-none">{s.role.replace('library-', '')}</Badge>
                               </div>
                             ))}
-                            {filteredStaff.length === 0 && <div className="text-center p-4 text-slate-500 text-sm">No {officeSubTab === 'library-admin' ? 'admins' : 'staff'} found</div>}
+                            {filteredStaff.length === 0 && <div className="text-center p-4 text-slate-500 text-sm">No staff members found</div>}
                           </div>
                         ) : (
                           <Table>
@@ -6977,7 +8031,7 @@ export function LibraryAdminDashboard({
                                   </TableCell>
                                 </TableRow>
                               ))}
-                              {filteredStaff.length === 0 && <TableRow><TableCell colSpan={5} className="text-center py-8 text-slate-400">No {officeSubTab === 'library-admin' ? 'admins' : 'staff'} found</TableCell></TableRow>}
+                              {filteredStaff.length === 0 && <TableRow><TableCell colSpan={5} className="text-center py-8 text-slate-400">No staff members found</TableCell></TableRow>}
                             </TableBody>
                           </Table>
                         )}
@@ -7011,7 +8065,7 @@ export function LibraryAdminDashboard({
                   This will immediately revoke this staff member's access to your library. The account will remain available and can later be assigned to another library using the same email.
                 </CardDescription>
               </DialogHeader>
-              <DialogFooter className="gap-2 sm:gap-0 mt-4">
+              <DialogFooter className="gap-2 mt-4">
                 <Button 
                   variant="outline" 
                   onClick={() => setStaffToDelete(null)} 
@@ -7041,14 +8095,14 @@ export function LibraryAdminDashboard({
 
           <Dialog open={!!editingStaff} onOpenChange={(open) => !open && setEditingStaff(null)}>
             {editingStaff && (
-              <DialogContent className="rounded-3xl" key={editingStaff.uid}>
+              <DialogContent className="rounded-3xl sm:max-w-[480px]" key={editingStaff.uid}>
                 <DialogHeader>
-                  <DialogTitle>Edit Staff Member</DialogTitle>
-                  <DialogDescription>Update details for this staff member.</DialogDescription>
+                  <DialogTitle className="text-lg font-black text-slate-900">Edit Staff Member</DialogTitle>
+                  <DialogDescription className="text-xs text-slate-500 font-medium">Update details for this staff member.</DialogDescription>
                 </DialogHeader>
-                <div className="grid gap-4 py-4">
-                  <div className="grid gap-2">
-                    <Label htmlFor="edit-staff-name">Full Name</Label>
+                <div className="grid gap-3 py-2">
+                  <div className="flex flex-col gap-1.5">
+                    <Label htmlFor="edit-staff-name" className="text-[10px] font-black uppercase tracking-normal text-slate-400">Full Name <span className="text-red-500">*</span></Label>
                     <Input 
                       id="edit-staff-name"
                       value={editingStaff.name || ''} 
@@ -7057,14 +8111,14 @@ export function LibraryAdminDashboard({
                         setEditingStaff(prev => prev ? {...prev, name: val} : null);
                         setEditStaffNameError(validateStaffName(val));
                       }} 
-                      className={editStaffNameError ? "border-red-500 rounded-xl h-11" : "rounded-xl h-11"}
+                      className={cn("rounded-xl h-12 border-slate-200 focus:border-primary", editStaffNameError && "border-red-500")}
                     />
                     {editStaffNameError && (
                       <p className="text-[10px] text-red-600 font-bold uppercase leading-tight mt-1">{editStaffNameError}</p>
                     )}
                   </div>
-                  <div className="grid gap-2">
-                    <Label htmlFor="edit-staff-phone">Phone Number</Label>
+                  <div className="flex flex-col gap-1.5">
+                    <Label htmlFor="edit-staff-phone" className="text-[10px] font-black uppercase tracking-normal text-slate-400">Phone Number <span className="text-red-500">*</span></Label>
                     <Input 
                       id="edit-staff-phone"
                       value={editingStaff.phone || ''} 
@@ -7073,37 +8127,37 @@ export function LibraryAdminDashboard({
                         setEditingStaff(prev => prev ? {...prev, phone: val} : null);
                         setEditStaffPhoneError(validateStaffPhone(val));
                       }} 
-                      className={editStaffPhoneError ? "border-red-500 rounded-xl h-11" : "rounded-xl h-11"}
+                      className={cn("rounded-xl h-12 border-slate-200 focus:border-primary", editStaffPhoneError && "border-red-500")}
                     />
                     {editStaffPhoneError && (
                       <p className="text-[10px] text-red-600 font-bold uppercase leading-tight mt-1">{editStaffPhoneError}</p>
                     )}
                   </div>
-                  <div className="grid gap-2">
-                    <Label htmlFor="edit-staff-role">Role</Label>
+                  <div className="flex flex-col gap-1.5">
+                    <Label htmlFor="edit-staff-role" className="text-[10px] font-black uppercase tracking-normal text-slate-400">Role</Label>
                     <Input 
                       id="edit-staff-role"
                       value={editingStaff.role === 'library-admin' ? 'Library Admin' : 'Library Staff'} 
                       disabled 
-                      className="rounded-xl h-11 bg-slate-50 cursor-not-allowed border-slate-100 capitalize"
+                      className="rounded-xl h-12 bg-slate-50 cursor-not-allowed border-slate-200 capitalize text-slate-500"
                     />
                     <p className="text-[10px] text-slate-400 font-bold uppercase tracking-wider">Role cannot be changed during updates</p>
                   </div>
-                  <div className="grid gap-2">
-                    <Label>Email</Label>
+                  <div className="flex flex-col gap-1.5">
+                    <Label className="text-[10px] font-black uppercase tracking-normal text-slate-400">Email Address</Label>
                     <Input 
                       value={editingStaff.email || ''} 
                       disabled 
-                      className="rounded-xl h-11 bg-slate-50 cursor-not-allowed border-slate-100"
+                      className="rounded-xl h-12 bg-slate-50 cursor-not-allowed border-slate-200 text-slate-500"
                     />
                     <p className="text-[10px] text-slate-400 font-bold uppercase tracking-wider">Email cannot be changed</p>
                   </div>
                 </div>
-                <DialogFooter>
+                <DialogFooter className="gap-2 pt-2">
                   <Button 
                     variant="outline" 
                     onClick={() => setEditingStaff(null)} 
-                    className="rounded-xl h-11"
+                    className="rounded-xl font-bold h-11"
                     disabled={isSubmitting}
                   >
                     Cancel
@@ -7111,7 +8165,7 @@ export function LibraryAdminDashboard({
                   <Button 
                     onClick={handleUpdateStaff} 
                     disabled={isSubmitting} 
-                    className="rounded-xl h-11 px-8 shadow-lg shadow-primary/20"
+                    className="rounded-xl font-bold bg-primary hover:bg-primary/90 text-white h-11 px-6 shadow-lg shadow-primary/20 flex items-center justify-center gap-1.5"
                   >
                     {isSubmitting && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
                     Save Changes
@@ -7149,32 +8203,32 @@ export function LibraryAdminDashboard({
                           Send Invitation
                         </Button>
                       </DialogTrigger>
-                      <DialogContent className="max-w-md rounded-1xl">
+                      <DialogContent className="rounded-3xl sm:max-w-[480px] p-6">
                         <DialogHeader>
-                          <DialogTitle className="text-lg font-bold">Send Library Invitation</DialogTitle>
-                          <DialogDescription>
+                          <DialogTitle className="text-lg font-black text-slate-900">Send Library Invitation</DialogTitle>
+                          <DialogDescription className="text-xs text-slate-500 font-medium">
                             Generate a library-scoped invite token for students.
                           </DialogDescription>
                         </DialogHeader>
 
                         {!inviteResult ? (
-                          <div className="space-y-4 py-2">
-                            <div className="space-y-1.5">
-                              <Label className="text-xs font-bold text-slate-700">Mobile Number *</Label>
+                          <div className="space-y-3 py-2">
+                            <div className="flex flex-col gap-1.5">
+                              <Label className="text-[10px] font-black uppercase tracking-normal text-slate-400">Mobile Number <span className="text-red-500">*</span></Label>
                               <Input
                                 placeholder="10-digit mobile number"
                                 value={invitePhone}
                                 onChange={(e) => setInvitePhone(e.target.value)}
-                                className="rounded-xl border-slate-200"
+                                className="rounded-xl h-12 border-slate-200 focus:border-primary"
                               />
                             </div>
-                            <div className="space-y-1.5">
-                              <Label className="text-xs font-bold text-slate-700">Email Address *</Label>
+                            <div className="flex flex-col gap-1.5">
+                              <Label className="text-[10px] font-black uppercase tracking-normal text-slate-400">Email Address <span className="text-red-500">*</span></Label>
                               <Input
                                 placeholder="user@example.com"
                                 value={inviteEmail}
                                 onChange={(e) => setInviteEmail(e.target.value)}
-                                className="rounded-xl border-slate-200"
+                                className="rounded-xl h-12 border-slate-200 focus:border-primary"
                               />
                             </div>
 
@@ -7198,7 +8252,7 @@ export function LibraryAdminDashboard({
                             </div>
 
                             <Button
-                              className="w-full bg-blue-600 hover:bg-blue-700 text-white rounded-xl font-bold h-10"
+                              className="w-full rounded-xl font-bold h-12 bg-primary hover:bg-primary/90 text-white shadow-lg shadow-primary/20 mt-2"
                               onClick={async () => {
                                 if (!invitePhone || !inviteEmail) {
                                   toast.error('Mobile number and Email required');
@@ -7243,7 +8297,7 @@ export function LibraryAdminDashboard({
                             </div>
 
                             <div className="space-y-2">
-                              <Label className="text-xs font-bold text-slate-700">Invite Link</Label>
+                              <Label className="text-[10px] font-black uppercase tracking-wider text-slate-400">Invite Link</Label>
                               <div className="flex gap-2">
                                 <Input
                                   readOnly
@@ -7418,7 +8472,7 @@ export function LibraryAdminDashboard({
         )}
 
         <TabsContent value="access_links" className="space-y-6">
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
             <Card className="rounded-1xl border-none shadow-sm overflow-hidden bg-white">
               <CardHeader className="pb-2 border-b border-slate-50 bg-slate-50/30">
                 <div className="flex items-center justify-between">
@@ -7461,10 +8515,6 @@ export function LibraryAdminDashboard({
                         <Copy size={16} />
                       </Button>
                     </div>
-                    <Button className="w-full h-11 rounded-xl font-bold flex items-center justify-center gap-2" onClick={() => window.open(`/s/${library?.slug || library?.code}`, '_blank')}>
-                      <ExternalLink size={18} />
-                      Open Student Portal
-                    </Button>
                   </div>
                 </div>
               </CardContent>
@@ -7512,10 +8562,6 @@ export function LibraryAdminDashboard({
                         <Copy size={16} />
                       </Button>
                     </div>
-                    <Button variant="outline" className="w-full h-11 rounded-xl font-bold flex items-center justify-center gap-2" onClick={() => window.open(`/a/${library?.slug || library?.code}`, '_blank')}>
-                      <ExternalLink size={18} />
-                      Open Admin Portal
-                    </Button>
                   </div>
                 </div>
               </CardContent>
@@ -7563,395 +8609,417 @@ export function LibraryAdminDashboard({
                         <Copy size={16} />
                       </Button>
                     </div>
-                    <Button variant="secondary" className="w-full h-11 rounded-xl font-bold flex items-center justify-center gap-2" onClick={() => window.open(`/inquiry/${library?.id}`, '_blank')}>
-                      <ExternalLink size={18} />
-                      Open Inquiry Form
-                    </Button>
                   </div>
                 </div>
               </CardContent>
-            </Card>
-
-            <Card className="rounded-1xl border-none shadow-sm overflow-hidden bg-white flex flex-col justify-center p-8 bg-slate-50/50 border border-dashed border-slate-200">
-              <div className="text-center space-y-4">
-                <div className="mx-auto w-16 h-16 bg-white rounded-1xl shadow-sm flex items-center justify-center text-primary">
-                  <QrCode size={32} />
-                </div>
-                <div>
-                  <h3 className="font-black text-lg">Print QR Labels</h3>
-                  <p className="text-slate-500 text-sm">Download high-quality QR codes to print and display at your library entrance.</p>
-                </div>
-                <Button variant="outline" className="rounded-xl font-bold w-full" onClick={() => window.print()}>
-                  <Download size={18} className="mr-2" />
-                  Print QR Codes
-                </Button>
-              </div>
             </Card>
           </div>
         </TabsContent>
 
         <TabsContent value="settings" className="space-y-6">
-          <Card className="border-none shadow-xl">
-            <CardHeader>
-              <CardTitle className="flex items-center gap-2">
-                <SettingsIcon className="h-5 w-5 text-primary" />
+          {/* Header row with Title and Save Button */}
+          <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 pb-4 border-b border-slate-100">
+            <div>
+              <h2 className="text-xl sm:text-2xl font-black text-slate-900 tracking-tight flex items-center gap-2">
+                <SettingsIcon className="h-6 w-6 text-primary" />
                 Library Settings
-              </CardTitle>
-              <CardDescription>Manage your library's profile and preferences</CardDescription>
-            </CardHeader>
-            <CardContent className="space-y-6">
-              <div className="grid gap-8 grid-cols-1 lg:grid-cols-2">
-                <div className="space-y-4">
-                  <div className="flex flex-col gap-1.5">
-                    <Label htmlFor="libName" className="text-[10px] font-black uppercase tracking-normal text-slate-400">Library Name</Label>
-                    <Input 
-                      id="libName" 
-                      value={library?.name} 
-                      disabled 
-                      className="bg-slate-50 cursor-not-allowed border-slate-100 rounded-xl h-12"
-                    />
-                    <p className="text-[10px] text-slate-400 font-bold uppercase tracking-wider mt-1">Managed by Super Admin</p>
+              </h2>
+              <p className="text-xs sm:text-sm text-slate-500 font-semibold mt-1">Manage your library's profile and preferences</p>
+            </div>
+            
+            {(user.role === 'library-admin' || user.role === 'library-staff') && (
+              <Button 
+                className="w-full sm:w-auto rounded-xl bg-primary hover:bg-primary/90 shadow-lg shadow-primary/20 hover:shadow-primary/30 transition-all font-bold h-11 px-8 text-sm shrink-0 flex items-center justify-center gap-1.5"
+                disabled={saving}
+                onClick={async () => {
+                  const errors: Record<string, string> = {};
+                  if (library.gstNumber && !validateGST(library.gstNumber)) {
+                    errors.gstNumber = 'Invalid GST format';
+                  }
+                  if (library.ownerPhone && !validatePhone(library.ownerPhone)) {
+                    errors.ownerPhone = 'Invalid phone number';
+                  }
+                  
+                  if (Object.keys(errors).length > 0) {
+                    setFormErrors(errors);
+                    toast.error('Please fix the errors before saving');
+                    return;
+                  }
+
+                  setSaving(true);
+                  try {
+                    const { id, ...data } = library;
+                    await updateDoc(doc(db, 'libraries', id), data);
+                    setFormErrors({});
+                    if (logoChanged) {
+                      toast.success('Logo updated successfully');
+                      setLogoChanged(false);
+                    } else {
+                      toast.success('Library settings updated');
+                    }
+                  } catch (e) {
+                    toast.error('Failed to update settings');
+                  } finally {
+                    setSaving(false);
+                  }
+                }}
+              >
+                {saving ? (
+                  <>
+                    <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                    Saving...
+                  </>
+                ) : (
+                  <>
+                    <Save className="h-4 w-4 mr-1.5" />
+                    Save Library Settings
+                  </>
+                )}
+              </Button>
+            )}
+          </div>
+
+          {/* 2-Column layout for Settings */}
+          <div className={cn("grid grid-cols-1 gap-6 items-stretch", user.role === 'library-admin' ? "md:grid-cols-2" : "w-full")}>
+            
+            {/* Left Column: Library Management */}
+            <Card className="border border-slate-100 shadow-sm flex flex-col justify-between overflow-hidden">
+              <CardHeader className="pb-4 border-b border-slate-50 bg-slate-50/30">
+                <div className="flex items-center gap-3">
+                  <div className="p-2 bg-primary/10 rounded-xl shrink-0">
+                    <Building2 className="h-5 w-5 text-primary" />
                   </div>
+                  <div>
+                    <CardTitle className="text-base font-bold text-slate-800">Library Management</CardTitle>
+                    <CardDescription className="text-xs text-slate-500">Update your library details and contact information.</CardDescription>
+                  </div>
+                </div>
+              </CardHeader>
+              
+              <CardContent className="space-y-4 pt-5 flex-1">
+                <div className="flex flex-col gap-1.5">
+                  <Label htmlFor="libName" className="text-[10px] font-black uppercase tracking-normal text-slate-400">Library Name *</Label>
+                  <Input 
+                    id="libName" 
+                    value={library?.name || ''} 
+                    disabled 
+                    className="bg-slate-50 cursor-not-allowed border-slate-100 rounded-xl h-11 font-medium"
+                  />
+                </div>
+
+                <div className="flex flex-col gap-1.5">
+                  <Label htmlFor="libManagedBy" className="text-[10px] font-black uppercase tracking-normal text-slate-400">Managed By / Super Admin</Label>
+                  <Input 
+                    id="libManagedBy" 
+                    value={library?.ownerName || 'Codingnest Admin'} 
+                    disabled 
+                    className="bg-slate-50 cursor-not-allowed border-slate-100 rounded-xl h-11 font-medium"
+                  />
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                   <div className="flex flex-col gap-1.5">
                     <Label htmlFor="libPhone" className={cn("text-[10px] font-black uppercase tracking-normal", formErrors.ownerPhone ? "text-red-500" : "text-slate-400")}>Contact Phone <span className="text-red-500">*</span></Label>
                     <Input 
                       id="libPhone" 
                       value={library.ownerPhone || ''} 
-                      className={cn("rounded-xl h-12 border-slate-200 focus:border-primary font-medium", formErrors.ownerPhone && "border-red-500 focus-visible:ring-red-500")}
+                      className={cn("rounded-xl h-11 border-slate-200 focus:border-primary font-medium", formErrors.ownerPhone && "border-red-500 focus-visible:ring-red-500")}
                       onChange={(e) => setLibrary({...library, ownerPhone: normalizePhone(e.target.value)})}
                     />
                     {formErrors.ownerPhone && (
                       <p className="text-[10px] font-bold text-red-500 mt-1">{formErrors.ownerPhone}</p>
                     )}
                   </div>
+
                   <div className="flex flex-col gap-1.5">
                     <Label htmlFor="libGST" className={cn("text-[10px] font-black uppercase tracking-normal", formErrors.gstNumber ? "text-red-500" : "text-slate-400")}>GST Number (Optional)</Label>
                     <Input 
                       id="libGST" 
                       placeholder="Enter GST Number"
-                      className={cn("rounded-xl h-12 border-slate-200 focus:border-primary font-mono", formErrors.gstNumber && "border-red-500 focus-visible:ring-red-500")}
+                      className={cn("rounded-xl h-11 border-slate-200 focus:border-primary font-mono", formErrors.gstNumber && "border-red-500 focus-visible:ring-red-500")}
                       value={library.gstNumber || ''} 
                       onChange={(e) => {
                         const val = e.target.value.toUpperCase();
                         setLibrary({...library, gstNumber: val});
                       }}
                     />
-                    {formErrors.gstNumber && <p className="text-[10px] font-bold text-red-500">{formErrors.gstNumber}</p>}
-                    {!formErrors.gstNumber && <p className="text-[10px] text-slate-400 uppercase font-bold tracking-tight mt-1">Format: 22AAAAA0000A1Z5</p>}
-                  </div>
-                  
-                  <div className="grid gap-2">
-                    <Label>Library Logo</Label>
-                    <div 
-                      className={cn(
-                        "border border-dashed rounded-1xl p-4 flex flex-col items-center justify-center gap-2 transition-all",
-                        dragActive ? "border-primary bg-primary/5" : "border-slate-200 hover:border-slate-300",
-                        logoError ? "border-red-500 bg-red-50/10" : ""
-                      )}
-                      onDragEnter={(e) => { e.preventDefault(); e.stopPropagation(); setDragActive(true); }}
-                      onDragOver={(e) => { e.preventDefault(); e.stopPropagation(); setDragActive(true); }}
-                      onDragLeave={(e) => { e.preventDefault(); e.stopPropagation(); setDragActive(false); }}
-                      onDrop={(e) => {
-                        e.preventDefault();
-                        e.stopPropagation();
-                        setDragActive(false);
-                        const file = e.dataTransfer.files?.[0];
-                        if (file) {
-                          setLogoError(null);
-                          if (!file.type.startsWith('image/')) {
-                            setLogoError('Only image files are allowed.');
-                            toast.error('Only image files are allowed.');
-                            return;
-                          }
-                          if (file.size > 1024 * 1024) {
-                            setLogoError('Image size exceeds 1MB limit.');
-                            toast.error('Image size exceeds 1MB limit.');
-                            return;
-                          }
-                          const reader = new FileReader();
-                          reader.onloadend = () => {
-                            setLibrary({
-                              ...library,
-                              branding: {
-                                ...library.branding,
-                                logoUrl: reader.result as string,
-                                primaryColor: library.branding?.primaryColor || '#000000',
-                                backgroundColorAccent: library.branding?.backgroundColorAccent || '#ffffff',
-                                textColor: library.branding?.textColor || '#000000',
-                                enableCustomTheme: library.branding?.enableCustomTheme || false
-                              }
-                            });
-                            setLogoChanged(true);
-                            toast.info('Logo preview loaded. Click "Save Library Settings" below to apply.');
-                          };
-                          reader.readAsDataURL(file);
-                        }
-                      }}
-                    >
-                      <div className="flex items-center gap-4 w-full">
-                        <div className="h-[65px] w-[65px] rounded-xl border border-slate-200 overflow-hidden flex items-center justify-center bg-slate-50 shrink-0">
-                          {library.branding?.logoUrl ? (
-                            <img src={library.branding.logoUrl} alt="Library Logo" className="max-h-[65px] max-w-[65px] object-contain rounded-lg" />
-                          ) : (
-                            <Building2 className="h-6 w-6 text-slate-300" />
-                          )}
-                        </div>
-                        <div className="flex-1 space-y-1">
-                          <label className="text-xs font-bold text-slate-600 block cursor-pointer hover:text-primary">
-                            <span>Drag & drop logo here, or <span className="text-primary underline">browse file</span></span>
-                            <input
-                              type="file"
-                              accept="image/*"
-                              className="hidden"
-                              onChange={(e) => {
-                                const file = e.target.files?.[0];
-                                if (file) {
-                                  setLogoError(null);
-                                  if (!file.type.startsWith('image/')) {
-                                    setLogoError('Only image files are allowed.');
-                                    toast.error('Only image files are allowed.');
-                                    return;
-                                  }
-                                  if (file.size > 1024 * 1024) {
-                                    setLogoError('Image size exceeds 1MB limit.');
-                                    toast.error('Image size exceeds 1MB limit.');
-                                    return;
-                                  }
-                                  const reader = new FileReader();
-                                  reader.onloadend = () => {
-                                    setLibrary({
-                                      ...library,
-                                      branding: {
-                                        ...library.branding,
-                                        logoUrl: reader.result as string,
-                                        primaryColor: library.branding?.primaryColor || '#000000',
-                                        backgroundColorAccent: library.branding?.backgroundColorAccent || '#ffffff',
-                                        textColor: library.branding?.textColor || '#000000',
-                                        enableCustomTheme: library.branding?.enableCustomTheme || false
-                                      }
-                                    });
-                                    setLogoChanged(true);
-                                    toast.info('Logo preview loaded. Click "Save Library Settings" below to apply.');
-                                  };
-                                  reader.readAsDataURL(file);
-                                }
-                              }}
-                            />
-                          </label>
-                          <p className="text-[10px] text-slate-400">Max size: 1MB. Max display size: 65x65px (PNG, JPG).</p>
-                        </div>
-                        {library.branding?.logoUrl && (
-                          <Button
-                            variant="ghost"
-                            size="icon"
-                            type="button"
-                            onClick={() => {
-                              setLibrary({ ...library, branding: { ...library.branding!, logoUrl: '' } });
-                              setLogoChanged(true);
-                              toast.info('Logo removed from preview. Click "Save Library Settings" below to apply.');
-                            }}
-                            className="h-8 w-8 rounded-xl text-red-500 hover:bg-red-50 hover:text-red-600"
-                          >
-                            <Trash2 className="h-4 w-4" />
-                          </Button>
-                        )}
-                      </div>
-                      {logoError && (
-                        <p className="text-[10px] font-bold text-red-500 w-full mt-1 text-left">{logoError}</p>
-                      )}
-                    </div>
-                  </div>
-
+                    {formErrors.gstNumber && <p className="text-[10px] font-bold text-red-500 mt-1">{formErrors.gstNumber}</p>}
+                    {!formErrors.gstNumber && <p className="text-[9px] text-slate-400 uppercase font-bold tracking-tight mt-1">Format: 22AAAAA0000A1Z5</p>}
                   </div>
                 </div>
-                <div className="space-y-4">
-                  {user.role === 'library-admin' && (
-                    <div className="bg-slate-50 p-6 rounded-1xl border border-slate-100 flex flex-col justify-between">
-                      <div>
-                        <div className="flex items-center gap-3 mb-4">
-                          <div className="p-2 bg-primary/10 rounded-xl">
-                            <CreditCard className="h-5 w-5 text-primary" />
-                          </div>
-                          <h3 className="font-bold text-slate-800">Payment Configuration</h3>
-                        </div>
-                        <p className="text-[10px] text-slate-500 mb-4 uppercase tracking-wider font-bold">
-                          Allow students to pay directly via UPI.
-                        </p>
-                        <div className="grid gap-4">
-                          <div className="flex flex-col gap-1.5">
-                            <Label htmlFor="paymentMode" className="text-[10px] font-black uppercase tracking-normal text-slate-400">Payment Mode <span className="text-red-500">*</span></Label>
-                            <Select 
-                              value={library.paymentMode || 'manual'} 
-                              onValueChange={(v: any) => setLibrary({...library, paymentMode: v})}
-                            >
-                              <SelectTrigger className="rounded-xl h-12 border-slate-200 focus:border-primary font-medium">
-                                <SelectValue placeholder="Select Payment Mode" />
-                              </SelectTrigger>
-                              <SelectContent className="rounded-xl">
-                                <SelectItem value="manual">Manual (Admin marks paid)</SelectItem>
-                                <SelectItem value="automatic">Automatic (Payment Gateway)</SelectItem>
-                                <SelectItem value="both">Both (Manual & Automatic)</SelectItem>
-                              </SelectContent>
-                            </Select>
-                            <p className="text-[10px] text-slate-400 font-bold uppercase tracking-wider">
-                              Choose how you want to collect student payments.
-                            </p>
-                          </div>
-                          
-                          <div className="space-y-4 pt-2 border-t border-slate-100">
-                            <div className="flex items-center justify-between mb-1">
-                               <div className="flex items-center gap-2">
-                                 <ShieldCheck className="h-4 w-4 text-primary" />
-                                 <span className="text-xs font-bold text-slate-700 uppercase tracking-wider">Razorpay Gateway Configuration</span>
-                               </div>
-                               {(library.paymentMode === 'automatic' || library.paymentMode === 'both') ? (
-                                 <Badge className="bg-success/10 text-success border-none text-[8px] uppercase">Active</Badge>
-                               ) : (
-                                 <Badge variant="outline" className="text-[8px] uppercase opacity-50">Inactive</Badge>
-                               )}
-                            </div>
-                            <div className="flex flex-col gap-1.5">
-                              <Label htmlFor="razorpayKeyId" className="text-[10px] font-black uppercase tracking-normal text-slate-400">Razorpay Key ID</Label>
-                              <Input 
-                                id="razorpayKeyId" 
-                                placeholder="rzp_live_..."
-                                value={library.razorpayKeyId || ''} 
-                                className="rounded-xl h-12 border-slate-200 focus:border-primary font-mono text-sm"
-                                onChange={(e) => setLibrary({...library, razorpayKeyId: e.target.value})}
-                              />
-                            </div>
-                            <div className="flex flex-col gap-1.5">
-                              <Label htmlFor="razorpayKeySecret" className="text-[10px] font-black uppercase tracking-normal text-slate-400">Razorpay Key Secret</Label>
-                              <Input 
-                                id="razorpayKeySecret" 
-                                type="password"
-                                placeholder="••••••••••••••••"
-                                value={library.razorpayKeySecret || ''} 
-                                className="rounded-xl h-12 border-slate-200 focus:border-primary font-mono text-sm"
-                                onChange={(e) => setLibrary({...library, razorpayKeySecret: e.target.value})}
-                              />
-                            </div>
-                            <p className="text-[10px] text-slate-400 italic">
-                              Enter your Razorpay live credentials to enable automatic payment confirmation.
-                            </p>
-                          </div>
-
-                          <div className="flex flex-col gap-1.5 pt-2 border-t border-slate-100">
-                            <Label htmlFor="upiId" className="text-[10px] font-black uppercase tracking-normal text-slate-400">UPI ID (for Manual/Scanner)</Label>
-                            <Input 
-                              id="upiId" 
-                              placeholder="e.g. library@okbank"
-                              value={library.upiId || ''} 
-                              className="rounded-xl h-12 border-slate-200 focus:border-primary font-medium"
-                              onChange={(e) => setLibrary({...library, upiId: e.target.value})}
-                            />
-                          </div>
-                          <div className="flex flex-col gap-1.5">
-                            <Label htmlFor="paymentAccountName" className="text-[10px] font-black uppercase tracking-normal text-slate-400">Payee Name</Label>
-                            <Input 
-                              id="paymentAccountName" 
-                              placeholder="Registered Name on UPI"
-                              value={library.paymentAccountName || ''} 
-                              className="rounded-xl h-12 border-slate-200 focus:border-primary font-medium"
-                              onChange={(e) => setLibrary({...library, paymentAccountName: e.target.value})}
-                            />
-                          </div>
-                        </div>
-                      </div>
-                    </div>
-                  )}
-                  {user.role === 'super-admin' && (
-                    <div className="bg-card p-6 rounded-1xl border border-border flex flex-col justify-between">
-                      <div>
-                        <div className="flex items-center gap-3 mb-4">
-                          <div className="p-2 bg-muted rounded-xl">
-                            <AlertTriangle className="h-5 w-5 text-primary" />
-                          </div>
-                          <h3 className="font-bold text-red-900">Danger Zone</h3>
-                        </div>
-                        <p className="text-sm text-red-700/70 mb-6 leading-relaxed">
-                          These actions are irreversible. Please proceed with extreme caution.
-                        </p>
-                      </div>
-                      <div className="flex items-center justify-between p-4 bg-white rounded-xl border border-red-100">
-                         <div>
-                           <p className="text-sm font-bold text-slate-900">Delete Library Data</p>
-                           <p className="text-[10px] text-slate-500">Wipe all students and logs</p>
-                         </div>
-                         <Button variant="destructive" size="sm" className="rounded-lg h-8 px-4 opacity-50 cursor-not-allowed" disabled>
-                           Locked
-                         </Button>
-                      </div>
-                    </div>
-                  )}
-                  <div className="bg-slate-50 p-6 rounded-1xl border border-slate-100 flex flex-col justify-between">
-                    <div>
-                      <div className="flex items-center gap-3 mb-4">
-                        <div className="p-2 bg-primary/10 rounded-xl">
-                          <ShieldCheck className="h-5 w-5 text-primary" />
-                        </div>
-                        <h3 className="font-bold text-slate-800">Account Compliance</h3>
-                      </div>
-                      <p className="text-sm text-slate-500 mb-6 leading-relaxed">
-                        Ensure your library details and GST information are up to date for accurate billing and tax compliance. These details will be used in your monthly invoices.
-                      </p>
-                    </div>
-                  </div>
-                </div>
-              
-              <div className="flex items-center justify-end border-t border-slate-100 pt-6 mt-6">
-                {(user.role === 'library-admin' || user.role === 'library-staff') && (
-                  <Button 
-                    className="w-full sm:w-auto rounded-xl bg-primary hover:bg-primary/90 shadow-lg shadow-primary/20 hover:shadow-primary/30 transition-all font-bold h-12 px-10 text-sm"
-                    disabled={saving}
-                    onClick={async () => {
-                      const errors: Record<string, string> = {};
-                      if (library.gstNumber && !validateGST(library.gstNumber)) {
-                        errors.gstNumber = 'Invalid GST format';
-                      }
-                      if (library.ownerPhone && !validatePhone(library.ownerPhone)) {
-                        errors.ownerPhone = 'Invalid phone number';
-                      }
-                      
-                      if (Object.keys(errors).length > 0) {
-                        setFormErrors(errors);
-                        toast.error('Please fix the errors before saving');
-                        return;
-                      }
-
-                      setSaving(true);
-                      try {
-                        const { id, ...data } = library;
-                        await updateDoc(doc(db, 'libraries', id), data);
-                        setFormErrors({});
-                        if (logoChanged) {
-                          toast.success('Logo updated successfully');
-                          setLogoChanged(false);
-                        } else {
-                          toast.success('Library settings updated');
+                
+                <div className="grid gap-2 pt-2">
+                  <Label className="text-xs font-bold text-slate-700">Library Logo</Label>
+                  <div 
+                    className={cn(
+                      "border border-dashed rounded-xl p-4 flex flex-col items-center justify-center gap-2 transition-all bg-slate-50/30",
+                      dragActive ? "border-primary bg-primary/5" : "border-slate-200 hover:border-slate-300",
+                      logoError ? "border-red-500 bg-red-50/10" : ""
+                    )}
+                    onDragEnter={(e) => { e.preventDefault(); e.stopPropagation(); setDragActive(true); }}
+                    onDragOver={(e) => { e.preventDefault(); e.stopPropagation(); setDragActive(true); }}
+                    onDragLeave={(e) => { e.preventDefault(); e.stopPropagation(); setDragActive(false); }}
+                    onDrop={(e) => {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      setDragActive(false);
+                      const file = e.dataTransfer.files?.[0];
+                      if (file) {
+                        setLogoError(null);
+                        if (!file.type.startsWith('image/')) {
+                          setLogoError('Only image files are allowed.');
+                          toast.error('Only image files are allowed.');
+                          return;
                         }
-                      } catch (e) {
-                        toast.error('Failed to update settings');
-                      } finally {
-                        setSaving(false);
+                        if (file.size > 1024 * 1024) {
+                          setLogoError('Image size exceeds 1MB limit.');
+                          toast.error('Image size exceeds 1MB limit.');
+                          return;
+                        }
+                        const reader = new FileReader();
+                        reader.onloadend = () => {
+                          setLibrary({
+                            ...library,
+                            branding: {
+                              ...library.branding,
+                              logoUrl: reader.result as string,
+                              primaryColor: library.branding?.primaryColor || '#000000',
+                              backgroundColorAccent: library.branding?.backgroundColorAccent || '#ffffff',
+                              textColor: library.branding?.textColor || '#000000',
+                              enableCustomTheme: library.branding?.enableCustomTheme || false
+                            }
+                          });
+                          setLogoChanged(true);
+                          toast.info('Logo preview loaded. Click "Save Library Settings" below to apply.');
+                        };
+                        reader.readAsDataURL(file);
                       }
                     }}
                   >
-                    {saving ? (
-                      <>
-                        <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-                        Saving...
-                      </>
-                    ) : (
-                      'Save Library Settings'
+                    <div className="flex items-center gap-4 w-full">
+                      <div className="h-[65px] w-[65px] rounded-xl border border-slate-200 overflow-hidden flex items-center justify-center bg-slate-50 shrink-0 shadow-inner">
+                        {library.branding?.logoUrl ? (
+                          <img src={library.branding.logoUrl} alt="Library Logo" className="max-h-[65px] max-w-[65px] object-contain rounded-lg" />
+                        ) : (
+                          <Building2 className="h-6 w-6 text-slate-300" />
+                        )}
+                      </div>
+                      <div className="flex-1 space-y-1">
+                        <label className="text-xs font-bold text-slate-600 block cursor-pointer hover:text-primary">
+                          <span>Drag & drop logo here, or <span className="text-primary underline">browse file</span></span>
+                          <input
+                            type="file"
+                            accept="image/*"
+                            className="hidden"
+                            onChange={(e) => {
+                              const file = e.target.files?.[0];
+                              if (file) {
+                                setLogoError(null);
+                                if (!file.type.startsWith('image/')) {
+                                  setLogoError('Only image files are allowed.');
+                                  toast.error('Only image files are allowed.');
+                                  return;
+                                }
+                                if (file.size > 1024 * 1024) {
+                                  setLogoError('Image size exceeds 1MB limit.');
+                                  toast.error('Image size exceeds 1MB limit.');
+                                  return;
+                                }
+                                const reader = new FileReader();
+                                reader.onloadend = () => {
+                                  setLibrary({
+                                    ...library,
+                                    branding: {
+                                      ...library.branding,
+                                      logoUrl: reader.result as string,
+                                      primaryColor: library.branding?.primaryColor || '#000000',
+                                      backgroundColorAccent: library.branding?.backgroundColorAccent || '#ffffff',
+                                      textColor: library.branding?.textColor || '#000000',
+                                      enableCustomTheme: library.branding?.enableCustomTheme || false
+                                    }
+                                  });
+                                  setLogoChanged(true);
+                                  toast.info('Logo preview loaded. Click "Save Library Settings" below to apply.');
+                                };
+                                reader.readAsDataURL(file);
+                              }
+                            }}
+                          />
+                        </label>
+                        <p className="text-[10px] text-slate-400">Max size: 1MB. Max display size: 65x65px (PNG, JPG).</p>
+                      </div>
+                      {library.branding?.logoUrl && (
+                        <Button
+                          variant="ghost"
+                          size="icon"
+                          type="button"
+                          onClick={() => {
+                            setLibrary({ ...library, branding: { ...library.branding!, logoUrl: '' } });
+                            setLogoChanged(true);
+                            toast.info('Logo removed from preview. Click "Save Library Settings" below to apply.');
+                          }}
+                          className="h-8 w-8 rounded-xl text-red-500 hover:bg-red-50 hover:text-red-600 shrink-0"
+                        >
+                          <Trash2 className="h-4 w-4" />
+                        </Button>
+                      )}
+                    </div>
+                    {logoError && (
+                      <p className="text-[10px] font-bold text-red-500 w-full mt-1 text-left">{logoError}</p>
                     )}
-                  </Button>
-                )}
+                  </div>
+                </div>
+              </CardContent>
+            </Card>
+
+            {/* Right Column: Payment Configuration */}
+            {user.role === 'library-admin' && (
+              <Card className="border border-slate-100 shadow-sm flex flex-col justify-between overflow-hidden">
+                <CardHeader className="pb-4 border-b border-slate-50 bg-slate-50/30">
+                  <div className="flex items-center gap-3">
+                    <div className="p-2 bg-primary/10 rounded-xl shrink-0">
+                      <CreditCard className="h-5 w-5 text-primary" />
+                    </div>
+                    <div>
+                      <CardTitle className="text-base font-bold text-slate-800">Payment Configuration</CardTitle>
+                      <CardDescription className="text-xs text-slate-500">Configure how you want to collect student payments.</CardDescription>
+                    </div>
+                  </div>
+                </CardHeader>
+
+                <CardContent className="space-y-4 pt-5 flex-1">
+                  <div className="flex flex-col gap-1.5">
+                    <Label htmlFor="paymentMode" className="text-[10px] font-black uppercase tracking-normal text-slate-400">Payment Mode *</Label>
+                    <Select 
+                      value={library.paymentMode || 'manual'} 
+                      onValueChange={(v: any) => setLibrary({...library, paymentMode: v})}
+                    >
+                      <SelectTrigger className="rounded-xl h-11 border-slate-200 focus:border-primary font-medium bg-white">
+                        <SelectValue placeholder="Select Payment Mode" />
+                      </SelectTrigger>
+                      <SelectContent className="rounded-xl">
+                        <SelectItem value="manual">Manual (Admin marks paid)</SelectItem>
+                        <SelectItem value="automatic">Automatic (Payment Gateway)</SelectItem>
+                        <SelectItem value="both">Both (Manual & Automatic)</SelectItem>
+                      </SelectContent>
+                    </Select>
+                  </div>
+                  
+                  {/* Razorpay Configuration block */}
+                  <div className="space-y-3 pt-3 border-t border-slate-100">
+                    <div className="flex items-center justify-between">
+                       <div className="flex items-center gap-1.5">
+                         <ShieldCheck className="h-4 w-4 text-primary shrink-0" />
+                         <span className="text-[10px] font-black text-slate-500 uppercase tracking-wider">Razorpay Gateway Configuration</span>
+                       </div>
+                       {(library.paymentMode === 'automatic' || library.paymentMode === 'both') ? (
+                         <Badge className="bg-emerald-50 text-emerald-700 border border-emerald-200 text-[8px] uppercase font-bold py-0.5 px-1.5 rounded-md shrink-0">Active</Badge>
+                       ) : (
+                         <Badge variant="outline" className="text-[8px] uppercase opacity-50 font-bold py-0.5 px-1.5 rounded-md shrink-0">Inactive</Badge>
+                       )}
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div className="flex flex-col gap-1.5">
+                        <Label htmlFor="razorpayKeyId" className="text-[10px] font-black uppercase tracking-normal text-slate-400">Razorpay Key ID</Label>
+                        <Input 
+                          id="razorpayKeyId" 
+                          placeholder="rzp_live_..."
+                          value={library.razorpayKeyId || ''} 
+                          className="rounded-xl h-11 border-slate-200 focus:border-primary font-mono text-xs"
+                          onChange={(e) => setLibrary({...library, razorpayKeyId: e.target.value})}
+                        />
+                      </div>
+                      <div className="flex flex-col gap-1.5">
+                        <Label htmlFor="razorpayKeySecret" className="text-[10px] font-black uppercase tracking-normal text-slate-400">Razorpay Key Secret</Label>
+                        <Input 
+                          id="razorpayKeySecret" 
+                          type="password"
+                          placeholder="••••••••••••••••"
+                          value={library.razorpayKeySecret || ''} 
+                          className="rounded-xl h-11 border-slate-200 focus:border-primary font-mono text-xs"
+                          onChange={(e) => setLibrary({...library, razorpayKeySecret: e.target.value})}
+                        />
+                      </div>
+                    </div>
+                    <p className="text-[10px] text-slate-400 italic leading-snug">
+                      Enter your Razorpay live credentials to enable automatic payment confirmation.
+                    </p>
+                  </div>
+
+                  {/* UPI Settings block */}
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-3 border-t border-slate-100">
+                    <div className="flex flex-col gap-1.5">
+                      <Label htmlFor="upiId" className="text-[10px] font-black uppercase tracking-normal text-slate-400">UPI ID (for Manual/Scanner)</Label>
+                      <Input 
+                        id="upiId" 
+                        placeholder="e.g. library@okbank"
+                        value={library.upiId || ''} 
+                        className="rounded-xl h-11 border-slate-200 focus:border-primary font-medium"
+                        onChange={(e) => setLibrary({...library, upiId: e.target.value})}
+                      />
+                    </div>
+                    <div className="flex flex-col gap-1.5">
+                      <Label htmlFor="paymentAccountName" className="text-[10px] font-black uppercase tracking-normal text-slate-400">Payee Name</Label>
+                      <Input 
+                        id="paymentAccountName" 
+                        placeholder="Registered Name on UPI"
+                        value={library.paymentAccountName || ''} 
+                        className="rounded-xl h-11 border-slate-200 focus:border-primary font-medium"
+                        onChange={(e) => setLibrary({...library, paymentAccountName: e.target.value})}
+                      />
+                    </div>
+                  </div>
+                </CardContent>
+              </Card>
+            )}
+
+          </div>
+
+          {/* Account Compliance card displayed full width below */}
+          <Card className="border border-slate-100 shadow-sm overflow-hidden">
+            <CardContent className="p-5 sm:p-6 bg-slate-50/50">
+              <div className="flex flex-col sm:flex-row sm:items-center gap-4">
+                <div className="p-3 bg-primary/10 rounded-xl shrink-0 self-start sm:self-auto">
+                  <ShieldCheck className="h-6 w-6 text-primary" />
+                </div>
+                <div className="space-y-1">
+                  <h3 className="font-bold text-slate-800 text-sm sm:text-base">Account Compliance</h3>
+                  <p className="text-xs sm:text-sm text-slate-500 leading-relaxed">
+                    Ensure your library details and GST information are up to date for accurate billing and tax compliance. These details will be used in your monthly invoices.
+                  </p>
+                </div>
               </div>
             </CardContent>
           </Card>
+
+          {/* Danger Zone */}
+          {user.role === 'super-admin' && (
+            <Card className="border border-red-100 shadow-sm overflow-hidden">
+              <CardContent className="p-6">
+                <div className="flex items-center gap-3 mb-4">
+                  <div className="p-2 bg-red-50 text-red-600 rounded-xl">
+                    <AlertTriangle className="h-5 w-5" />
+                  </div>
+                  <h3 className="font-bold text-red-900">Danger Zone</h3>
+                </div>
+                <p className="text-sm text-red-700/70 mb-6 leading-relaxed">
+                  These actions are irreversible. Please proceed with extreme caution.
+                </p>
+                <div className="flex items-center justify-between p-4 bg-white rounded-xl border border-red-100 max-w-md">
+                   <div>
+                     <p className="text-sm font-bold text-slate-900">Delete Library Data</p>
+                     <p className="text-[10px] text-slate-500">Wipe all students and logs</p>
+                   </div>
+                   <Button variant="destructive" size="sm" className="rounded-lg h-8 px-4 opacity-50 cursor-not-allowed" disabled>
+                     Locked
+                   </Button>
+                </div>
+              </CardContent>
+            </Card>
+          )}
         </TabsContent>
-          </Tabs>
+      </Tabs>
         </TabsContent>
       </Tabs>
 
@@ -8034,7 +9102,7 @@ export function LibraryAdminDashboard({
 
                   <div className="space-y-4 px-2">
                     <div className="space-y-2">
-                      <Label htmlFor="invoiceTxId" className="text-xs font-bold text-slate-700">Transaction ID / UTR Number</Label>
+                      <Label htmlFor="invoiceTxId" className="text-[10px] font-black uppercase tracking-wider text-slate-400">Transaction ID / UTR Number</Label>
                       <Input 
                         id="invoiceTxId"
                         placeholder="e.g. 123456789012"
@@ -8044,7 +9112,7 @@ export function LibraryAdminDashboard({
                       />
                     </div>
                     <div className="space-y-2">
-                      <Label htmlFor="invoiceScreenshot" className="text-xs font-bold text-slate-700">Payment Screenshot (Optional if ID provided)</Label>
+                      <Label htmlFor="invoiceScreenshot" className="text-[10px] font-black uppercase tracking-wider text-slate-400">Payment Screenshot (Optional if ID provided)</Label>
                       <Input 
                         id="invoiceScreenshot"
                         type="file"
@@ -8583,7 +9651,7 @@ export function LibraryAdminDashboard({
             )}
           </div>
 
-          <DialogFooter className="gap-2 sm:gap-0">
+          <DialogFooter className="gap-2">
             <Button variant="ghost" className="rounded-xl font-bold h-11" onClick={() => setInquiryActionModal({ ...inquiryActionModal, open: false })} disabled={isSubmitting}>
               {inquiryActionModal.type === 'view_history' ? 'Close' : 'Cancel'}
             </Button>
@@ -8702,6 +9770,18 @@ export function LibraryAdminDashboard({
           </div>
         </DialogContent>
       </Dialog>
+
+      <ConfirmationModal
+        isOpen={confirmationModal.isOpen}
+        onOpenChange={(open) => setConfirmationModal(prev => ({ ...prev, isOpen: open }))}
+        title={confirmationModal.title}
+        description={confirmationModal.description}
+        onConfirm={confirmationModal.onConfirm}
+        confirmText={confirmationModal.confirmText}
+        cancelText={confirmationModal.cancelText}
+        variant={confirmationModal.variant}
+        isLoading={confirmationModal.isLoading}
+      />
     </div>
   );
 }

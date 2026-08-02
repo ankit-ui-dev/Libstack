@@ -34,6 +34,7 @@ import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, Di
 import { Label } from './ui/label';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from './ui/select';
 import { toast } from 'sonner';
+import { ConfirmationModal } from './ui/ConfirmationModal';
 import { Users, Building2, IndianRupee, TrendingUp, Plus, Search, Trash2, Edit2, FileText, Download, CheckCircle2, Clock, AlertTriangle, CreditCard, ShieldCheck, ChevronUp, ChevronDown, Loader2, ExternalLink, Terminal, History, Filter, Copy, FileJson, RefreshCcw, X, User, Globe, Cpu, Laptop, Smartphone, Phone, Check, Eye as EyeIcon, UserPlus, ArrowRight, Wallet, TrendingDown } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer } from 'recharts';
@@ -98,6 +99,21 @@ export function SuperAdminDashboard({ user, activeView: propActiveView = 'dashbo
   });
   const [formErrors, setFormErrors] = useState<Record<string, string>>({});
   const [isResetDialogOpen, setIsResetDialogOpen] = useState(false);
+  const [confirmationModal, setConfirmationModal] = useState<{
+    isOpen: boolean;
+    title: string;
+    description: string;
+    onConfirm: () => void;
+    confirmText?: string;
+    cancelText?: string;
+    variant?: 'default' | 'destructive' | 'warning';
+    isLoading?: boolean;
+  }>({
+    isOpen: false,
+    title: '',
+    description: '',
+    onConfirm: () => {},
+  });
   const [libToDelete, setLibToDelete] = useState<Library | null>(null);
   const [isDeleting, setIsDeleting] = useState(false);
   const [isPreloadingEdit, setIsPreloadingEdit] = useState(false);
@@ -190,20 +206,27 @@ export function SuperAdminDashboard({ user, activeView: propActiveView = 'dashbo
   };
 
   const clearAllLogs = async () => {
-    if (!confirm('Are you sure you want to clear all system logs? This action cannot be undone.')) return;
-    
-    setIsLoading(true);
-    try {
-      const q = query(collection(db, 'system_logs'));
-      const snap = await getDocs(q);
-      const deletePromises = snap.docs.map(d => deleteDoc(doc(db, 'system_logs', d.id)));
-      await Promise.all(deletePromises);
-      toast.success('All logs cleared');
-    } catch (err) {
-      toast.error('Failed to clear logs');
-    } finally {
-      setIsLoading(false);
-    }
+    setConfirmationModal({
+      isOpen: true,
+      title: 'Clear All System Logs',
+      description: 'Are you sure you want to clear all system logs? This action cannot be undone.',
+      confirmText: 'Clear All Logs',
+      variant: 'destructive',
+      onConfirm: async () => {
+        setConfirmationModal(prev => ({ ...prev, isLoading: true }));
+        try {
+          const q = query(collection(db, 'system_logs'));
+          const snap = await getDocs(q);
+          const deletePromises = snap.docs.map(d => deleteDoc(doc(db, 'system_logs', d.id)));
+          await Promise.all(deletePromises);
+          toast.success('All logs cleared');
+        } catch (err) {
+          toast.error('Failed to clear logs');
+        } finally {
+          setConfirmationModal(prev => ({ ...prev, isOpen: false, isLoading: false }));
+        }
+      }
+    });
   };
 
   const downloadLogAsJson = (log: SystemLog) => {
@@ -3794,6 +3817,18 @@ export function SuperAdminDashboard({ user, activeView: propActiveView = 'dashbo
           </div>
         </DialogContent>
       </Dialog>
+
+      <ConfirmationModal
+        isOpen={confirmationModal.isOpen}
+        onOpenChange={(open) => setConfirmationModal(prev => ({ ...prev, isOpen: open }))}
+        title={confirmationModal.title}
+        description={confirmationModal.description}
+        onConfirm={confirmationModal.onConfirm}
+        confirmText={confirmationModal.confirmText}
+        cancelText={confirmationModal.cancelText}
+        variant={confirmationModal.variant}
+        isLoading={confirmationModal.isLoading}
+      />
     </div>
   );
 }

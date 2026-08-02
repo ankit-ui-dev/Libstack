@@ -8,6 +8,7 @@ import { Library, CheckCircle2, XCircle, Clock, ShieldCheck, ArrowRightLeft, Loa
 import { toast } from 'sonner';
 import { motion, AnimatePresence } from 'motion/react';
 
+import { ConfirmationModal } from './ui/ConfirmationModal';
 interface InvitationPageProps {
   token: string;
 }
@@ -20,6 +21,21 @@ export default function InvitationPage({ token }: InvitationPageProps) {
   const [otp, setOtp] = useState('');
   const [status, setStatus] = useState<'pending' | 'accepted' | 'declined' | 'error'>('pending');
   const [error, setError] = useState<string | null>(null);
+  const [confirmationModal, setConfirmationModal] = useState<{
+    isOpen: boolean;
+    title: string;
+    description: string;
+    onConfirm: () => void;
+    confirmText?: string;
+    cancelText?: string;
+    variant?: 'default' | 'destructive' | 'warning';
+    isLoading?: boolean;
+  }>({
+    isOpen: false,
+    title: '',
+    description: '',
+    onConfirm: () => {},
+  });
 
   useEffect(() => {
     const verifyToken = async () => {
@@ -81,28 +97,35 @@ export default function InvitationPage({ token }: InvitationPageProps) {
   };
 
   const handleDecline = async () => {
-    if (!window.confirm('Are you sure you want to decline this invitation?')) return;
+    setConfirmationModal({
+      isOpen: true,
+      title: 'Decline Invitation',
+      description: 'Are you sure you want to decline this invitation? This action cannot be undone.',
+      confirmText: 'Decline Invitation',
+      variant: 'destructive',
+      onConfirm: async () => {
+        setConfirmationModal(prev => ({ ...prev, isLoading: true }));
+        try {
+          const response = await fetch('/api/invitations/decline', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ token, reason: 'Declined by user' })
+          });
 
-    setVerifying(true);
-    try {
-      const response = await fetch('/api/invitations/decline', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ token, reason: 'Declined by user' })
-      });
+          if (!response.ok) {
+            const data = await response.json();
+            throw new Error(data.error || 'Failed to decline invitation');
+          }
 
-      if (!response.ok) {
-        const data = await response.json();
-        throw new Error(data.error || 'Failed to decline invitation');
+          setStatus('declined');
+          toast.success('Invitation declined');
+        } catch (err: any) {
+          toast.error(err.message);
+        } finally {
+          setConfirmationModal(prev => ({ ...prev, isOpen: false, isLoading: false }));
+        }
       }
-
-      setStatus('declined');
-      toast.success('Invitation declined');
-    } catch (err: any) {
-      toast.error(err.message);
-    } finally {
-      setVerifying(false);
-    }
+    });
   };
 
   if (loading) {
@@ -341,6 +364,18 @@ export default function InvitationPage({ token }: InvitationPageProps) {
           </CardFooter>
         </Card>
       </div>
+
+      <ConfirmationModal
+        isOpen={confirmationModal.isOpen}
+        onOpenChange={(open) => setConfirmationModal(prev => ({ ...prev, isOpen: open }))}
+        title={confirmationModal.title}
+        description={confirmationModal.description}
+        onConfirm={confirmationModal.onConfirm}
+        confirmText={confirmationModal.confirmText}
+        cancelText={confirmationModal.cancelText}
+        variant={confirmationModal.variant}
+        isLoading={confirmationModal.isLoading}
+      />
     </div>
   );
 }

@@ -8,9 +8,9 @@
   --color-primary-foreground: #ffffff;
   --color-primary-light: #EEF2FF;
   
-  --color-success: #10B981;
-  --color-danger: #F43F5E;
-  --color-warning: #F59E0B;
+  --color-success-light: #D1FAE5;
+  --color-danger-light: #FFE4E6;
+  --color-warning-light: #FEF3C7;
   
   --color-sidebar: #111827;
   --color-sidebar-foreground: #ffffff;
@@ -317,13 +317,63 @@ button[id^="html5-qrcode-button"] {
 @layer base {
   * {
     @apply border-border outline-ring/50;
-    }
+  }
   body {
     @apply bg-background text-foreground;
-    }
+  }
   html {
     @apply font-sans;
-    }
+  }
+
+  /* Interactive Elements Cursor Standard */
+  button,
+  a,
+  select,
+  label,
+  summary,
+  [role="button"],
+  [role="tab"],
+  [role="menuitem"],
+  [role="option"],
+  [role="combobox"],
+  [role="switch"],
+  [role="checkbox"],
+  [role="radio"],
+  [type="checkbox"],
+  [type="radio"],
+  [type="button"],
+  [type="submit"],
+  [type="reset"],
+  [data-slot="button"],
+  [data-slot="tab"],
+  [data-slot="menu-item"],
+  [data-slot="dropdown-menu-item"] {
+    cursor: pointer;
+  }
+
+  /* Input fields Cursor Standard */
+  input[type="text"],
+  input[type="password"],
+  input[type="email"],
+  input[type="number"],
+  input[type="search"],
+  input[type="tel"],
+  input[type="url"],
+  input[type="date"],
+  input[type="datetime-local"],
+  input:not([type]),
+  textarea {
+    cursor: text;
+  }
+
+  /* Disabled State Cursor Standard */
+  :disabled,
+  [disabled],
+  [aria-disabled="true"],
+  [data-disabled],
+  .disabled {
+    cursor: not-allowed !important;
+  }
 }
 
 /* Standardized Notification Toast Styles */

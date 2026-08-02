@@ -28,6 +28,8 @@ import { StudentDashboard } from './components/StudentDashboard';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { PublicInquiryForm } from './components/PublicInquiryForm';
 import { SaaSLandingPage } from './components/SaaSLandingPage';
+import { AppSidebar } from './components/AppSidebar';
+import { NotificationsPanel } from './components/NotificationsPanel';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from './components/ui/dialog';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from './components/ui/tabs';
 import { Loader2, LogOut, Library as LibraryIcon, LayoutDashboard, Users, Armchair, CreditCard, CalendarCheck, Settings, Mail, Lock, User, HelpCircle, CheckCircle2, XCircle, Clock, Menu, Bell, X, Shield, Crown, Terminal, Check, Trash2, Phone, ShieldCheck, QrCode, AlertCircle, Eye as EyeIcon, Download, Smartphone, Share, Plus } from 'lucide-react';
@@ -777,8 +779,8 @@ function LoginPage({ type, library }: { type: 'admin' | 'student' | 'platform', 
             <CardDescription className="font-bold text-slate-500 mt-1">Sign in to your account</CardDescription>
           </CardHeader>
           <CardContent className="px-10 pb-10">
-            <Tabs value={loginMethod} onValueChange={(v: any) => setLoginMethod(v)} className="mb-6">
-              <TabsList className="flex items-center gap-1 rounded-1xl h-12 p-1 bg-slate-100 w-auto">
+            <Tabs value={loginMethod} onValueChange={(v: any) => setLoginMethod(v)} className="mb-6 w-full">
+              <TabsList className="grid grid-cols-2 w-full h-12 p-1 bg-slate-100 rounded-2xl">
                 <TabsTrigger value="otp" className="rounded-xl font-black text-xs uppercase tracking-widest">Mobile OTP</TabsTrigger>
                 <TabsTrigger value="email" className="rounded-xl font-black text-xs uppercase tracking-widest">Email Login</TabsTrigger>
               </TabsList>
@@ -1220,7 +1222,11 @@ function RegisterPage() {
             <Button type="submit" className="w-full h-11 rounded-xl font-bold mt-4 shadow-lg" disabled={isSubmitting || !isFormValid}>
               {isSubmitting && <Loader2 className="animate-spin h-4 w-4 mr-2" />} Submit Request
             </Button>
-            <Button variant="ghost" type="button" onClick={() => navigate('/admin/login')} className="w-full h-11 rounded-xl">Back to Login</Button>
+            {location.state?.from === 'landing' ? (
+              <Button variant="ghost" type="button" onClick={() => navigate('/')} className="w-full h-11 rounded-xl">Back to Website</Button>
+            ) : (
+              <Button variant="ghost" type="button" onClick={() => navigate('/admin/login')} className="w-full h-11 rounded-xl">Back to Login</Button>
+            )}
           </form>
         </CardContent>
       </Card>
@@ -1257,6 +1263,14 @@ function MainApp() {
 
   const [pendingAdminsCount, setPendingAdminsCount] = useState(0);
   const [loading, setLoading] = useState(true);
+  const [animationDelayActive, setAnimationDelayActive] = useState(true);
+
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      setAnimationDelayActive(false);
+    }, 2000);
+    return () => clearTimeout(timer);
+  }, []);
   const { theme, setTheme } = useContext(ThemeContext);
   const [library, setLibrary] = useState<Library | null>(() => {
     try {
@@ -1318,11 +1332,21 @@ function MainApp() {
       console.warn("MatchMedia listener error:", e);
     }
 
+    const isMobileOrTablet = () => {
+      if (typeof window === 'undefined') return false;
+      const ua = navigator.userAgent || '';
+      const touchCapable = ('ontouchstart' in window) || (navigator.maxTouchPoints && navigator.maxTouchPoints > 0);
+      return /Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini|Tablet/i.test(ua)
+        || (touchCapable && window.innerWidth <= 1024)
+        || window.innerWidth <= 820;
+    };
+
     const handler = (e: any) => {
       e.preventDefault();
       setDeferredPrompt(e);
       const dismissed = sessionStorage.getItem('pwa-prompt-dismissed');
-      if (!dismissed) {
+      const standalone = window.matchMedia('(display-mode: standalone)').matches || (navigator as any).standalone === true;
+      if (!dismissed && !standalone && isMobileOrTablet()) {
         setShowInstallPrompt(true);
       }
     };
@@ -1336,8 +1360,18 @@ function MainApp() {
       toast.success('LibStack app installed successfully!');
     });
 
+    // Automatically display installation prompt on mobile/tablet devices if app is not installed
+    const timer = setTimeout(() => {
+      const dismissed = sessionStorage.getItem('pwa-prompt-dismissed');
+      const standalone = window.matchMedia('(display-mode: standalone)').matches || (navigator as any).standalone === true;
+      if (!dismissed && !standalone && isMobileOrTablet()) {
+        setShowInstallPrompt(true);
+      }
+    }, 1200);
+
     return () => {
       window.removeEventListener('beforeinstallprompt', handler);
+      clearTimeout(timer);
     };
   }, []);
 
@@ -1482,9 +1516,8 @@ function MainApp() {
               action: notif.targetId || notif.type === 'inquiry' ? {
                 label: 'View',
                 onClick: () => {
-                  if (notif.type === 'inquiry' || notif.type === 'follow_up') {
-                    setActiveView('inquiry_group');
-                    // We might need a way to pass the targetId to the dashboard
+                  if (notif.type === 'follow_up' || notif.type === 'inquiry') {
+                    setActiveView('inquiries');
                     setNotificationTargetId(notif.targetId || null);
                   } else if (notif.type === 'platform_billing') {
                     setActiveView('payments');
@@ -1897,7 +1930,7 @@ function MainApp() {
   }, []); 
 
   useEffect(() => {
-    if (user && !loading) {
+    if (user && !loading && !animationDelayActive) {
       const p = location.pathname;
       const isAuthPage = p === '/' || p === '/platform/login' || p === '/admin/login' || p === '/register' || p === '/student/login' || p === '/super-admin/login';
       
@@ -1911,27 +1944,192 @@ function MainApp() {
         }
       }
     }
-  }, [user, loading, location.pathname, navigate]);
+  }, [user, loading, animationDelayActive, location.pathname, navigate]);
 
-  if (loading) {
+  if (loading || animationDelayActive) {
     return (
-      <div className="flex min-h-screen flex-col items-center justify-center bg-slate-900 text-white p-6 relative overflow-hidden">
-        <div className="absolute inset-0 bg-[radial-gradient(circle_at_center,_var(--tw-gradient-stops))] from-primary/20 via-slate-900 to-slate-950 pointer-events-none"></div>
-        <div className="relative z-10 flex flex-col items-center gap-6 max-w-sm text-center">
-          <div className="relative">
-            <div className="absolute -inset-2 bg-gradient-to-r from-primary to-blue-500 rounded-3xl blur-xl opacity-50 animate-pulse"></div>
-            <div className="relative grid h-20 w-20 place-items-center rounded-1xl bg-slate-800 border border-slate-700/80 shadow-2xl">
-              <span className="text-3xl font-black text-primary tracking-tight">L</span>
+      <div className="flex min-h-screen flex-col items-center justify-center bg-slate-950 text-white p-6 relative overflow-hidden select-none">
+        {/* Deep magical atmosphere radial background */}
+        <div className="absolute inset-0 bg-[radial-gradient(circle_at_center,_rgba(99,102,241,0.15)_0%,_rgba(15,23,42,1)_70%)] pointer-events-none"></div>
+        <div className="absolute inset-0 bg-[linear-gradient(to_bottom,_rgba(244,196,48,0.02)_0%,_transparent_100%)] pointer-events-none"></div>
+
+        {/* Ambient floating magical library particles in background */}
+        <div className="absolute inset-0 overflow-hidden pointer-events-none opacity-40">
+          {[...Array(20)].map((_, i) => (
+            <motion.div
+              key={i}
+              className="absolute h-1.5 w-1.5 bg-amber-400 rounded-full blur-[1px]"
+              style={{
+                top: `${Math.random() * 100}%`,
+                left: `${Math.random() * 100}%`,
+              }}
+              animate={{
+                y: [0, -60, 0],
+                opacity: [0.2, 1, 0.2],
+                scale: [0.8, 1.2, 0.8],
+              }}
+              transition={{
+                duration: 5 + Math.random() * 5,
+                repeat: Infinity,
+                ease: "easeInOut",
+                delay: Math.random() * 5,
+              }}
+            />
+          ))}
+        </div>
+
+        {/* Main 3D Container */}
+        <div className="relative z-10 flex flex-col items-center justify-center w-full max-w-lg text-center gap-8">
+          
+          {/* Typographic Arch Label */}
+          <div className="space-y-1">
+            <motion.h2 
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              transition={{ duration: 1.2, delay: 0.2 }}
+              className="text-2xl font-black tracking-widest text-slate-100 uppercase"
+            >
+              LIBSTACK GATEWAY
+            </motion.h2>
+          </div>
+
+          {/* Majestic Archway with 3D Doors */}
+          <div className="relative w-80 h-96 flex items-center justify-center rounded-t-full border-[6px] border-slate-800/80 bg-slate-900/60 shadow-[0_0_50px_rgba(0,0,0,0.8)] overflow-hidden">
+            {/* Archway Outer Shadow/Glow */}
+            <div className="absolute inset-0 rounded-t-full border border-amber-500/15 pointer-events-none"></div>
+            
+            {/* The Sanctuary Interior (Revealed when doors open) */}
+            <div className="absolute inset-0 bg-slate-950 flex flex-col items-center justify-center overflow-hidden">
+              {/* Backlight / Golden Glow of Knowledge */}
+              <motion.div 
+                animate={{
+                  scale: [1, 1.15, 1],
+                  opacity: [0.7, 1, 0.7],
+                }}
+                transition={{
+                  duration: 4,
+                  repeat: Infinity,
+                  ease: "easeInOut",
+                }}
+                className="absolute inset-0 bg-[radial-gradient(circle_at_center,_rgba(245,158,11,0.35)_0%,_rgba(245,158,11,0.05)_50%,_transparent_100%)]"
+              />
+              
+              {/* Floating Book / Wisdom Emblem */}
+              <motion.div
+                animate={{
+                  y: [4, -8, 4],
+                  rotate: [0, 2, -2, 0],
+                }}
+                transition={{
+                  duration: 5,
+                  repeat: Infinity,
+                  ease: "easeInOut",
+                }}
+                className="relative z-10 flex flex-col items-center gap-3"
+              >
+                <div className="p-4 bg-amber-500/10 border border-amber-500/30 rounded-full shadow-[0_0_25px_rgba(245,158,11,0.2)]">
+                  {/* Custom Open Book SVG */}
+                  <svg className="w-12 h-12 text-amber-400" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="1.5">
+                    <path strokeLinecap="round" strokeLinejoin="round" d="M12 6.042A8.967 8.967 0 006 3.75c-1.052 0-2.062.18-3 .512v14.25A8.987 8.987 0 016 18c2.305 0 4.408.867 6 2.292m0-14.25a8.966 8.966 0 016-2.292c1.052 0 2.062.18 3 .512v14.25A8.987 8.987 0 0018 18a8.967 8.967 0 00-6 2.292m0-14.25v14.25" />
+                  </svg>
+                </div>
+                
+                {/* Wisdom particles drifting outwards */}
+                <div className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 pointer-events-none">
+                  {[...Array(6)].map((_, idx) => (
+                    <motion.div
+                      key={idx}
+                      className="absolute text-amber-300 font-serif text-[10px]"
+                      initial={{ y: 20, x: 0, opacity: 0, scale: 0.5 }}
+                      animate={{
+                        y: [-20, -100],
+                        x: [0, (idx % 2 === 0 ? 30 : -30) * Math.random()],
+                        opacity: [0, 1, 0],
+                        scale: [0.5, 1.2, 0.8],
+                      }}
+                      transition={{
+                        duration: 3,
+                        repeat: Infinity,
+                        delay: idx * 0.5,
+                        ease: "easeOut",
+                      }}
+                    >
+                      {idx % 3 === 0 ? "✦" : idx % 3 === 1 ? "✎" : "📚"}
+                    </motion.div>
+                  ))}
+                </div>
+                
+                <span className="text-xs font-black tracking-[0.2em] text-amber-300/90 uppercase">UNLOCKING</span>
+              </motion.div>
+            </div>
+
+            {/* 3D Doors Wrapper */}
+            <div className="absolute inset-0 flex" style={{ perspective: "1000px" }}>
+              {/* LEFT DOOR */}
+              <motion.div
+                className="w-1/2 h-full bg-gradient-to-br from-slate-900 via-slate-800 to-slate-950 border-r-2 border-slate-700/60 relative flex items-center justify-end pr-1 shadow-2xl"
+                style={{ transformOrigin: "left center" }}
+                animate={{
+                  rotateY: [0, 0, -115, -115, 0],
+                }}
+                transition={{
+                  duration: 8,
+                  ease: "easeInOut",
+                  repeat: Infinity,
+                  times: [0, 0.15, 0.45, 0.75, 0.95],
+                }}
+              >
+                {/* Wood Panel Molding Details */}
+                <div className="absolute inset-3 border border-slate-700/30 rounded-l-md pointer-events-none"></div>
+                <div className="absolute inset-6 border-2 border-slate-800/60 rounded-l-sm flex items-center justify-center pointer-events-none">
+                  <div className="w-10 h-32 border border-slate-700/30 rounded-sm"></div>
+                </div>
+
+                {/* Left Brass Handle */}
+                <div className="relative z-20 w-3 h-10 bg-gradient-to-r from-amber-400 to-amber-600 rounded-full border border-amber-300 shadow-md mr-1 flex items-center justify-center">
+                  <div className="w-1.5 h-1.5 bg-amber-800 rounded-full"></div>
+                </div>
+              </motion.div>
+
+              {/* RIGHT DOOR */}
+              <motion.div
+                className="w-1/2 h-full bg-gradient-to-bl from-slate-900 via-slate-800 to-slate-950 border-l-2 border-slate-700/60 relative flex items-center justify-start pl-1 shadow-2xl"
+                style={{ transformOrigin: "right center" }}
+                animate={{
+                  rotateY: [0, 0, 115, 115, 0],
+                }}
+                transition={{
+                  duration: 8,
+                  ease: "easeInOut",
+                  repeat: Infinity,
+                  times: [0, 0.15, 0.45, 0.75, 0.95],
+                }}
+              >
+                {/* Wood Panel Molding Details */}
+                <div className="absolute inset-3 border border-slate-700/30 rounded-r-md pointer-events-none"></div>
+                <div className="absolute inset-6 border-2 border-slate-800/60 rounded-r-sm flex items-center justify-center pointer-events-none">
+                  <div className="w-10 h-32 border border-slate-700/30 rounded-sm"></div>
+                </div>
+
+                {/* Right Brass Handle */}
+                <div className="relative z-20 w-3 h-10 bg-gradient-to-l from-amber-400 to-amber-600 rounded-full border border-amber-300 shadow-md ml-1 flex items-center justify-center">
+                  <div className="w-1.5 h-1.5 bg-amber-800 rounded-full"></div>
+                </div>
+              </motion.div>
             </div>
           </div>
-          <div className="space-y-2">
-            <h2 className="text-xl font-bold tracking-tight text-slate-100">Restoring Session</h2>
-            <p className="text-xs font-semibold text-slate-400">Verifying secure authentication details...</p>
+
+          {/* Verification / Loading Details Panel */}
+          <div className="space-y-4">
+            {/* Micro loader indicator */}
+            <div className="flex items-center justify-center gap-3">
+              <div className="flex items-center gap-2 bg-slate-900/80 backdrop-blur-md px-4 py-2 rounded-full border border-slate-800 shadow-inner">
+                <Loader2 className="h-3 w-3 animate-spin text-amber-500" />
+                <span className="text-[10px] font-black uppercase tracking-widest text-slate-400">LibStack Engine v2.0</span>
+              </div>
+            </div>
           </div>
-          <div className="flex items-center gap-3 bg-slate-800/80 backdrop-blur-md px-4 py-2 rounded-full border border-slate-700/50 shadow-inner">
-            <Loader2 className="h-4 w-4 animate-spin text-primary" />
-            <span className="text-xs font-medium text-slate-300">LibStack Engine</span>
-          </div>
+
         </div>
       </div>
     );
@@ -2195,213 +2393,23 @@ function MainApp() {
               <span className="absolute top-1.5 right-1.5 h-2.5 w-2.5 rounded-full bg-red-500 border-2 border-white"></span>
             )}
           </Button>
-          {!isStandaloneApp && (
-            <Button 
-              variant="outline" 
-              size="sm" 
-              onClick={handleInstallClick} 
-              className="h-8 px-2.5 rounded-xl font-bold text-[11px] text-primary border-primary/30 bg-primary/5 hover:bg-primary/10 gap-1 flex items-center shadow-2xs"
-            >
-              <Download className="h-3.5 w-3.5" />
-              <span>Install</span>
-            </Button>
-          )}
           <Button variant="ghost" size="icon" onClick={handleLogout} className="text-slate-600 h-9 w-9 rounded-xl">
             <LogOut className="h-5 w-5" />
           </Button>
         </div>
       </div>
 
-      {/* Mobile Drawer Overlay */}
-      {isMobileMenuOpen && (
-        <div className="fixed inset-0 z-50 bg-black/50 lg:hidden" onClick={() => setIsMobileMenuOpen(false)}>
-          <div className="absolute inset-y-0 left-0 w-64 bg-sidebar p-6 text-sidebar-foreground shadow-2xl flex flex-col" onClick={e => e.stopPropagation()}>
-            <div className="flex items-center justify-between mb-8">
-              <div className="flex items-center gap-3">
-                {library?.branding?.logoUrl ? (
-                   <img src={library.branding.logoUrl} alt={library.name || 'Library Logo'} className="max-h-[35px] max-w-[35px] object-contain rounded-lg" />
-                ) : (
-                   <div className="grid h-8 w-8 place-items-center rounded-lg bg-primary font-bold text-white">L</div>
-                )}
-                <span className="text-lg font-bold tracking-tight">{library?.name || 'LibStack'}</span>
-              </div>
-              <Button variant="ghost" size="icon" onClick={() => setIsMobileMenuOpen(false)} className="text-slate-400">
-                 <X className="h-5 w-5" />
-              </Button>
-            </div>
-            
-            <nav className="flex-1 space-y-2 overflow-y-auto custom-scrollbar pr-1">
-              <div onClick={() => { handleActiveViewChange('dashboard'); setIsMobileMenuOpen(false); }} className={`flex cursor-pointer items-center gap-3 rounded-xl px-4 py-3 transition-all ${activeView === 'dashboard' ? 'bg-primary text-white shadow-lg shadow-primary/20' : 'text-sidebar-muted hover:bg-white/5 hover:text-white'}`}>
-                <LayoutDashboard size={20} /><span className="font-medium">{user.role === 'super-admin' ? 'Dashboard' : 'Overview'}</span>
-              </div>
-              {(user.role === 'library-admin' || user.role === 'library-staff') && (
-                <>
-                  <div onClick={() => { handleActiveViewChange('students'); setIsMobileMenuOpen(false); }} className={`flex cursor-pointer items-center gap-3 rounded-xl px-4 py-3 transition-all ${activeView === 'students' ? 'bg-primary text-white shadow-lg shadow-primary/20' : 'text-sidebar-muted hover:bg-white/5 hover:text-white'}`}>
-                    <Users size={20} /><span className="font-medium">People</span>
-                  </div>
-                  <div onClick={() => { handleActiveViewChange('seats'); setIsMobileMenuOpen(false); }} className={`flex cursor-pointer items-center gap-3 rounded-xl px-4 py-3 transition-all ${activeView === 'seats' ? 'bg-primary text-white shadow-lg shadow-primary/20' : 'text-sidebar-muted hover:bg-white/5 hover:text-white'}`}>
-                    <Armchair size={20} /><span className="font-medium">Seats</span>
-                  </div>
-                  <div onClick={() => { handleActiveViewChange('attendance'); setIsMobileMenuOpen(false); }} className={`flex cursor-pointer items-center gap-3 rounded-xl px-4 py-3 transition-all ${activeView === 'attendance' ? 'bg-primary text-white shadow-lg shadow-primary/20' : 'text-sidebar-muted hover:bg-white/5 hover:text-white'}`}>
-                    <CalendarCheck size={20} /><span className="font-medium">Attendance</span>
-                  </div>
-                  <div onClick={() => { handleActiveViewChange('followups'); setIsMobileMenuOpen(false); }} className={`flex cursor-pointer items-center gap-3 rounded-xl px-4 py-3 transition-all ${activeView === 'followups' ? 'bg-primary text-white shadow-lg shadow-primary/20' : 'text-sidebar-muted hover:bg-white/5 hover:text-white'}`}>
-                    <Clock size={20} /><span className="font-medium">Follow-ups</span>
-                  </div>
-                  <div onClick={() => { handleActiveViewChange('inquiries'); setIsMobileMenuOpen(false); }} className={`flex cursor-pointer items-center gap-3 rounded-xl px-4 py-3 transition-all ${activeView === 'inquiries' ? 'bg-primary text-white shadow-lg shadow-primary/20' : 'text-sidebar-muted hover:bg-white/5 hover:text-white'}`}>
-                    <Mail size={20} /><span className="font-medium">Inquiries</span>
-                  </div>
-                  <div onClick={() => { handleActiveViewChange('payments'); setIsMobileMenuOpen(false); }} className={`flex cursor-pointer items-center gap-3 rounded-xl px-4 py-3 transition-all ${activeView === 'payments' ? 'bg-primary text-white shadow-lg shadow-primary/20' : 'text-sidebar-muted hover:bg-white/5 hover:text-white'}`}>
-                    <CreditCard size={20} /><span className="font-medium">Payments</span>
-                  </div>
-                  {(user.role === 'library-admin' || user.role === 'library-staff') && (
-                    <div onClick={() => { handleActiveViewChange('staff'); setIsMobileMenuOpen(false); }} className={`flex cursor-pointer items-center gap-3 rounded-xl px-4 py-3 transition-all ${activeView === 'staff' ? 'bg-primary text-white shadow-lg shadow-primary/20' : 'text-sidebar-muted hover:bg-white/5 hover:text-white'}`}>
-                      <Shield size={20} /><span className="font-medium">Staff</span>
-                    </div>
-                  )}
-                  <div onClick={() => { handleActiveViewChange('settings'); setIsMobileMenuOpen(false); }} className={`flex cursor-pointer items-center gap-3 rounded-xl px-4 py-3 transition-all ${activeView === 'settings' ? 'bg-primary text-white shadow-lg shadow-primary/20' : 'text-sidebar-muted hover:bg-white/5 hover:text-white'}`}>
-                    <Settings size={20} /><span className="font-medium">Settings</span>
-                  </div>
-                </>
-              )}
-              {user.role === 'super-admin' && (
-                <>
-                  <div onClick={() => { handleActiveViewChange('approvals'); setIsMobileMenuOpen(false); }} className={`flex cursor-pointer items-center justify-between rounded-xl px-4 py-3 transition-all ${activeView === 'approvals' ? 'bg-primary text-white shadow-lg shadow-primary/20' : 'text-sidebar-muted hover:bg-white/5 hover:text-white'}`}>
-                    <div className="flex items-center gap-3">
-                      <Clock size={20} /><span className="font-medium">Pending Registrations</span>
-                    </div>
-                    {pendingAdminsCount > 0 && (
-                      <Badge className="bg-amber-500 text-white font-bold text-[10px] px-2 py-0.5">
-                        {pendingAdminsCount} New
-                      </Badge>
-                    )}
-                  </div>
-                  <div onClick={() => { handleActiveViewChange('libraries'); setIsMobileMenuOpen(false); }} className={`flex cursor-pointer items-center gap-3 rounded-xl px-4 py-3 transition-all ${activeView === 'libraries' ? 'bg-primary text-white shadow-lg shadow-primary/20' : 'text-sidebar-muted hover:bg-white/5 hover:text-white'}`}>
-                    <LibraryIcon size={20} /><span className="font-medium">Libraries</span>
-                  </div>
-                  <div onClick={() => { handleActiveViewChange('billing'); setIsMobileMenuOpen(false); }} className={`flex cursor-pointer items-center gap-3 rounded-xl px-4 py-3 transition-all ${activeView === 'billing' ? 'bg-primary text-white shadow-lg shadow-primary/20' : 'text-sidebar-muted hover:bg-white/5 hover:text-white'}`}>
-                    <CreditCard size={20} /><span className="font-medium">Global Billing</span>
-                  </div>
-                  <div onClick={() => { handleActiveViewChange('settings'); setIsMobileMenuOpen(false); }} className={`flex cursor-pointer items-center gap-3 rounded-xl px-4 py-3 transition-all ${activeView === 'settings' ? 'bg-primary text-white shadow-lg shadow-primary/20' : 'text-sidebar-muted hover:bg-white/5 hover:text-white'}`}>
-                    <Settings size={20} /><span className="font-medium">Settings</span>
-                  </div>
-                  <div onClick={() => { handleActiveViewChange('logs'); setIsMobileMenuOpen(false); }} className={`flex cursor-pointer items-center gap-3 rounded-xl px-4 py-3 transition-all ${activeView === 'logs' ? 'bg-primary text-white shadow-lg shadow-primary/20' : 'text-sidebar-muted hover:bg-white/5 hover:text-white'}`}>
-                    <Terminal size={20} /><span className="font-medium">System Logs</span>
-                  </div>
-                </>
-              )}
-            </nav>
-            
-            <div className="mt-auto pt-4 border-t border-white/10">
-              <Button variant="ghost" size="sm" onClick={handleLogout} className="w-full justify-start gap-2 text-slate-400 hover:text-red-400">
-                <LogOut size={16} /> Sign Out
-              </Button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Desktop Sidebar */}
-      <aside 
-        className="hidden w-72 flex-col bg-slate-900 text-slate-300 lg:flex fixed inset-y-0 left-0 z-30 border-r border-slate-800 shadow-2xl transition-all duration-300 h-screen overflow-hidden"
-        >
-        <div className="flex items-center gap-4 px-8 py-10">
-          <div className="relative group">
-            <div className="absolute -inset-1 bg-gradient-to-r from-primary to-blue-600 rounded-1xl blur opacity-25 group-hover:opacity-50 transition duration-1000 group-hover:duration-200"></div>
-            {library?.branding?.logoUrl ? (
-              <div className="relative h-12 w-12 overflow-hidden rounded-1xl bg-white p-1 ring-1 ring-slate-800">
-                <img src={library.branding.logoUrl} alt={library.name} className="h-full w-full object-contain" />
-              </div>
-            ) : (
-              <div className="relative grid h-12 w-12 place-items-center rounded-1xl bg-primary font-black text-white text-xl shadow-lg shadow-primary/20 ring-1 ring-white/10">
-                {library?.name?.charAt(0) || 'L'}
-              </div>
-            )}
-          </div>
-          <div className="flex flex-col">
-            <span className="text-xl font-black tracking-tight text-white line-clamp-1">{library?.name || 'LibStack'}</span>
-            <span className="text-[10px] font-bold uppercase tracking-[0.2em] text-slate-500">Premium Portal</span>
-          </div>
-        </div>
-
-        <nav className="flex-1 space-y-1 px-4 overflow-y-auto custom-scrollbar">
-          <div className="px-4 mb-4 mt-2">
-            <p className="text-[10px] font-bold text-slate-600 uppercase tracking-widest mb-4 px-2">Main Menu</p>
-            <div 
-              onClick={() => handleActiveViewChange('dashboard')} 
-              className={`group flex cursor-pointer items-center gap-3 rounded-xl px-4 py-3 transition-all duration-200 ${activeView === 'dashboard' ? 'bg-primary text-white shadow-lg shadow-primary/30 translate-x-1' : 'hover:bg-white/5 hover:text-white'}`}
-            >
-              <LayoutDashboard size={18} className={`${activeView === 'dashboard' ? 'text-white' : 'text-slate-500 group-hover:text-primary'}`} />
-              <span className="font-semibold text-sm">{user.role === 'super-admin' ? 'Global Stats' : 'Overview'}</span>
-            </div>
-          </div>
-          
-          {(user.role === 'library-admin' || user.role === 'library-staff') && (
-            <div className="px-4 py-2 space-y-1">
-              <p className="text-[10px] font-bold text-slate-600 uppercase tracking-widest mb-4 px-2">Library Management</p>
-              <div onClick={() => handleActiveViewChange('students')} className={`group flex cursor-pointer items-center gap-3 rounded-xl px-4 py-3 transition-all duration-200 ${['students', 'seats', 'attendance'].includes(activeView) ? 'bg-primary text-white shadow-lg shadow-primary/30 translate-x-1' : 'hover:bg-white/5 hover:text-white'}`}>
-                <Users size={18} className={`${['students', 'seats', 'attendance'].includes(activeView) ? 'text-white' : 'text-slate-500 group-hover:text-primary'}`} />
-                <span className="font-semibold text-sm">Students</span>
-              </div>
-              <div onClick={() => handleActiveViewChange('followups')} className={`group flex cursor-pointer items-center gap-3 rounded-xl px-4 py-3 transition-all duration-200 ${['followups', 'inquiries'].includes(activeView) ? 'bg-primary text-white shadow-lg shadow-primary/30 translate-x-1' : 'hover:bg-white/5 hover:text-white'}`}>
-                <Mail size={18} className={`${['followups', 'inquiries'].includes(activeView) ? 'text-white' : 'text-slate-500 group-hover:text-primary'}`} />
-                <span className="font-semibold text-sm">Inquiry & Sales</span>
-              </div>
-              <div onClick={() => handleActiveViewChange('payments')} className={`group flex cursor-pointer items-center gap-3 rounded-xl px-4 py-3 transition-all duration-200 ${activeView === 'payments' ? 'bg-primary text-white shadow-lg shadow-primary/30 translate-x-1' : 'hover:bg-white/5 hover:text-white'}`}>
-                <CreditCard size={18} className={`${activeView === 'payments' ? 'text-white' : 'text-slate-500 group-hover:text-primary'}`} />
-                <span className="font-semibold text-sm">Billing & Payments</span>
-              </div>
-              <div onClick={() => handleActiveViewChange('staff')} className={`group flex cursor-pointer items-center gap-3 rounded-xl px-4 py-3 transition-all duration-200 ${['staff', 'settings'].includes(activeView) ? 'bg-primary text-white shadow-lg shadow-primary/30 translate-x-1' : 'hover:bg-white/5 hover:text-white'}`}>
-                <Shield size={18} className={`${['staff', 'settings'].includes(activeView) ? 'text-white' : 'text-slate-500 group-hover:text-primary'}`} />
-                <span className="font-semibold text-sm">Office & Setup</span>
-              </div>
-            </div>
-          )}
-
-          {user.role === 'super-admin' && (
-            <div className="px-4 py-2 space-y-1">
-               <p className="text-[10px] font-bold text-slate-600 uppercase tracking-widest mb-4 px-2">Network Control</p>
-              <div 
-                onClick={() => handleActiveViewChange('approvals')} 
-                className={`group flex cursor-pointer items-center justify-between rounded-xl px-4 py-3 transition-all duration-200 ${activeView === 'approvals' ? 'bg-primary text-white shadow-lg shadow-primary/30 translate-x-1' : 'hover:bg-white/5 hover:text-white'}`}
-              >
-                <div className="flex items-center gap-3">
-                  <Clock size={18} className={`${activeView === 'approvals' ? 'text-white' : 'text-slate-500 group-hover:text-primary'}`} />
-                  <span className="font-semibold text-sm">New Approvals</span>
-                </div>
-                {pendingAdminsCount > 0 && (
-                  <Badge className="bg-amber-500 text-white font-bold text-[10px] px-2 py-0.5 border-none">
-                    {pendingAdminsCount}
-                  </Badge>
-                )}
-              </div>
-              <div onClick={() => handleActiveViewChange('libraries')} className={`group flex cursor-pointer items-center gap-3 rounded-xl px-4 py-3 transition-all duration-200 ${activeView === 'libraries' ? 'bg-primary text-white shadow-lg shadow-primary/30 translate-x-1' : 'hover:bg-white/5 hover:text-white'}`}>
-                <LibraryIcon size={18} className={`${activeView === 'libraries' ? 'text-white' : 'text-slate-500 group-hover:text-primary'}`} />
-                <span className="font-semibold text-sm">Managed Libraries</span>
-              </div>
-              <div onClick={() => handleActiveViewChange('billing')} className={`group flex cursor-pointer items-center gap-3 rounded-xl px-4 py-3 transition-all duration-200 ${activeView === 'billing' ? 'bg-primary text-white shadow-lg shadow-primary/30 translate-x-1' : 'hover:bg-white/5 hover:text-white'}`}>
-                <CreditCard size={18} className={`${activeView === 'billing' ? 'text-white' : 'text-slate-500 group-hover:text-primary'}`} />
-                <span className="font-semibold text-sm">Global Billing</span>
-              </div>
-              <div onClick={() => handleActiveViewChange('settings')} className={`group flex cursor-pointer items-center gap-3 rounded-xl px-4 py-3 transition-all duration-200 ${activeView === 'settings' ? 'bg-primary text-white shadow-lg shadow-primary/30 translate-x-1' : 'hover:bg-white/5 hover:text-white'}`}>
-                <Settings size={18} className={`${activeView === 'settings' ? 'text-white' : 'text-slate-500 group-hover:text-primary'}`} />
-                <span className="font-semibold text-sm">Admin Settings</span>
-              </div>
-              <div onClick={() => handleActiveViewChange('logs')} className={`group flex cursor-pointer items-center gap-3 rounded-xl px-4 py-3 transition-all duration-200 ${activeView === 'logs' ? 'bg-primary text-white shadow-lg shadow-primary/30 translate-x-1' : 'hover:bg-white/5 hover:text-white'}`}>
-                <Terminal size={18} className={`${activeView === 'logs' ? 'text-white' : 'text-slate-500 group-hover:text-primary'}`} />
-                <span className="font-semibold text-sm">System Health</span>
-              </div>
-            </div>
-          )}
-        </nav>
-
-        <div className="p-6 border-t border-slate-800 bg-slate-900/50">
-          <div className="group flex cursor-pointer items-center gap-3 rounded-xl px-4 py-3 transition-all duration-200 text-slate-400 hover:bg-red-500/10 hover:text-red-300" onClick={handleLogout}>
-            <LogOut size={18} />
-            <span className="font-semibold text-sm">Sign Out</span>
-          </div>
-        </div>
-      </aside>
+      <AppSidebar
+        user={user}
+        library={library}
+        activeView={activeView}
+        onViewChange={handleActiveViewChange}
+        pendingAdminsCount={pendingAdminsCount}
+        onLogout={handleLogout}
+        isMobileOpen={isMobileMenuOpen}
+        onMobileClose={() => setIsMobileMenuOpen(false)}
+        onInstallApp={() => setShowPWAInstructionModal(true)}
+      />
 
       <main className="flex-1 flex flex-col min-w-0 lg:ml-72 bg-slate-50/50 relative overflow-x-hidden">
         {/* Desktop Header */}
@@ -2416,17 +2424,6 @@ function MainApp() {
           
           <div className="flex items-center gap-6">
             <div className="flex items-center gap-3">
-              {!isStandaloneApp && (
-                <Button 
-                  variant="outline" 
-                  size="sm" 
-                  onClick={handleInstallClick} 
-                  className="h-10 px-3.5 rounded-1xl font-black text-xs text-primary border-primary/30 bg-primary/5 hover:bg-primary/10 gap-2 shadow-xs transition-all hover:scale-105"
-                >
-                  <Download className="h-4 w-4" />
-                  <span>Install App</span>
-                </Button>
-              )}
               <Button variant="ghost" size="icon" className="relative h-11 w-11 rounded-1xl bg-slate-100/50 hover:bg-slate-100 transition-all border border-slate-200/50" onClick={() => toggleNotifPanel(true)}>
                 <Bell size={20} className="text-slate-600" />
                 {notifications.some(n => !n.read) && (
@@ -2459,145 +2456,21 @@ function MainApp() {
         </div>
       </main>
 
-      {/* Notifications Panel */}
-      {isNotifOpen && (
-        <div className="fixed inset-0 z-50 flex items-start justify-end bg-black/20 p-4 sm:p-6" onClick={() => toggleNotifPanel(false)}>
-          <div className="w-full max-w-sm rounded-1xl bg-white shadow-2xl overflow-hidden flex flex-col max-h-[90vh]" onClick={e => e.stopPropagation()}>
-            <div className="flex items-center justify-between p-4 border-b">
-              <h3 className="font-bold text-lg flex items-center gap-2">
-                <Bell className="h-5 w-5 text-primary" /> Notifications
-              </h3>
-              <div className="flex items-center gap-2">
-                {notifications.some(n => !n.read) && (
-                  <Button variant="ghost" size="sm" onClick={markNotifsRead} className="text-xs h-8 text-primary">
-                    Mark all read
-                  </Button>
-                )}
-                <Button variant="ghost" size="icon" className="h-8 w-8" onClick={() => toggleNotifPanel(false)}>
-                  <X className="h-4 w-4" />
-                </Button>
-              </div>
-            </div>
-            <div className="overflow-y-auto p-4 space-y-3">
-              {notifications.length === 0 ? (
-                <div className="text-center py-8 text-slate-500">
-                  <Bell className="h-8 w-8 mx-auto mb-2 opacity-20" />
-                  <p>No notifications yet</p>
-                </div>
-              ) : (
-                notifications.map((n) => {
-                  const notifImg = n.imageUrl || n.image || n.image_url || n.attachment || n.avatar || n.screenshotUrl;
-                  const getIcon = (type: string) => {
-                    if (type === 'bill' || type === 'payment' || type === 'platform_billing') return <CreditCard className="h-4 w-4 text-emerald-500" />;
-                    if (type === 'student') return <Users className="h-4 w-4 text-blue-500" />;
-                    if (type === 'inquiry' || type === 'follow_up') return <Mail className="h-4 w-4 text-purple-500" />;
-                    if (type === 'reminder') return <Clock className="h-4 w-4 text-amber-500" />;
-                    return <Bell className="h-4 w-4 text-primary" />;
-                  };
-
-                  return (
-                    <div 
-                      key={n.id} 
-                      className={`p-4 rounded-xl border cursor-pointer hover:bg-slate-50 transition shadow-sm ${n.read ? 'bg-slate-50 border-slate-100' : 'bg-primary/5 border-primary/20'}`}
-                      onClick={async () => {
-                        try {
-                          if (!n.read) {
-                            await updateDoc(doc(db, 'notifications', n.id), { 
-                              read: true,
-                              read_at: serverTimestamp()
-                            });
-                          }
-                        } catch (err) {
-                          console.error("Failed to mark notification as read:", err);
-                        }
-                        toggleNotifPanel(false);
-                        
-                        if (n.url) {
-                          navigate(n.url);
-                        } else if (n.type) {
-                          if (user.role === 'super-admin') {
-                            if (n.type === 'bill' || n.type === 'payment' || n.type === 'platform_billing') handleActiveViewChange('billing');
-                            else if (n.type === 'library') handleActiveViewChange('libraries');
-                            else handleActiveViewChange('dashboard');
-                          } else if (user.role === 'library-admin' || user.role === 'library-staff') {
-                            if (n.type === 'bill' || n.type === 'payment' || n.type === 'platform_billing') {
-                              handleActiveViewChange('payments');
-                              if (n.targetId || n.billId) {
-                                setNotificationTargetId(n.targetId || n.billId);
-                                setTimeout(() => setNotificationTargetId(null), 1000);
-                              }
-                            }
-                            else if (n.type === 'student') handleActiveViewChange('students');
-                            else if (n.type === 'staff') handleActiveViewChange('staff');
-                            else handleActiveViewChange('dashboard');
-                          }
-                        }
-                      }}
-                    >
-                      <div className="flex items-start gap-2.5 mb-1.5">
-                        <div className="p-1.5 rounded-lg bg-white border border-slate-200/80 shadow-xs flex-shrink-0 mt-0.5">
-                          {getIcon(n.type)}
-                        </div>
-                        <div className="flex-1 min-w-0">
-                          <div className="flex items-start justify-between gap-2">
-                            <h4 className={`text-sm font-bold truncate ${n.read ? 'text-slate-600' : 'text-slate-900'}`}>{n.title}</h4>
-                            {!n.read && <span className="h-2 w-2 rounded-full bg-primary flex-shrink-0 mt-1 shadow-xs"></span>}
-                          </div>
-                          <p className={`text-xs mt-0.5 leading-relaxed ${n.read ? 'text-slate-500 font-medium' : 'text-slate-800 font-semibold'}`}>{n.message}</p>
-                        </div>
-                      </div>
-
-                      {notifImg && (
-                        <div 
-                          className="mt-2.5 relative group overflow-hidden rounded-xl border border-slate-200 bg-slate-900/5 cursor-zoom-in shadow-xs"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            setLightboxImage(notifImg);
-                          }}
-                        >
-                          <img 
-                            src={notifImg} 
-                            alt={n.title || "Notification Image"} 
-                            className="w-full max-h-44 object-contain bg-slate-900/10 rounded-xl transition duration-200 group-hover:scale-[1.02]"
-                            referrerPolicy="no-referrer"
-                            onError={(e) => {
-                              (e.target as HTMLElement).style.display = 'none';
-                            }}
-                          />
-                          <div className="absolute inset-0 bg-black/40 opacity-0 group-hover:opacity-100 transition flex items-center justify-center text-white text-xs font-bold gap-1.5 rounded-xl backdrop-blur-xs">
-                            <EyeIcon className="h-4 w-4" /> Click to enlarge
-                          </div>
-                        </div>
-                      )}
-
-                      <div className="flex items-center justify-between mt-2.5 pt-1.5 border-t border-slate-100">
-                        <p className="text-[10px] text-slate-400 font-semibold uppercase tracking-wider">
-                          {n.created_at?.toDate ? n.created_at.toDate().toLocaleString() : 'Just now'}
-                        </p>
-                        <Button
-                          variant="ghost"
-                          size="icon"
-                          className="h-6 w-6 text-slate-400 hover:text-red-500 hover:bg-red-50"
-                          onClick={async (e) => {
-                            e.stopPropagation();
-                            try {
-                              await deleteDoc(doc(db, 'notifications', n.id));
-                            } catch (err) {
-                              console.error("Failed to delete notification", err);
-                            }
-                          }}
-                        >
-                          <Trash2 className="h-3 w-3" />
-                        </Button>
-                      </div>
-                    </div>
-                  );
-                })
-              )}
-            </div>
-          </div>
-        </div>
-      )}
+      <NotificationsPanel
+        isOpen={isNotifOpen}
+        onClose={() => toggleNotifPanel(false)}
+        notifications={notifications}
+        user={user}
+        onNavigate={(view, targetId) => {
+          handleActiveViewChange(view);
+          if (targetId) {
+            setNotificationTargetId(targetId);
+            setTimeout(() => setNotificationTargetId(null), 1000);
+          }
+        }}
+        onMarkAllRead={markNotifsRead}
+        onLightboxImage={(url) => setLightboxImage(url)}
+      />
 
       {/* PWA Install Prompt */}
       <AnimatePresence>
