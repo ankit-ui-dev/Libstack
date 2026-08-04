@@ -1,5 +1,5 @@
 import express from "express";
-import { createProxyMiddleware } from "http-proxy-middleware";
+import { createServer as createViteServer } from "vite";
 import path from "path";
 import Razorpay from "razorpay";
 import dotenv from "dotenv";
@@ -1803,11 +1803,6 @@ async function queryFirestoreRest(collectionName: string) {
     }
   });
 
-  // API health check
-  app.get("/api/health", (req, res) => {
-    res.json({ status: "ok", time: new Date().toISOString() });
-  });
-
   // Vite middleware for development
   // Serve static assets from public directory
   app.get("/:filename", async (req, res, next) => {
@@ -1858,18 +1853,21 @@ async function queryFirestoreRest(collectionName: string) {
   });
 
   if (process.env.NODE_ENV !== "production") {
-    // Proxy frontend requests to Expo Web dev server on port 3001
-    app.use("/", createProxyMiddleware({
-      target: "http://localhost:3001",
-      changeOrigin: true,
-      ws: true, // support websockets for dev server
-      pathFilter: (path, req) => {
-        // Only proxy if it's not an API route
-        return !path.startsWith("/api") && !path.startsWith("/manifest.json");
-      }
-    }));
+    try {
+      const vite = await createViteServer({
+        server: { 
+          middlewareMode: true,
+          hmr: false
+        },
+        appType: "spa",
+      });
+      app.use(vite.middlewares);
+    } catch (viteError) {
+      console.error("Vite initialization failed:", viteError);
+      throw viteError;
+    }
   } else {
-    const distPath = path.join(process.cwd(), "dist-mobile");
+    const distPath = path.join(process.cwd(), "dist");
     app.use(express.static(distPath));
     app.get("*", (req, res) => {
       res.sendFile(path.join(distPath, "index.html"));
