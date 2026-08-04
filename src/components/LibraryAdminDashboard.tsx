@@ -12,6 +12,7 @@ import { auth } from '../lib/firebase';
 import { Pagination } from './Pagination';
 import { Library, Student, UserProfile, AttendanceLog, PaymentRecord, Inquiry, Bill, Invoice, DiscountRequest, Expense } from '../types';
 import { InvoiceModernView } from './InvoiceModernView';
+import { sendNotification, DEFAULT_SUBSCRIPTION_PLANS } from '../services/notificationService';
 import { motion, AnimatePresence } from 'motion/react';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from './ui/card';
 import { Button } from './ui/button';
@@ -27,6 +28,9 @@ import { ScrollArea } from './ui/scroll-area';
 import { FormField, FormInput } from './ui/form-field';
 import { toast } from 'sonner';
 import { ConfirmationModal } from './ui/ConfirmationModal';
+import { SkeletonDashboard, SkeletonCard, SkeletonTable, SkeletonList, SkeletonProfile, SkeletonForm, SkeletonNotification, SkeletonStudentCard } from './ui/skeletons';
+import { StateView } from './ui/StateView';
+import { LazyImage } from './ui/LazyImage';
 import { 
   Users, 
   Armchair, 
@@ -137,6 +141,12 @@ export function LibraryAdminDashboard({
   targetId?: string;
 }) {
   const [library, setLibrary] = useState<Library | null>(null);
+  const [isLibraryLoading, setIsLibraryLoading] = useState(true);
+  const [isStudentsLoading, setIsStudentsLoading] = useState(true);
+  const [isInquiriesLoading, setIsInquiriesLoading] = useState(true);
+  const [isBillsLoading, setIsBillsLoading] = useState(true);
+  const [isAttendanceLoading, setIsAttendanceLoading] = useState(true);
+  const [isStaffLoading, setIsStaffLoading] = useState(true);
   const [logoChanged, setLogoChanged] = useState(false);
   const [students, setStudents] = useState<Student[]>([]);
   const [staff, setStaff] = useState<UserProfile[]>([]);
@@ -452,50 +462,91 @@ export function LibraryAdminDashboard({
     );
   }, [disabledStudents, studentSearch]);
 
+  const parsePlanLimitHours = (planDuration?: string): number => {
+    if (!planDuration) return 12; // default 12 hours if unspecified
+    const str = String(planDuration).toLowerCase().trim();
+    if (str === '6h' || str === '6' || str.includes('6 hour') || str.includes('6 hr')) return 6;
+    if (str === '12h' || str === '12' || str.includes('12 hour') || str.includes('12 hr') || str.includes('half')) return 12;
+    if (str === '24h' || str === '24' || str.includes('24 hour') || str.includes('24 hr') || str.includes('full')) return 24;
+    const num = parseInt(str, 10);
+    if (!isNaN(num) && num > 0) return num;
+    return 12;
+  };
+
   const limitExhaustData = useMemo(() => {
     const exhausted: any[] = [];
-    const studentsMap = new Map(students.map(s => [s.id, s]));
     
-    // Group attendance by date and student
-    const grouped: Record<string, Record<string, { duration: number }>> = {};
+    // Multi-key map for fast student lookup across id, uid, studentCustomId
+    const studentsMap = new Map<string, Student>();
+    students.forEach(s => {
+      if (s.id) studentsMap.set(s.id, s);
+      if (s.uid) studentsMap.set(s.uid, s);
+      if (s.studentCustomId) studentsMap.set(s.studentCustomId, s);
+    });
+    
+    // Group attendance by date and resolved student identifier
+    const grouped: Record<string, Record<string, { duration: number; logs: any[] }>> = {};
+    const todayStr = format(new Date(), 'yyyy-MM-dd');
     
     attendance.forEach(log => {
       if (!log.dateString || !log.studentId) return;
+      
+      const matchedStudent = studentsMap.get(log.studentId);
+      const studentKey = matchedStudent ? matchedStudent.id : log.studentId;
+
       if (!grouped[log.dateString]) grouped[log.dateString] = {};
-      if (!grouped[log.dateString][log.studentId]) {
-        grouped[log.dateString][log.studentId] = { duration: 0 };
+      if (!grouped[log.dateString][studentKey]) {
+        grouped[log.dateString][studentKey] = { duration: 0, logs: [] };
       }
       
-      // Calculate duration for this log
       let durationMins = log.durationMinutes || 0;
-      if (log.status === 'active' && log.loginTime) {
-        const loginT = toJSDate(log.loginTime);
-        if (loginT) {
+      const loginT = log.loginTime ? toJSDate(log.loginTime) : null;
+      const logoutT = log.logoutTime ? toJSDate(log.logoutTime) : null;
+
+      if (loginT && logoutT) {
+        const calculated = Math.round((logoutT.getTime() - loginT.getTime()) / 60000);
+        if (calculated > 0) {
+          durationMins = Math.max(durationMins, calculated);
+        }
+      } else if (log.status === 'active' && loginT) {
+        if (log.dateString === todayStr) {
           durationMins = Math.max(0, Math.round((new Date().getTime() - loginT.getTime()) / 60000));
+        } else {
+          // For unclosed past sessions, do not fabricate 14 hours. Only use recorded durationMinutes if set.
+          durationMins = log.durationMinutes || 0;
         }
       }
       
-      grouped[log.dateString][log.studentId].duration += durationMins;
+      grouped[log.dateString][studentKey].duration += durationMins;
+      grouped[log.dateString][studentKey].logs.push(log);
     });
     
-    // Find limits
+    // Find limit violations
     Object.keys(grouped).forEach(date => {
-      Object.keys(grouped[date]).forEach(studentId => {
-        const student = studentsMap.get(studentId);
-        if (!student) return;
-        const planHours = student.planDuration ? parseInt(student.planDuration) : 0;
-        if (planHours > 0) {
+      Object.keys(grouped[date]).forEach(studentKey => {
+        const student = studentsMap.get(studentKey);
+        const sampleLog = grouped[date][studentKey].logs[0];
+        
+        const name = student?.name || sampleLog?.studentName || 'Student';
+        const customId = student?.studentCustomId || sampleLog?.customId || studentKey.substring(0, 8);
+        const seat = student?.seatNumber || sampleLog?.seatNumber || 'Unassigned';
+        const planStr = student?.planDuration || sampleLog?.planDuration || '12h';
+        
+        const planHours = parsePlanLimitHours(planStr);
+        // Only plans with limits under 24 hours can be exhausted in a single day
+        if (planHours > 0 && planHours < 24) {
           const allowedMins = planHours * 60;
-          const actualMins = grouped[date][studentId].duration;
+          const actualMins = grouped[date][studentKey].duration;
           if (actualMins > allowedMins) {
+            const extraMins = actualMins - allowedMins;
             exhausted.push({
-              studentId: student.id,
-              studentName: student.name,
-              customId: student.studentCustomId || student.id.substring(0, 8),
-              seatNumber: student.seatNumber || 'Unassigned',
+              studentId: studentKey,
+              studentName: name,
+              customId: customId,
+              seatNumber: seat,
               selectedTimeSlot: `${planHours} Hours`,
               actualTimeUsed: `${Math.floor(actualMins / 60)}h ${actualMins % 60}m`,
-              exceededBy: `${Math.floor((actualMins - allowedMins) / 60)}h ${(actualMins - allowedMins) % 60}m`,
+              exceededBy: `${Math.floor(extraMins / 60)}h ${extraMins % 60}m`,
               date: date
             });
           }
@@ -503,9 +554,18 @@ export function LibraryAdminDashboard({
       });
     });
     
-    // Sort by date desc, then by exceeded amount
-    return exhausted.sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
-  }, [attendance, students]);
+    // Sort by date desc
+    const sorted = exhausted.sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
+
+    // Apply student search filter if query exists
+    if (!studentSearch) return sorted;
+    const query = studentSearch.toLowerCase().trim();
+    return sorted.filter(item => 
+      (item.studentName && item.studentName.toLowerCase().includes(query)) ||
+      (item.customId && item.customId.toLowerCase().includes(query)) ||
+      (item.seatNumber && String(item.seatNumber).toLowerCase().includes(query))
+    );
+  }, [attendance, students, studentSearch]);
 
   // Pagination states
   const [limitExhaustPage, setLimitExhaustPage] = useState(1);
@@ -1146,6 +1206,7 @@ export function LibraryAdminDashboard({
     let unsub: (() => void) | undefined;
 
     const initLibrary = async () => {
+      setIsLibraryLoading(true);
       try {
         if (!user.libraryId && user.role === 'library-admin') {
           // Find library owned by this user
@@ -1153,22 +1214,33 @@ export function LibraryAdminDashboard({
           unsub = onSnapshot(q, (snap) => {
             if (!snap.empty) {
               setLibrary({ id: snap.docs[0].id, ...snap.docs[0].data() } as Library);
+            } else {
+              setLibrary(null);
             }
+            setIsLibraryLoading(false);
           }, (err) => {
             console.error("Library query snap error:", err);
+            setIsLibraryLoading(false);
           });
         } else if (user.libraryId) {
           unsub = onSnapshot(doc(db, 'libraries', user.libraryId), (docSnap) => {
             if (docSnap.exists()) {
               setLibrary({ id: docSnap.id, ...docSnap.data() } as Library);
+            } else {
+              setLibrary(null);
             }
+            setIsLibraryLoading(false);
           }, (err) => {
             console.error("Library listener error:", err);
             handleFirestoreError(err, OperationType.GET, `libraries/${user.libraryId}`, false);
+            setIsLibraryLoading(false);
           });
+        } else {
+          setIsLibraryLoading(false);
         }
       } catch (err) {
         console.error("initLibrary error:", err);
+        setIsLibraryLoading(false);
       }
     };
 
@@ -1182,18 +1254,28 @@ export function LibraryAdminDashboard({
   useEffect(() => {
     if (!library) return;
 
+    setIsStudentsLoading(true);
+    setIsStaffLoading(true);
+    setIsAttendanceLoading(true);
+    setIsInquiriesLoading(true);
+    setIsBillsLoading(true);
+
     const qStudents = query(collection(db, 'students'), where('libraryId', '==', library.id));
     const unsubStudents = onSnapshot(qStudents, (snap) => {
       setStudents(snap.docs.map(d => ({ id: d.id, ...d.data() } as Student)));
+      setIsStudentsLoading(false);
     }, (err) => {
       handleFirestoreError(err, OperationType.LIST, 'students', false);
+      setIsStudentsLoading(false);
     });
 
     const qStaff = query(collection(db, 'users'), where('libraryId', '==', library.id), where('role', 'in', ['library-staff', 'library-admin']));
     const unsubStaff = onSnapshot(qStaff, (snap) => {
       setStaff(snap.docs.map(d => ({ uid: d.id, ...d.data() } as UserProfile)));
+      setIsStaffLoading(false);
     }, (err) => {
       handleFirestoreError(err, OperationType.LIST, 'users-staff', false);
+      setIsStaffLoading(false);
     });
 
     const qInvites = query(collection(db, 'invitations'), where('senderLibraryId', '==', library.id));
@@ -1206,22 +1288,28 @@ export function LibraryAdminDashboard({
     const qAttendance = query(collection(db, 'attendance_logs'), where('libraryId', '==', library.id));
     const unsubAttendance = onSnapshot(qAttendance, (snap) => {
       setAttendance(snap.docs.map(d => ({ id: d.id, ...d.data() } as AttendanceLog)));
+      setIsAttendanceLoading(false);
     }, (err) => {
       handleFirestoreError(err, OperationType.LIST, 'attendance_logs', false);
+      setIsAttendanceLoading(false);
     });
 
     const qInquiries = query(collection(db, 'inquiries'), where('libraryId', '==', library.id));
     const unsubInquiries = onSnapshot(qInquiries, (snap) => {
       setInquiries(snap.docs.map(d => ({ id: d.id, ...d.data() } as Inquiry)));
+      setIsInquiriesLoading(false);
     }, (err) => {
       handleFirestoreError(err, OperationType.LIST, 'inquiries', false);
+      setIsInquiriesLoading(false);
     });
 
     const qBills = query(collection(db, 'bills'), where('libraryId', '==', library.id));
     const unsubBills = onSnapshot(qBills, (snap) => {
       setBills(snap.docs.map(d => ({ id: d.id, ...d.data() } as Bill)));
+      setIsBillsLoading(false);
     }, (err) => {
       handleFirestoreError(err, OperationType.LIST, 'bills', false);
+      setIsBillsLoading(false);
     });
 
     const qInvoices = query(collection(db, 'invoices'), where('libraryId', '==', library.id));
@@ -1318,6 +1406,22 @@ export function LibraryAdminDashboard({
 
   const handleAddStudent = async () => {
     if (!library) return;
+
+    if (library.strictMode && ['payment_due', 'overdue', 'expired'].includes(library.subscriptionStatus || '')) {
+      toast.error("Operation restricted: Subscription payment is pending in Strict Mode. Please settle your invoice in the Payments tab to resume.");
+      return;
+    }
+
+    const initialStudentStatus = newStudent.paymentStatus === 'paid' ? 'active' : 'pending';
+    if (initialStudentStatus === 'active') {
+      const activeCount = students.filter(s => s.status === 'active').length;
+      const seatLimit = library.subscriptionPlan?.seatLimit || library.totalSeats || 50;
+      if (activeCount >= seatLimit) {
+        toast.error(`Active seat limit reached (${activeCount}/${seatLimit} seats). Please upgrade your subscription plan or deactivate an active student to activate this student.`);
+        return;
+      }
+    }
+
     if (!validateStudentForm(newStudent)) {
       if (!newStudent.name?.trim() || !newStudent.phone?.trim() || !validatePhone(newStudent.phone) || !newStudent.email?.trim() || !validateEmail(newStudent.email)) {
         setAddStudentStep(1);
@@ -2229,6 +2333,18 @@ export function LibraryAdminDashboard({
   };
 
   const handleEnableStudent = async (student: Student) => {
+    if (library?.strictMode && ['payment_due', 'overdue', 'expired'].includes(library?.subscriptionStatus || '')) {
+      toast.error("Operation restricted: Subscription payment is pending in Strict Mode. Please settle your invoice in the Payments tab to resume.");
+      return;
+    }
+
+    const activeCount = students.filter(s => s.status === 'active').length;
+    const seatLimit = library?.subscriptionPlan?.seatLimit || library?.totalSeats || 50;
+    if (activeCount >= seatLimit) {
+      toast.error(`Active seat limit reached (${activeCount}/${seatLimit} seats). Please upgrade your subscription plan or deactivate an active student to activate this student.`);
+      return;
+    }
+
     try {
       let updateData: any = { status: 'active' };
       if (student.seatNumber) {
@@ -2244,6 +2360,25 @@ export function LibraryAdminDashboard({
       }
       await updateDoc(doc(db, 'students', student.id), updateData);
       await logAction('ENABLE_STUDENT', { studentId: student.id, name: student.name });
+
+      // Check seat utilization notice
+      const newActiveCount = activeCount + 1;
+      if (newActiveCount >= Math.floor(seatLimit * 0.9)) {
+        try {
+          if (library?.ownerUid) {
+            await sendNotification({
+              userUid: library.ownerUid,
+              title: newActiveCount >= seatLimit ? 'Seat Limit Reached (100%)' : 'High Seat Capacity Warning (90%)',
+              message: `Your active student count is now ${newActiveCount}/${seatLimit} seats (${Math.round((newActiveCount / seatLimit) * 100)}%). ${newActiveCount >= seatLimit ? 'Please upgrade your plan to activate more students.' : 'Consider upgrading your plan soon.'}`,
+              type: 'seat',
+              libraryId: library.id,
+            });
+          }
+        } catch (notifErr) {
+          console.error("Failed to send seat notice:", notifErr);
+        }
+      }
+
       toast.success('Student enabled');
     } catch (error) {
       toast.error('Failed to enable student');
@@ -2692,11 +2827,22 @@ export function LibraryAdminDashboard({
           durationMinutes: duration
         });
 
-        const planLimitHours = student.planDuration ? parseInt(student.planDuration) : 0;
+        const planLimitHours = parsePlanLimitHours(student.planDuration);
         if (planLimitHours > 0) {
           const totalMinsToday = attendance
             .filter(a => a.studentId === student.id && a.dateString === activeRecord.dateString)
-            .reduce((sum, log) => sum + (log.durationMinutes || 0), 0) + duration;
+            .reduce((sum, log) => {
+              let mins = log.durationMinutes || 0;
+              const loginT = log.loginTime ? toJSDate(log.loginTime) : null;
+              if (log.logoutTime) {
+                const logoutT = toJSDate(log.logoutTime);
+                if (loginT && logoutT) {
+                  const calc = Math.round((logoutT.getTime() - loginT.getTime()) / 60000);
+                  if (calc > 0) mins = Math.max(mins, calc);
+                }
+              }
+              return sum + mins;
+            }, 0) + duration;
           
           if (totalMinsToday > planLimitHours * 60) {
             const extraMins = totalMinsToday - (planLimitHours * 60);
@@ -3021,18 +3167,60 @@ export function LibraryAdminDashboard({
     }, 1500);
   };
 
+  const overtimeStudents = useMemo(() => {
+    const todayStr = format(new Date(), 'yyyy-MM-dd');
+    return activeStudentsList.map(student => {
+      const planLimitHours = parsePlanLimitHours(student.planDuration);
+      if (planLimitHours <= 0) return null;
+      
+      const logsToday = attendance.filter(a => a.studentId === student.id && a.dateString === todayStr);
+      const totalMinsToday = logsToday.reduce((sum, log) => {
+        let mins = log.durationMinutes || 0;
+        const loginTime = log.loginTime ? toJSDate(log.loginTime) : null;
+        if (log.logoutTime) {
+          const logoutTime = toJSDate(log.logoutTime);
+          if (loginTime && logoutTime) {
+            const calc = Math.round((logoutTime.getTime() - loginTime.getTime()) / 60000);
+            if (calc > 0) mins = Math.max(mins, calc);
+          }
+        } else if (loginTime) {
+          mins = Math.max(0, differenceInMinutes(new Date(), loginTime));
+        }
+        return sum + mins;
+      }, 0);
+
+      const allowedMins = planLimitHours * 60;
+      if (totalMinsToday > allowedMins) {
+        return {
+          ...student,
+          planDuration: `${planLimitHours}h`,
+          allowedMins,
+          actualDuration: totalMinsToday,
+          exceededMins: totalMinsToday - allowedMins
+        };
+      }
+      return null;
+    }).filter(Boolean) as any[];
+  }, [activeStudentsList, attendance]);
+
+  if (isLibraryLoading) {
+    return <SkeletonDashboard />;
+  }
+
   if (!library) {
     return (
-      <div className="flex flex-col items-center justify-center py-20">
-        <Building2 className="mb-4 h-12 w-12 text-slate-300" />
-        <h2 className="text-xl font-semibold">No Library Found</h2>
-        <p className="text-slate-500">You haven't been assigned to a library yet.</p>
+      <div className="flex flex-col items-center justify-center py-20 text-center px-4">
+        <div className="p-4 bg-slate-100 rounded-2xl mb-4 text-slate-400">
+          <Building2 className="h-12 w-12" />
+        </div>
+        <h2 className="text-xl font-bold text-slate-800">No Library Found</h2>
+        <p className="text-slate-500 text-sm max-w-sm mt-1">You haven't been assigned to a library yet.</p>
       </div>
     );
   }
 
   // 🔓 3. BLOCK WITH PAYMENT ACCESS
-  if (!library.isActive && library.billingMode !== 'free') {
+  if ((!library.isActive || library.subscriptionStatus === 'suspended') && library.billingMode !== 'free') {
     const pendingInvoices = myInvoices.filter(i => i.status === 'pending');
     return (
       <div className="flex flex-col items-center justify-center py-10 px-4">
@@ -3105,45 +3293,6 @@ export function LibraryAdminDashboard({
       </div>
     );
   }
-
-  const overtimeStudents = activeStudentsList.filter(student => {
-    const planLimitHours = student.planDuration ? parseInt(student.planDuration) : 0;
-    if (planLimitHours <= 0) return false;
-    
-    const todayStr = format(new Date(), 'yyyy-MM-dd');
-    const logsToday = attendance.filter(a => a.studentId === student.id && a.dateString === todayStr);
-    
-    const totalMinsToday = logsToday.reduce((sum, log) => {
-      if (log.logoutTime) {
-        return sum + (log.durationMinutes || 0);
-      } else {
-        const loginTime = toJSDate(log.loginTime);
-        if (loginTime) return sum + differenceInMinutes(new Date(), loginTime);
-        return sum;
-      }
-    }, 0);
-    
-    return totalMinsToday > (planLimitHours * 60);
-  }).map(student => {
-     const planLimitHours = parseInt(student.planDuration!);
-     const todayStr = format(new Date(), 'yyyy-MM-dd');
-     const logsToday = attendance.filter(a => a.studentId === student.id && a.dateString === todayStr);
-     const totalMinsToday = logsToday.reduce((sum, log) => {
-      if (log.logoutTime) {
-        return sum + (log.durationMinutes || 0);
-      } else {
-        const loginTime = toJSDate(log.loginTime);
-        if (loginTime) return sum + differenceInMinutes(new Date(), loginTime);
-        return sum;
-      }
-    }, 0);
-    return {
-      ...student,
-      allowedMins: planLimitHours * 60,
-      actualDuration: totalMinsToday,
-      exceededMins: totalMinsToday - (planLimitHours * 60)
-    };
-  });
 
   const baseBill = occupiedSeats * 10;
   let estimatedDiscount = 0;
@@ -8197,12 +8346,12 @@ export function LibraryAdminDashboard({
                         setInviteResult(null);
                       }
                     }}>
-                      <DialogTrigger>
+                      <DialogTrigger render={
                         <Button className="bg-blue-600 hover:bg-blue-700 text-white rounded-xl font-bold flex items-center gap-1.5 shadow-md shadow-blue-500/10">
                           <Plus className="w-4 h-4" />
                           Send Invitation
                         </Button>
-                      </DialogTrigger>
+                      } />
                       <DialogContent className="rounded-3xl sm:max-w-[480px] p-6">
                         <DialogHeader>
                           <DialogTitle className="text-lg font-black text-slate-900">Send Library Invitation</DialogTitle>
@@ -8867,6 +9016,154 @@ export function LibraryAdminDashboard({
                     {logoError && (
                       <p className="text-[10px] font-bold text-red-500 w-full mt-1 text-left">{logoError}</p>
                     )}
+                  </div>
+
+                  {/* Custom PWA & Dynamic Multi-Tenant Branding Details */}
+                  <div className="space-y-4 pt-4 border-t border-slate-100">
+                    <div className="flex items-center gap-2">
+                      <SettingsIcon className="h-4 w-4 text-primary" />
+                      <span className="text-[10px] font-black text-slate-500 uppercase tracking-wider">PWA & App Branding</span>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div className="flex flex-col gap-1.5">
+                        <Label htmlFor="brandShortName" className="text-[10px] font-black uppercase tracking-normal text-slate-400">App Short Name (PWA Shortcut Name)</Label>
+                        <Input 
+                          id="brandShortName" 
+                          placeholder="e.g. CodingNxt"
+                          value={library.branding?.shortName || ''} 
+                          className="rounded-xl h-11 border-slate-200 focus:border-primary font-medium"
+                          onChange={(e) => {
+                            const value = e.target.value.substring(0, 12);
+                            setLibrary({
+                              ...library,
+                              branding: {
+                                ...library.branding,
+                                shortName: value,
+                                primaryColor: library.branding?.primaryColor || '#2563eb',
+                                backgroundColorAccent: library.branding?.backgroundColorAccent || '#f8fafc',
+                                textColor: library.branding?.textColor || '#000000',
+                                enableCustomTheme: library.branding?.enableCustomTheme ?? true
+                              }
+                            });
+                          }}
+                        />
+                      </div>
+
+                      <div className="flex flex-col gap-1.5">
+                        <Label htmlFor="brandThemeColor" className="text-[10px] font-black uppercase tracking-normal text-slate-400">Primary Brand Color</Label>
+                        <div className="flex gap-2">
+                          <Input 
+                            id="brandThemeColor" 
+                            type="color"
+                            value={library.branding?.primaryColor || '#2563eb'} 
+                            className="w-11 h-11 p-1 rounded-xl border border-slate-200 cursor-pointer shrink-0"
+                            onChange={(e) => {
+                              setLibrary({
+                                ...library,
+                                branding: {
+                                  ...library.branding,
+                                  primaryColor: e.target.value,
+                                  shortName: library.branding?.shortName || '',
+                                  backgroundColorAccent: library.branding?.backgroundColorAccent || '#f8fafc',
+                                  textColor: library.branding?.textColor || '#000000',
+                                  enableCustomTheme: library.branding?.enableCustomTheme ?? true
+                                }
+                              });
+                            }}
+                          />
+                          <Input 
+                            type="text"
+                            value={library.branding?.primaryColor || '#2563eb'} 
+                            className="rounded-xl h-11 border-slate-200 font-mono text-xs flex-1"
+                            onChange={(e) => {
+                              setLibrary({
+                                ...library,
+                                branding: {
+                                  ...library.branding,
+                                  primaryColor: e.target.value,
+                                  shortName: library.branding?.shortName || '',
+                                  backgroundColorAccent: library.branding?.backgroundColorAccent || '#f8fafc',
+                                  textColor: library.branding?.textColor || '#000000',
+                                  enableCustomTheme: library.branding?.enableCustomTheme ?? true
+                                }
+                              });
+                            }}
+                          />
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div className="flex flex-col gap-1.5">
+                        <Label htmlFor="brandBgColor" className="text-[10px] font-black uppercase tracking-normal text-slate-400">Splash Background Color</Label>
+                        <div className="flex gap-2">
+                          <Input 
+                            id="brandBgColor" 
+                            type="color"
+                            value={library.branding?.backgroundColorAccent || '#f8fafc'} 
+                            className="w-11 h-11 p-1 rounded-xl border border-slate-200 cursor-pointer shrink-0"
+                            onChange={(e) => {
+                              setLibrary({
+                                ...library,
+                                branding: {
+                                  ...library.branding,
+                                  backgroundColorAccent: e.target.value,
+                                  shortName: library.branding?.shortName || '',
+                                  primaryColor: library.branding?.primaryColor || '#2563eb',
+                                  textColor: library.branding?.textColor || '#000000',
+                                  enableCustomTheme: library.branding?.enableCustomTheme ?? true
+                                }
+                              });
+                            }}
+                          />
+                          <Input 
+                            type="text"
+                            value={library.branding?.backgroundColorAccent || '#f8fafc'} 
+                            className="rounded-xl h-11 border-slate-200 font-mono text-xs flex-1"
+                            onChange={(e) => {
+                              setLibrary({
+                                ...library,
+                                branding: {
+                                  ...library.branding,
+                                  backgroundColorAccent: e.target.value,
+                                  shortName: library.branding?.shortName || '',
+                                  primaryColor: library.branding?.primaryColor || '#2563eb',
+                                  textColor: library.branding?.textColor || '#000000',
+                                  enableCustomTheme: library.branding?.enableCustomTheme ?? true
+                                }
+                              });
+                            }}
+                          />
+                        </div>
+                      </div>
+
+                      <div className="flex items-center gap-3 pt-6">
+                        <input 
+                          type="checkbox"
+                          id="brandEnableCustom"
+                          className="rounded border-slate-300 text-primary focus:ring-primary h-4 w-4 shrink-0"
+                          checked={library.branding?.enableCustomTheme ?? true}
+                          onChange={(e) => {
+                            setLibrary({
+                              ...library,
+                              branding: {
+                                ...library.branding,
+                                enableCustomTheme: e.target.checked,
+                                shortName: library.branding?.shortName || '',
+                                primaryColor: library.branding?.primaryColor || '#2563eb',
+                                backgroundColorAccent: library.branding?.backgroundColorAccent || '#f8fafc',
+                                textColor: library.branding?.textColor || '#000000'
+                              }
+                            });
+                          }}
+                        />
+                        <div className="space-y-0.5">
+                          <Label htmlFor="brandEnableCustom" className="text-xs font-bold text-slate-700 cursor-pointer">Enable Custom PWA Branding</Label>
+                          <p className="text-[10px] text-slate-400">Applies theme, colors and name to Student app portal instantly.</p>
+                        </div>
+                      </div>
+                    </div>
                   </div>
                 </div>
               </CardContent>

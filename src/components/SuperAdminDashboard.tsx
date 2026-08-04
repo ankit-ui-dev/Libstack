@@ -23,8 +23,11 @@ import {
   getAggregateFromServer, 
   sum 
 , writeBatch, Timestamp } from 'firebase/firestore';
-import { Library, UserProfile, Student, Invoice, AttendanceLog, Bill, DiscountRequest, SystemLog } from '../types';
+import { Library, UserProfile, Student, Invoice, AttendanceLog, Bill, DiscountRequest, SystemLog, SubscriptionPlan, BillingDuration } from '../types';
 import { InvoiceModernView } from './InvoiceModernView';
+import { sendNotification, DEFAULT_SUBSCRIPTION_PLANS } from '../services/notificationService';
+import { getSubscriptionPlans, getBillingDurations, getBillingSettings, BillingSettings, saveSubscriptionPlan, deleteSubscriptionPlan, saveBillingDuration, deleteBillingDuration, saveBillingSettings } from '../services/subscriptionService';
+import { SubscriptionPlanSelector } from './forms/SubscriptionPlanSelector';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from './ui/card';
 import { Button } from './ui/button';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from './ui/table';
@@ -35,7 +38,7 @@ import { Label } from './ui/label';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from './ui/select';
 import { toast } from 'sonner';
 import { ConfirmationModal } from './ui/ConfirmationModal';
-import { Users, Building2, IndianRupee, TrendingUp, Plus, Search, Trash2, Edit2, FileText, Download, CheckCircle2, Clock, AlertTriangle, CreditCard, ShieldCheck, ChevronUp, ChevronDown, Loader2, ExternalLink, Terminal, History, Filter, Copy, FileJson, RefreshCcw, X, User, Globe, Cpu, Laptop, Smartphone, Phone, Check, Eye as EyeIcon, UserPlus, ArrowRight, Wallet, TrendingDown } from 'lucide-react';
+import { Users, Building2, IndianRupee, TrendingUp, Plus, Search, Trash2, Edit2, FileText, Download, CheckCircle2, Clock, AlertTriangle, CreditCard, ShieldCheck, ChevronUp, ChevronDown, Loader2, ExternalLink, Terminal, History, Filter, Copy, FileJson, RefreshCcw, X, User, Globe, Cpu, Laptop, Smartphone, Phone, Check, Eye as EyeIcon, UserPlus, ArrowRight, Wallet, TrendingDown, Calendar, Settings } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer } from 'recharts';
 import { format, startOfMonth, subMonths, endOfMonth, getDaysInMonth } from 'date-fns';
@@ -78,6 +81,44 @@ export function SuperAdminDashboard({ user, activeView: propActiveView = 'dashbo
   const [search, setSearch] = useState('');
   const [isAdding, setIsAdding] = useState(false);
   const [editingLib, setEditingLib] = useState<Library | null>(null);
+  const [newLibPlan, setNewLibPlan] = useState<SubscriptionPlan>(DEFAULT_SUBSCRIPTION_PLANS[1]);
+  const [newLibCustomSeats, setNewLibCustomSeats] = useState(150);
+  const [newLibCustomPrice, setNewLibCustomPrice] = useState(1200);
+  const [editingCustomSeats, setEditingCustomSeats] = useState(150);
+  const [editingCustomPrice, setEditingCustomPrice] = useState(1200);
+
+  // Dynamic subscription database setup state
+  const [plans, setPlans] = useState<SubscriptionPlan[]>([]);
+  const [durations, setDurations] = useState<BillingDuration[]>([]);
+  const [billingSettings, setBillingSettings] = useState<BillingSettings | null>(null);
+
+  // Trigger reloading of dynamic lists
+  const loadDynamicSubscriptionData = async () => {
+    try {
+      const fetchedPlans = await getSubscriptionPlans(true);
+      const fetchedDurations = await getBillingDurations(true);
+      const fetchedSettings = await getBillingSettings(true);
+      setPlans(fetchedPlans);
+      setDurations(fetchedDurations);
+      setBillingSettings(fetchedSettings);
+    } catch (err) {
+      console.error("Failed to load dynamic subscription database setup:", err);
+    }
+  };
+
+  useEffect(() => {
+    loadDynamicSubscriptionData();
+  }, []);
+
+  // Subscription Setup manager states
+  const [editingPlanItem, setEditingPlanItem] = useState<SubscriptionPlan | null>(null);
+  const [editingDurationItem, setEditingDurationItem] = useState<BillingDuration | null>(null);
+  const [isPlanModalOpen, setIsPlanModalOpen] = useState(false);
+  const [isDurationModalOpen, setIsDurationModalOpen] = useState(false);
+  const [savingPlan, setSavingPlan] = useState(false);
+  const [savingDuration, setSavingDuration] = useState(false);
+  const [savingSettings, setSavingSettings] = useState(false);
+
   const [selectedLibraryForDetails, setSelectedLibraryForDetails] = useState<Library | null>(null);
   const [isGenModalOpen, setIsGenModalOpen] = useState(false);
   const [billingMonthToGen, setBillingMonthToGen] = useState(format(new Date(), 'MMMM yyyy'));
@@ -85,17 +126,15 @@ export function SuperAdminDashboard({ user, activeView: propActiveView = 'dashbo
   const [newLib, setNewLib] = useState({ 
     name: '', 
     address: '', 
-    totalSeats: 50, 
-    extraSeats: 0,
     ownerName: '', 
     ownerPhone: '', 
     ownerEmail: '',
     gstNumber: '',
-    billingMode: 'paid' as 'free' | 'paid',
     discountType: 'flat' as 'flat' | 'percent',
     discountValue: '' as string | number,
     paymentMode: 'manual' as 'manual' | 'both',
-    perStudentMonthlyCharge: 10
+    strictMode: false,
+    gracePeriodDays: 7,
   });
   const [formErrors, setFormErrors] = useState<Record<string, string>>({});
   const [isResetDialogOpen, setIsResetDialogOpen] = useState(false);
@@ -628,14 +667,43 @@ export function SuperAdminDashboard({ user, activeView: propActiveView = 'dashbo
 
   const validateLibForm = (data: any) => {
     const errors: Record<string, string> = {};
-    if (!data.name.trim()) errors.name = 'Library name is required';
+    if (!data.name?.trim()) errors.name = 'Library name is required';
     if (!data.ownerName?.trim()) errors.ownerName = 'Owner name is required';
-    if (data.totalSeats < 1) errors.totalSeats = 'Must have at least 1 seat';
     if (data.ownerPhone && !validatePhone(data.ownerPhone)) errors.ownerPhone = 'Enter a valid 10-digit phone number';
     if (data.gstNumber && !validateGST(data.gstNumber)) errors.gstNumber = 'Enter a valid GST number (e.g., 22AAAAA0000A1Z5)';
     
     setFormErrors(errors);
     return Object.keys(errors).length === 0;
+  };
+
+  const handleEditLibrary = (lib: Library) => {
+    const existingPlanId = lib.subscriptionPlanId || lib.subscriptionPlan?.id || 'standard';
+    const matchedPlan = DEFAULT_SUBSCRIPTION_PLANS.find(p => p.id === existingPlanId) || DEFAULT_SUBSCRIPTION_PLANS[1];
+    
+    const isCustom = existingPlanId === 'custom';
+    const seatLimit = isCustom ? (lib.totalSeats || 150) : matchedPlan.seatLimit;
+    const price = isCustom ? (lib.subscriptionPlan?.price || 1200) : matchedPlan.price;
+    
+    if (isCustom) {
+      setEditingCustomSeats(seatLimit);
+      setEditingCustomPrice(price);
+    }
+
+    setEditingLib({
+      ...lib,
+      subscriptionPlanId: matchedPlan.id,
+      subscriptionPlanName: matchedPlan.name,
+      subscriptionPlan: {
+        ...matchedPlan,
+        seatLimit,
+        price,
+      },
+      totalSeats: seatLimit,
+      discountType: lib.discountType || 'flat',
+      discountValue: lib.discountValue || 0,
+      strictMode: lib.strictMode || false,
+      gracePeriodDays: lib.gracePeriodDays || 7,
+    });
   };
 
   const handleAddLibrary = async () => {
@@ -668,14 +736,38 @@ export function SuperAdminDashboard({ user, activeView: propActiveView = 'dashbo
       const slug = baseName.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)/g, '');
       const code = (baseName.replace(/[^a-zA-Z]/g, '').substring(0, 3).toUpperCase() || 'LIB') + Math.floor(100 + Math.random() * 900);
 
+      const seatLimit = newLibPlan.id === 'custom' ? newLibCustomSeats : newLibPlan.seatLimit;
+      const basePrice = newLibPlan.id === 'custom' ? newLibCustomPrice : newLibPlan.price;
+
+      const activePlan = {
+        ...newLibPlan,
+        seatLimit,
+        price: basePrice,
+      };
+
       const libRef = await addDoc(collection(db, 'libraries'), {
-        ...newLib,
+        name: newLib.name,
+        address: newLib.address || '',
+        ownerName: newLib.ownerName,
+        ownerPhone: newLib.ownerPhone,
+        ownerEmail: newLib.ownerEmail,
+        gstNumber: newLib.gstNumber || '',
+        discountType: newLib.discountType,
+        discountValue: Number(newLib.discountValue || 0),
+        paymentMode: newLib.paymentMode || 'manual',
+        strictMode: newLib.strictMode || false,
+        gracePeriodDays: newLib.gracePeriodDays || 7,
         slug,
         code,
+        subscriptionPlanId: activePlan.id,
+        subscriptionPlanName: activePlan.name,
+        subscriptionPlan: activePlan,
+        totalSeats: seatLimit,
+        perStudentMonthlyCharge: Math.round(basePrice / (seatLimit || 1)) || 10,
+        billingMode: 'paid',
         isActive: true,
         ownerUid: targetOwnerUid,
         createdAt: serverTimestamp(),
-        paymentMode: 'manual',
         subscriptionStatus: 'active',
         nextBillingDate: endOfMonth(new Date()),
         totalOutstanding: 0
@@ -690,21 +782,21 @@ export function SuperAdminDashboard({ user, activeView: propActiveView = 'dashbo
       setNewLib({ 
         name: '', 
         address: '', 
-        totalSeats: 50, 
-        extraSeats: 0,
         ownerName: '', 
         ownerPhone: '', 
         ownerEmail: '',
         gstNumber: '',
-        billingMode: 'paid',
         discountType: 'flat',
-        discountValue: 0,
+        discountValue: '',
         paymentMode: 'manual',
-        perStudentMonthlyCharge: 10
+        strictMode: false,
+        gracePeriodDays: 7,
       });
+      setNewLibPlan(DEFAULT_SUBSCRIPTION_PLANS[1]);
       setFormErrors({});
-      toast.success('Library added successfully');
+      toast.success(`Library onboarded successfully on ${activePlan.name} (${seatLimit} seats)!`);
     } catch (error) {
+      console.error(error);
       toast.error('Failed to add library');
     } finally {
       setIsLoading(false);
@@ -747,21 +839,45 @@ export function SuperAdminDashboard({ user, activeView: propActiveView = 'dashbo
       const slug = baseName.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)/g, '');
       const code = (baseName.replace(/[^a-zA-Z]/g, '').substring(0, 3).toUpperCase() || 'LIB') + Math.floor(100 + Math.random() * 900);
 
-      // 2. Automatically Create Library
+      // 2. Automatically Create Library with dynamic trial details from registration payload
+      const regDetails = targetUser.registrationDetails || {};
+      const pricing = regDetails.calculatedPricing || {
+        monthlyPrice: 899,
+        months: 1,
+        subtotal: 899,
+        discountAmount: 0,
+        taxableAmount: 899,
+        gstAmount: 161,
+        finalAmount: 1060
+      };
+
+      const trialDays = billingSettings?.trialPeriodDays ?? 7;
+      const trialEndDate = new Date();
+      trialEndDate.setDate(trialEndDate.getDate() + trialDays);
+
       const libData = {
         name: baseName,
         slug,
         code,
         address: '',
-        totalSeats: 50,
+        totalSeats: regDetails.totalSeats || 50,
         ownerName: targetUser.name || 'Admin',
         ownerEmail: targetUser.email,
-        ownerPhone: targetUser.registrationDetails?.phone || '',
-        gstNumber: targetUser.registrationDetails?.gstNumber || '',
+        ownerPhone: regDetails.phone || '',
+        gstNumber: regDetails.gstNumber || '',
         isActive: true,
         verificationStatus: 'approved',
         accountStatus: 'active',
-        subscriptionStatus: 'active',
+        subscriptionStatus: 'trial', // Initial Trial Status (7-day trial period)
+        billingMode: 'trial',
+        subscriptionPlanId: regDetails.subscriptionPlanId || 'standard',
+        subscriptionPlanName: regDetails.subscriptionPlanName || 'Standard',
+        billingDurationId: regDetails.billingDurationId || 'monthly',
+        billingDurationMonths: regDetails.billingDurationMonths || 1,
+        billingDurationName: regDetails.billingDurationName || 'Monthly',
+        discountAppliedPercent: regDetails.discountAppliedPercent || 0,
+        gstPercentage: regDetails.gstPercentage || 18,
+        trialEndDate: trialEndDate.toISOString(),
         perStudentMonthlyCharge: 10,
         nextBillingDate: endOfMonth(new Date()),
         ownerUid: uid,
@@ -772,12 +888,49 @@ export function SuperAdminDashboard({ user, activeView: propActiveView = 'dashbo
       // 3. Link Library to User
       await updateDoc(doc(db, 'users', uid), { libraryId: libRef.id });
 
-      // Create notification for the user
+      // 4. Immediately Generate the First Invoice for this library corresponding to the chosen plan, duration, discount, and taxes
+      const invoiceData = {
+        libraryId: libRef.id,
+        libraryName: baseName,
+        billingMonth: new Date().toLocaleString('default', { month: 'long', year: 'numeric' }),
+        subscriptionPlanId: regDetails.subscriptionPlanId || 'standard',
+        subscriptionPlanName: regDetails.subscriptionPlanName || 'Standard',
+        planPrice: pricing.monthlyPrice,
+        seatLimit: regDetails.totalSeats || 50,
+        billingCycle: regDetails.billingDurationId || 'monthly',
+        billingDurationName: regDetails.billingDurationName || 'Monthly',
+        totalAmount: pricing.subtotal,
+        discountAmount: pricing.discountAmount,
+        discountAppliedPercent: regDetails.discountAppliedPercent || 0,
+        gstPercentage: regDetails.gstPercentage || 18,
+        gstAmount: pricing.gstAmount,
+        finalAmount: pricing.finalAmount,
+        status: "pending",
+        invoiceNumber: `INV-${new Date().toLocaleString('default', { month: 'short', year: 'numeric' }).replace(/\s+/g, '-')}-${libRef.id.substring(0, 5).toUpperCase()}`,
+        dueDate: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000), // 7 days from now
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+        version: 1
+      };
+      
+      const invoiceRef = await addDoc(collection(db, 'invoices'), invoiceData);
+
+      // Create notifications for the user
       await addDoc(collection(db, 'notifications'), {
         user_uid: uid,
         title: 'Library Approved!',
-        message: `Your library "${libData.name}" has been approved. You can now access your dashboard.`,
+        message: `Your library "${libData.name}" has been approved. You can now access your dashboard in Trial mode.`,
         type: 'system',
+        read: false,
+        created_at: serverTimestamp()
+      });
+
+      await addDoc(collection(db, 'notifications'), {
+        user_uid: uid,
+        title: "First Subscription Invoice Generated",
+        message: `Invoice #${invoiceData.invoiceNumber} of ₹${invoiceData.finalAmount} for ${invoiceData.subscriptionPlanName} is now pending. Please clear it to fully activate your subscription.`,
+        type: "platform_billing",
+        targetId: invoiceRef.id,
         read: false,
         created_at: serverTimestamp()
       });
@@ -1192,9 +1345,9 @@ export function SuperAdminDashboard({ user, activeView: propActiveView = 'dashbo
         head: [['SERVICE DESCRIPTION', 'QTY', 'UNIT PRICE', 'AMOUNT']],
         body: [
           [
-            { content: `Platform Access - ${invoice.billingMonth}\nFull dashboard access, student management, and cloud syncing for your library network.`, styles: { halign: 'left' } },
-            `${Number(invoice.activeStudentCount || 0).toFixed(2)}`,
-            fC(invoice.costPerStudent),
+            { content: `${invoice.subscriptionPlanName || 'Subscription Plan'} - ${invoice.billingMonth}\nIncludes up to ${invoice.seatLimit || library.totalSeats || 50} active seats & cloud syncing.`, styles: { halign: 'left' } },
+            '1',
+            fC(invoice.planPrice || invoice.totalAmount),
             fC(invoice.totalAmount)
           ],
           [
@@ -1430,6 +1583,14 @@ export function SuperAdminDashboard({ user, activeView: propActiveView = 'dashbo
           const invData = invDoc.data();
           const libraryId = invData.libraryId;
           
+          // Transition the library subscription status to Active and billingMode to paid
+          await updateDoc(doc(db, 'libraries', libraryId), {
+            subscriptionStatus: 'active',
+            billingMode: 'paid',
+            lastPaidInvoiceId: invoiceToUpdate.id,
+            lastPaymentDate: serverTimestamp()
+          });
+
           const libDoc = await getDoc(doc(db, 'libraries', libraryId));
           const libData = libDoc.exists() ? libDoc.data() : null;
           
@@ -1451,7 +1612,7 @@ export function SuperAdminDashboard({ user, activeView: propActiveView = 'dashbo
             addDoc(collection(db, 'notifications'), {
               user_uid: targetUid,
               title: 'Platform Payment Verified',
-              message: 'Your Platform Fee payment has been verified successfully.',
+              message: 'Your Platform Fee payment has been verified successfully. Your library subscription is now Active.',
               type: 'platform_billing',
               targetId: invoiceToUpdate.id,
               read: false,
@@ -1465,7 +1626,7 @@ export function SuperAdminDashboard({ user, activeView: propActiveView = 'dashbo
         console.error('Failed to send verification notifications:', notifErr);
       }
 
-      toast.success('Invoice marked as paid');
+      toast.success('Invoice marked as paid and library subscription activated!');
       setInvoiceToUpdate(null);
     } catch (error: any) {
       try {
@@ -1784,22 +1945,6 @@ export function SuperAdminDashboard({ user, activeView: propActiveView = 'dashbo
   const [selectedLibId, setSelectedLibId] = useState<string>('all');
   const [selectedMonth, setSelectedMonth] = useState<string>(format(new Date(), 'MMMM yyyy'));
 
-  // Calculate unique billing months available from invoices
-  const handleEditLibrary = (lib: Library) => {
-    setIsPreloadingEdit(true);
-    setTimeout(() => {
-      setEditingLib({
-        ...lib,
-        billingMode: lib.billingMode || 'paid',
-        discountType: lib.discountType || 'flat',
-        discountValue: lib.discountValue ?? 0,
-        totalSeats: lib.totalSeats ?? 0,
-        perStudentMonthlyCharge: lib.perStudentMonthlyCharge ?? 10
-      });
-      setIsPreloadingEdit(false);
-    }, 800);
-  };
-
   const FullScreenLoader = () => (
     <div className="fixed inset-0 z-[100] flex items-center justify-center bg-white/80 backdrop-blur-sm">
       <div className="flex flex-col items-center gap-4">
@@ -1816,6 +1961,75 @@ export function SuperAdminDashboard({ user, activeView: propActiveView = 'dashbo
       return 0;
     }
   });
+
+  const handleSavePlan = async (e: React.FormEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    if (!editingPlanItem) return;
+    setSavingPlan(true);
+    try {
+      await saveSubscriptionPlan(editingPlanItem);
+      toast.success("Subscription Plan saved successfully!");
+      setIsPlanModalOpen(false);
+      await loadDynamicSubscriptionData();
+    } catch (err: any) {
+      toast.error("Failed to save plan: " + err.message);
+    } finally {
+      setSavingPlan(false);
+    }
+  };
+
+  const handleDeletePlan = async (planId: string) => {
+    if (!confirm("Are you sure you want to delete this subscription plan? Libraries on this plan will not be deleted but won't be able to re-select it.")) return;
+    try {
+      await deleteSubscriptionPlan(planId);
+      toast.success("Subscription Plan deleted successfully!");
+      await loadDynamicSubscriptionData();
+    } catch (err: any) {
+      toast.error("Failed to delete plan: " + err.message);
+    }
+  };
+
+  const handleSaveDuration = async (e: React.FormEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    if (!editingDurationItem) return;
+    setSavingDuration(true);
+    try {
+      await saveBillingDuration(editingDurationItem);
+      toast.success("Billing Duration saved successfully!");
+      setIsDurationModalOpen(false);
+      await loadDynamicSubscriptionData();
+    } catch (err: any) {
+      toast.error("Failed to save duration: " + err.message);
+    } finally {
+      setSavingDuration(false);
+    }
+  };
+
+  const handleDeleteDuration = async (durationId: string) => {
+    if (!confirm("Are you sure you want to delete this billing duration/discount?")) return;
+    try {
+      await deleteBillingDuration(durationId);
+      toast.success("Billing Duration deleted!");
+      await loadDynamicSubscriptionData();
+    } catch (err: any) {
+      toast.error("Failed to delete duration: " + err.message);
+    }
+  };
+
+  const handleUpdateBillingSettings = async (e: React.FormEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    if (!billingSettings) return;
+    setSavingSettings(true);
+    try {
+      await saveBillingSettings(billingSettings);
+      toast.success("Billing settings updated successfully!");
+      await loadDynamicSubscriptionData();
+    } catch (err: any) {
+      toast.error("Failed to save billing settings: " + err.message);
+    } finally {
+      setSavingSettings(false);
+    }
+  };
 
   const renderMainContent = () => {
     if (activeView === 'approvals') {
@@ -2278,8 +2492,8 @@ export function SuperAdminDashboard({ user, activeView: propActiveView = 'dashbo
                 />
               </div>
               <Dialog open={isGenModalOpen} onOpenChange={setIsGenModalOpen}>
-                <DialogTrigger render={<Button className="gap-2 rounded-xl h-10 w-full sm:w-auto px-6 font-bold shadow-lg hover:shadow-xl transition-all"><Clock size={20} /> Generate Monthly Bills</Button>} />
-                <DialogContent className="rounded-3xl sm:max-w-[400px]">
+                <DialogTrigger render={<Button className="gap-2 rounded-[15px] h-10 w-full sm:w-auto px-6 font-bold shadow-lg hover:shadow-xl transition-all"><Clock size={20} /> Generate Monthly Bills</Button>} />
+                <DialogContent className="rounded-[15px] sm:max-w-[400px]">
                   <DialogHeader>
                     <DialogTitle>Generate Monthly Bills</DialogTitle>
                     <DialogDescription>
@@ -2290,7 +2504,7 @@ export function SuperAdminDashboard({ user, activeView: propActiveView = 'dashbo
                     <div className="space-y-2">
                       <Label>Select Billing Month</Label>
                       <Select value={billingMonthToGen} onValueChange={(v: any) => setBillingMonthToGen(v)}>
-                        <SelectTrigger className="rounded-xl">
+                        <SelectTrigger className="rounded-[15px]">
                           <SelectValue />
                         </SelectTrigger>
                         <SelectContent>
@@ -2302,137 +2516,143 @@ export function SuperAdminDashboard({ user, activeView: propActiveView = 'dashbo
                         </SelectContent>
                       </Select>
                     </div>
-                    <div className="p-3 bg-amber-50 border border-amber-100 rounded-xl flex gap-3">
+                    <div className="p-3 bg-amber-50 border border-amber-100 rounded-[15px] flex gap-3">
                       <AlertTriangle className="h-5 w-5 text-amber-600 shrink-0" />
                       <p className="text-xs text-amber-700">Bills can only be generated once per month. Duplicate generation will be skipped for existing invoices.</p>
                     </div>
                   </div>
                   <DialogFooter>
-                    <Button variant="outline" onClick={() => setIsGenModalOpen(false)} className="rounded-xl">Cancel</Button>
-                    <Button onClick={() => handleGenerateMonthlyBills(billingMonthToGen)} isLoading={isLoading} className="rounded-xl font-bold">Generate Bills</Button>
+                    <Button variant="outline" onClick={() => setIsGenModalOpen(false)} className="rounded-[15px]">Cancel</Button>
+                    <Button onClick={() => handleGenerateMonthlyBills(billingMonthToGen)} isLoading={isLoading} className="rounded-[15px] font-bold">Generate Bills</Button>
                   </DialogFooter>
                 </DialogContent>
               </Dialog>
               <Dialog open={isAdding} onOpenChange={setIsAdding}>
-                <DialogTrigger render={<Button className="gap-2 rounded-xl h-10 w-full sm:w-auto px-6 font-bold shadow-lg hover:shadow-xl transition-all"><Plus size={20} /> Add Library</Button>} />
-                <DialogContent className="rounded-3xl sm:max-w-[600px] max-h-[90vh] overflow-y-auto">
-                  <DialogHeader><DialogTitle>Onboard New Library</DialogTitle></DialogHeader>
+                <DialogTrigger render={<Button className="gap-2 rounded-[15px] h-10 w-full sm:w-auto px-6 font-bold shadow-lg hover:shadow-xl transition-all"><Plus size={20} /> Add Library</Button>} />
+                <DialogContent className="rounded-[15px] sm:max-w-[650px] max-h-[90vh] overflow-y-auto">
+                  <DialogHeader>
+                    <DialogTitle className="text-xl font-bold">Onboard New Library</DialogTitle>
+                    <DialogDescription>Add a new library tenant and select their subscription plan</DialogDescription>
+                  </DialogHeader>
                   <div className="grid gap-6 py-4">
                     <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                       <div className="space-y-2">
-                        <Label>Library Name</Label>
+                        <Label className="text-xs font-bold">Library Name <span className="text-red-500">*</span></Label>
                         <Input 
                           value={newLib.name} 
                           onChange={e => setNewLib({...newLib, name: e.target.value})} 
-                          className={cn("rounded-xl", formErrors.name && "border-red-500")}
+                          className={cn("rounded-[15px]", formErrors.name && "border-red-500")}
+                          placeholder="e.g. Imperial Study Library"
                         />
                         {formErrors.name && <p className="text-[10px] text-red-500 font-bold">{formErrors.name}</p>}
                       </div>
                       <div className="space-y-2">
-                        <Label>Owner Name</Label>
+                        <Label className="text-xs font-bold">Owner Name <span className="text-red-500">*</span></Label>
                         <Input 
                           value={newLib.ownerName} 
                           onChange={e => setNewLib({...newLib, ownerName: e.target.value})} 
-                          className={cn("rounded-xl", formErrors.ownerName && "border-red-500")}
+                          className={cn("rounded-[15px]", formErrors.ownerName && "border-red-500")}
+                          placeholder="Owner full name"
                         />
                       </div>
                     </div>
                     
                     <div className="space-y-2">
-                      <Label>Address</Label>
+                      <Label className="text-xs font-bold">Address</Label>
                       <Input 
                         value={newLib.address || ''} 
                         onChange={e => setNewLib({...newLib, address: e.target.value})} 
-                        className={cn("rounded-xl", formErrors.address && "border-red-500")}
+                        className="rounded-[15px]"
+                        placeholder="Library location address"
                       />
                     </div>
 
-                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                    <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
                       <div className="space-y-2">
-                        <Label>Owner Email</Label>
+                        <Label className="text-xs font-bold">Owner Email</Label>
                         <Input 
                           value={newLib.ownerEmail} 
                           onChange={e => setNewLib({...newLib, ownerEmail: e.target.value})} 
-                          className="rounded-xl"
+                          className="rounded-[15px]"
+                          placeholder="owner@library.com"
                         />
                       </div>
                       <div className="space-y-2">
-                        <Label>Owner Phone</Label>
+                        <Label className="text-xs font-bold">Owner Phone</Label>
                         <Input 
                           value={newLib.ownerPhone} 
                           onChange={e => setNewLib({...newLib, ownerPhone: normalizePhone(e.target.value)})} 
-                          className={cn("rounded-xl", formErrors.ownerPhone && "border-red-500")}
+                          className={cn("rounded-[15px]", formErrors.ownerPhone && "border-red-500")}
+                          placeholder="10-digit mobile"
+                        />
+                      </div>
+                      <div className="space-y-2">
+                        <Label className="text-xs font-bold">GST Number</Label>
+                        <Input 
+                          value={newLib.gstNumber} 
+                          onChange={e => setNewLib({...newLib, gstNumber: e.target.value})} 
+                          className="rounded-[15px]"
+                          placeholder="Optional GST"
                         />
                       </div>
                     </div>
 
-                    <div className="grid grid-cols-2 md:grid-cols-3 gap-4">
-                      <div className="space-y-2">
-                        <Label>Standard Seats</Label>
-                        <Input 
-                          type="number"
-                          value={newLib.totalSeats === 0 ? '' : newLib.totalSeats || ''} 
-                          onFocus={e => e.target.select()}
-                          onChange={e => setNewLib({...newLib, totalSeats: e.target.value === '' ? 0 : parseInt(e.target.value) || 0})} 
-                          className="rounded-xl"
-                        />
-                      </div>
-                      <div className="space-y-2">
-                        <Label>Per Student Charge (₹)</Label>
-                        <Input 
-                          type="number"
-                          value={newLib.perStudentMonthlyCharge} 
-                          onFocus={e => e.target.select()}
-                          onChange={e => setNewLib({...newLib, perStudentMonthlyCharge: parseInt(e.target.value) || 0})} 
-                          className="rounded-xl font-bold"
-                        />
-                      </div>
-                      <div className="space-y-2">
-                        <Label>Billing Mode</Label>
-                        <Select value={newLib.billingMode} onValueChange={(v: any) => setNewLib({...newLib, billingMode: v as 'free' | 'paid'})}>
-                          <SelectTrigger className="rounded-xl"><SelectValue /></SelectTrigger>
-                          <SelectContent>
-                            <SelectItem value="paid">Paid (Standard)</SelectItem>
-                            <SelectItem value="free">Free Project</SelectItem>
-                          </SelectContent>
-                        </Select>
-                      </div>
-                      <div className="space-y-2">
-                        <Label>Discount Type</Label>
-                        <Select value={newLib.discountType} onValueChange={(v: any) => setNewLib({...newLib, discountType: v as 'flat' | 'percent'})}>
-                          <SelectTrigger className="rounded-xl"><SelectValue /></SelectTrigger>
-                          <SelectContent>
-                            <SelectItem value="flat">Flat Cash</SelectItem>
-                            <SelectItem value="percent">Percentage %</SelectItem>
-                          </SelectContent>
-                        </Select>
-                      </div>
-                  </div>
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                    <div className="space-y-2">
-                      <Label>Discount Value</Label>
-                      <Input 
-                        type="number"
-                        value={newLib.discountValue} 
-                        onFocus={e => e.target.select()}
-                        onChange={e => setNewLib({...newLib, discountValue: e.target.value})} 
-                        className="rounded-xl font-bold"
+                    {/* Subscription Plan Selection */}
+                    <div className="pt-2">
+                      <SubscriptionPlanSelector
+                        selectedPlanId={newLibPlan.id}
+                        onSelectPlan={(plan) => setNewLibPlan(plan)}
+                        customSeats={newLibCustomSeats}
+                        customPrice={newLibCustomPrice}
+                        onCustomSeatsChange={setNewLibCustomSeats}
+                        onCustomPriceChange={setNewLibCustomPrice}
                       />
                     </div>
-                    <div className="space-y-2 bg-slate-50 p-3 rounded-xl border border-slate-100">
-                      <Label className="text-[10px] uppercase font-bold text-slate-400">Monthly Bill Preview</Label>
-                      <div className="flex items-baseline gap-1">
-                        <span className="text-lg font-black text-slate-900 leading-none">
-                          ₹{Math.max(0, 500 - (newLib.discountType === 'percent' ? (500 * Number(newLib.discountValue || 0)) / 100 : Number(newLib.discountValue || 0))).toFixed(2)}
-                        </span>
-                        <span className="text-[10px] font-bold text-slate-400 uppercase tracking-tighter">/ 50 seats</span>
+
+                    {/* Discount & Billing Section */}
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 bg-slate-50 p-4 rounded-[15px] border border-slate-100">
+                      <div className="space-y-2">
+                        <Label className="text-xs font-bold text-slate-700">Discount Type</Label>
+                        <Select value={newLib.discountType} onValueChange={(v: any) => setNewLib({...newLib, discountType: v as 'flat' | 'percent'})}>
+                          <SelectTrigger className="rounded-[15px] bg-white"><SelectValue /></SelectTrigger>
+                          <SelectContent>
+                            <SelectItem value="flat">Flat Cash (₹)</SelectItem>
+                            <SelectItem value="percent">Percentage (%)</SelectItem>
+                          </SelectContent>
+                        </Select>
+                      </div>
+                      <div className="space-y-2">
+                        <Label className="text-xs font-bold text-slate-700">Discount Value</Label>
+                        <Input 
+                          type="number"
+                          value={newLib.discountValue} 
+                          onFocus={e => e.target.select()}
+                          onChange={e => setNewLib({...newLib, discountValue: e.target.value})} 
+                          className="rounded-[15px] bg-white font-bold"
+                          placeholder="0"
+                        />
+                      </div>
+                      <div className="space-y-1 bg-white p-3 rounded-[15px] border border-slate-200 flex flex-col justify-center">
+                        <span className="text-[10px] uppercase font-bold text-slate-400">Net Monthly Bill</span>
+                        {(() => {
+                          const basePrice = newLibPlan.id === 'custom' ? newLibCustomPrice : newLibPlan.price;
+                          const seats = newLibPlan.id === 'custom' ? newLibCustomSeats : newLibPlan.seatLimit;
+                          const discVal = Number(newLib.discountValue || 0);
+                          const discountAmount = newLib.discountType === 'percent' ? (basePrice * discVal) / 100 : discVal;
+                          const netBill = Math.max(0, basePrice - discountAmount);
+                          return (
+                            <div>
+                              <div className="text-xl font-black text-primary leading-none">₹{netBill.toFixed(0)}<span className="text-[10px] font-normal text-slate-500">/mo</span></div>
+                              <span className="text-[10px] text-slate-500 font-semibold">{seats} Active Seats Included</span>
+                            </div>
+                          );
+                        })()}
                       </div>
                     </div>
                   </div>
-                </div>
                   <DialogFooter>
-                    <Button variant="outline" onClick={() => setIsAdding(false)} className="rounded-xl">Cancel</Button>
-                    <Button onClick={handleAddLibrary} isLoading={isLoading} className="rounded-xl font-bold">Create Library</Button>
+                    <Button variant="outline" onClick={() => setIsAdding(false)} className="rounded-[15px]">Cancel</Button>
+                    <Button onClick={handleAddLibrary} isLoading={isLoading} className="rounded-[15px] font-bold">Onboard Library</Button>
                   </DialogFooter>
                 </DialogContent>
               </Dialog>
@@ -2607,6 +2827,423 @@ export function SuperAdminDashboard({ user, activeView: propActiveView = 'dashbo
       );
     }
 
+    if (activeView === 'subscription_setup') {
+      return (
+        <div className="space-y-8 max-w-5xl mx-auto">
+          {/* Header */}
+          <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4 bg-white p-6 rounded-2xl border border-slate-100 shadow-sm">
+            <div>
+              <h2 className="text-2xl font-black text-slate-800 tracking-tight">Subscription Setup & Pricing Engine</h2>
+              <p className="text-slate-500 text-sm mt-1">Configure real-time pricing plans, billing durations, discounts, and global parameters.</p>
+            </div>
+            <div className="flex flex-wrap gap-2">
+              <Button 
+                onClick={() => {
+                  setEditingPlanItem({
+                    id: '',
+                    name: '',
+                    description: '',
+                    price: 0,
+                    seatLimit: 0,
+                    isActive: true,
+                    billingCycle: 'monthly',
+                    features: []
+                  });
+                  setIsPlanModalOpen(true);
+                }}
+                className="bg-primary hover:bg-primary/90 font-bold rounded-xl gap-2 h-11 px-5 shadow-sm shadow-primary/10"
+              >
+                <Plus size={16} /> New Plan
+              </Button>
+              <Button 
+                onClick={() => {
+                  setEditingDurationItem({
+                    id: '',
+                    name: '',
+                    months: 1,
+                    discountPercent: 0,
+                    isActive: true
+                  });
+                  setIsDurationModalOpen(true);
+                }}
+                variant="outline"
+                className="rounded-xl font-bold gap-2 h-11 px-5 border-slate-200 hover:bg-slate-50"
+              >
+                <Plus size={16} /> New Duration
+              </Button>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 lg:grid-cols-3 gap-8">
+            {/* Global Settings */}
+            <div className="lg:col-span-1 space-y-6">
+              <Card className="border-none shadow-xl bg-white">
+                <CardHeader className="pb-4">
+                  <CardTitle className="text-lg font-bold flex items-center gap-2 text-slate-800">
+                    <Settings className="w-5 h-5 text-primary" /> Global Parameters
+                  </CardTitle>
+                  <CardDescription>
+                    These parameters apply to all registered libraries globally.
+                  </CardDescription>
+                </CardHeader>
+                <CardContent>
+                  <form onSubmit={handleUpdateBillingSettings} className="space-y-4">
+                    <div className="grid gap-2">
+                      <Label htmlFor="trialPeriodDays" className="text-sm font-semibold text-slate-700">Trial Period (Days)</Label>
+                      <Input 
+                        id="trialPeriodDays"
+                        type="number"
+                        min="0"
+                        value={billingSettings?.trialPeriodDays ?? 7}
+                        onChange={(e) => setBillingSettings(prev => prev ? { ...prev, trialPeriodDays: parseInt(e.target.value) || 0 } : null)}
+                        className="rounded-xl"
+                        required
+                      />
+                    </div>
+                    <div className="grid gap-2">
+                      <Label htmlFor="gstPercent" className="text-sm font-semibold text-slate-700">Global GST (%)</Label>
+                      <Input 
+                        id="gstPercent"
+                        type="number"
+                        min="0"
+                        max="100"
+                        value={billingSettings?.gstPercentage ?? 18}
+                        onChange={(e) => setBillingSettings(prev => prev ? { ...prev, gstPercentage: parseFloat(e.target.value) || 0 } : null)}
+                        className="rounded-xl"
+                        required
+                      />
+                    </div>
+                    <Button type="submit" className="w-full rounded-xl font-bold gap-2 mt-2" disabled={savingSettings}>
+                      {savingSettings && <Loader2 className="h-4 w-4 animate-spin" />}
+                      Save Parameters
+                    </Button>
+                  </form>
+                </CardContent>
+              </Card>
+
+              {/* Quick instructions Card */}
+              <Card className="border border-slate-100 bg-slate-50/50 rounded-2xl">
+                <CardContent className="p-5 space-y-3">
+                  <h4 className="font-bold text-slate-800 text-sm">How Pricing Works:</h4>
+                  <ul className="text-xs text-slate-600 space-y-2 list-disc list-inside">
+                    <li>Libraries choose a <strong>Plan</strong> (determines max seats).</li>
+                    <li>Libraries choose a <strong>Duration</strong> (Quarterly, Yearly, etc.).</li>
+                    <li>Discounts from the selected duration are automatically applied to the base rate.</li>
+                    <li>Tax is added on top of the discounted rate based on the global GST parameter.</li>
+                  </ul>
+                </CardContent>
+              </Card>
+            </div>
+
+            {/* Plans and Durations */}
+            <div className="lg:col-span-2 space-y-8">
+              {/* Subscription Plans Section */}
+              <Card className="border-none shadow-xl bg-white">
+                <CardHeader className="pb-2">
+                  <CardTitle className="text-lg font-bold flex items-center gap-2 text-slate-800">
+                    <Cpu className="w-5 h-5 text-primary" /> Active Pricing Plans
+                  </CardTitle>
+                  <CardDescription>
+                    Base pricing rates and student boundaries configured in the platform.
+                  </CardDescription>
+                </CardHeader>
+                <CardContent className="p-0 sm:p-6">
+                  <div className="overflow-x-auto">
+                    <Table>
+                      <TableHeader>
+                        <TableRow className="hover:bg-transparent border-slate-100">
+                          <TableHead className="font-bold text-slate-700">Plan Name</TableHead>
+                          <TableHead className="font-bold text-slate-700">Max Seats</TableHead>
+                          <TableHead className="font-bold text-slate-700 text-right">Monthly Rate</TableHead>
+                          <TableHead className="font-bold text-slate-700 text-center">Status</TableHead>
+                          <TableHead className="font-bold text-slate-700 text-center">Actions</TableHead>
+                        </TableRow>
+                      </TableHeader>
+                      <TableBody>
+                        {plans.length === 0 ? (
+                          <TableRow>
+                            <TableCell colSpan={5} className="text-center py-8 text-slate-400 font-medium">
+                              No subscription plans found. Add one to get started.
+                            </TableCell>
+                          </TableRow>
+                        ) : (
+                          plans.map(p => (
+                            <TableRow key={p.id} className="border-slate-50 hover:bg-slate-50/40">
+                              <TableCell className="font-bold text-slate-900">
+                                <div>
+                                  <p>{p.name}</p>
+                                  <span className="text-[10px] text-slate-400 font-normal block max-w-xs truncate">{p.description}</span>
+                                </div>
+                              </TableCell>
+                              <TableCell className="font-semibold text-slate-600">{p.seatLimit} seats</TableCell>
+                              <TableCell className="font-bold text-slate-900 text-right">₹{p.price}/mo</TableCell>
+                              <TableCell className="text-center">
+                                <Badge className={p.isActive ? "bg-green-50 text-green-700 hover:bg-green-100/80 border-none px-2.5 py-0.5 rounded-full font-bold" : "bg-slate-100 text-slate-500 border-none px-2.5 py-0.5 rounded-full font-bold"}>
+                                  {p.isActive ? 'Active' : 'Disabled'}
+                                </Badge>
+                              </TableCell>
+                              <TableCell>
+                                <div className="flex items-center justify-center gap-1.5">
+                                  <Button 
+                                    size="icon" 
+                                    variant="ghost" 
+                                    className="h-8 w-8 text-slate-500 hover:text-primary rounded-lg"
+                                    onClick={() => {
+                                      setEditingPlanItem(p);
+                                      setIsPlanModalOpen(true);
+                                    }}
+                                  >
+                                    <Edit2 size={14} />
+                                  </Button>
+                                  <Button 
+                                    size="icon" 
+                                    variant="ghost" 
+                                    className="h-8 w-8 text-slate-400 hover:text-red-600 rounded-lg"
+                                    onClick={() => handleDeletePlan(p.id)}
+                                  >
+                                    <Trash2 size={14} />
+                                  </Button>
+                                </div>
+                              </TableCell>
+                            </TableRow>
+                          ))
+                        )}
+                      </TableBody>
+                    </Table>
+                  </div>
+                </CardContent>
+              </Card>
+
+              {/* Billing Durations Section */}
+              <Card className="border-none shadow-xl bg-white">
+                <CardHeader className="pb-2">
+                  <CardTitle className="text-lg font-bold flex items-center gap-2 text-slate-800">
+                    <Calendar className="w-5 h-5 text-primary" /> Billing Durations & Discount Incentives
+                  </CardTitle>
+                  <CardDescription>
+                    Configure durations (e.g. quarterly, yearly) and discounts automatically computed during registration.
+                  </CardDescription>
+                </CardHeader>
+                <CardContent className="p-0 sm:p-6">
+                  <div className="overflow-x-auto">
+                    <Table>
+                      <TableHeader>
+                        <TableRow className="hover:bg-transparent border-slate-100">
+                          <TableHead className="font-bold text-slate-700">Duration Name</TableHead>
+                          <TableHead className="font-bold text-slate-700">Months</TableHead>
+                          <TableHead className="font-bold text-slate-700 text-right">Discount Applied</TableHead>
+                          <TableHead className="font-bold text-slate-700 text-center">Status</TableHead>
+                          <TableHead className="font-bold text-slate-700 text-center">Actions</TableHead>
+                        </TableRow>
+                      </TableHeader>
+                      <TableBody>
+                        {durations.length === 0 ? (
+                          <TableRow>
+                            <TableCell colSpan={5} className="text-center py-8 text-slate-400 font-medium">
+                              No billing durations found. Add one to get started.
+                            </TableCell>
+                          </TableRow>
+                        ) : (
+                          durations.sort((a,b) => a.months - b.months).map(d => (
+                            <TableRow key={d.id} className="border-slate-50 hover:bg-slate-50/40">
+                              <TableCell className="font-bold text-slate-900">{d.name}</TableCell>
+                              <TableCell className="font-semibold text-slate-600">{d.months} Month(s)</TableCell>
+                              <TableCell className="font-extrabold text-green-600 text-right">{d.discountPercent}% Off</TableCell>
+                              <TableCell className="text-center">
+                                <Badge className={d.isActive ? "bg-green-50 text-green-700 hover:bg-green-100/80 border-none px-2.5 py-0.5 rounded-full font-bold" : "bg-slate-100 text-slate-500 border-none px-2.5 py-0.5 rounded-full font-bold"}>
+                                  {d.isActive ? 'Active' : 'Disabled'}
+                                </Badge>
+                              </TableCell>
+                              <TableCell>
+                                <div className="flex items-center justify-center gap-1.5">
+                                  <Button 
+                                    size="icon" 
+                                    variant="ghost" 
+                                    className="h-8 w-8 text-slate-500 hover:text-primary rounded-lg"
+                                    onClick={() => {
+                                      setEditingDurationItem(d);
+                                      setIsDurationModalOpen(true);
+                                    }}
+                                  >
+                                    <Edit2 size={14} />
+                                  </Button>
+                                  <Button 
+                                    size="icon" 
+                                    variant="ghost" 
+                                    className="h-8 w-8 text-slate-400 hover:text-red-600 rounded-lg"
+                                    onClick={() => handleDeleteDuration(d.id)}
+                                  >
+                                    <Trash2 size={14} />
+                                  </Button>
+                                </div>
+                              </TableCell>
+                            </TableRow>
+                          ))
+                        )}
+                      </TableBody>
+                    </Table>
+                  </div>
+                </CardContent>
+              </Card>
+            </div>
+          </div>
+
+          {/* Plan Form Modal */}
+          {isPlanModalOpen && editingPlanItem && (
+            <Dialog open={isPlanModalOpen} onOpenChange={(open) => !open && setIsPlanModalOpen(false)}>
+              <DialogContent className="rounded-2xl max-w-md bg-white border border-slate-100 shadow-2xl p-6">
+                <DialogHeader className="pb-4 border-b border-slate-50">
+                  <DialogTitle className="text-xl font-bold text-slate-800">
+                    {editingPlanItem.id ? 'Edit Pricing Plan' : 'Create Pricing Plan'}
+                  </DialogTitle>
+                </DialogHeader>
+                <form onSubmit={handleSavePlan} className="space-y-4 pt-4">
+                  <div className="grid gap-1.5">
+                    <Label htmlFor="plan-name" className="text-sm font-semibold text-slate-700">Plan Name</Label>
+                    <Input 
+                      id="plan-name"
+                      value={editingPlanItem.name}
+                      onChange={(e) => setEditingPlanItem(prev => prev ? { ...prev, name: e.target.value } : null)}
+                      placeholder="e.g. Standard Growth"
+                      className="rounded-xl"
+                      required
+                    />
+                  </div>
+                  <div className="grid gap-1.5">
+                    <Label htmlFor="plan-desc" className="text-sm font-semibold text-slate-700">Short Description</Label>
+                    <Input 
+                      id="plan-desc"
+                      value={editingPlanItem.description || ''}
+                      onChange={(e) => setEditingPlanItem(prev => prev ? { ...prev, description: e.target.value } : null)}
+                      placeholder="e.g. For medium sized local libraries"
+                      className="rounded-xl"
+                    />
+                  </div>
+                  <div className="grid grid-cols-2 gap-4">
+                    <div className="grid gap-1.5">
+                      <Label htmlFor="plan-price" className="text-sm font-semibold text-slate-700">Monthly Price (INR)</Label>
+                      <Input 
+                        id="plan-price"
+                        type="number"
+                        min="0"
+                        value={editingPlanItem.price}
+                        onChange={(e) => setEditingPlanItem(prev => prev ? { ...prev, price: parseInt(e.target.value) || 0 } : null)}
+                        placeholder="e.g. 500"
+                        className="rounded-xl"
+                        required
+                      />
+                    </div>
+                    <div className="grid gap-1.5">
+                      <Label htmlFor="plan-limit" className="text-sm font-semibold text-slate-700">Seat Limit (Students)</Label>
+                      <Input 
+                        id="plan-limit"
+                        type="number"
+                        min="1"
+                        value={editingPlanItem.seatLimit}
+                        onChange={(e) => setEditingPlanItem(prev => prev ? { ...prev, seatLimit: parseInt(e.target.value) || 0 } : null)}
+                        placeholder="e.g. 100"
+                        className="rounded-xl"
+                        required
+                      />
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2 py-2">
+                    <input 
+                      id="plan-active"
+                      type="checkbox"
+                      checked={editingPlanItem.isActive}
+                      onChange={(e) => setEditingPlanItem(prev => prev ? { ...prev, isActive: e.target.checked } : null)}
+                      className="rounded border-slate-300 text-primary focus:ring-primary h-4 w-4"
+                    />
+                    <Label htmlFor="plan-active" className="text-sm font-semibold text-slate-700">Enable this plan for selection</Label>
+                  </div>
+                  <DialogFooter className="pt-4 border-t border-slate-50 flex gap-2 justify-end">
+                    <Button type="button" variant="outline" onClick={() => setIsPlanModalOpen(false)} className="rounded-xl">Cancel</Button>
+                    <Button type="submit" className="rounded-xl font-bold px-6" disabled={savingPlan}>
+                      {savingPlan && <Loader2 className="h-4 w-4 animate-spin mr-2" />}
+                      Save Plan
+                    </Button>
+                  </DialogFooter>
+                </form>
+              </DialogContent>
+            </Dialog>
+          )}
+
+          {/* Duration Form Modal */}
+          {isDurationModalOpen && editingDurationItem && (
+            <Dialog open={isDurationModalOpen} onOpenChange={(open) => !open && setIsDurationModalOpen(false)}>
+              <DialogContent className="rounded-2xl max-w-md bg-white border border-slate-100 shadow-2xl p-6">
+                <DialogHeader className="pb-4 border-b border-slate-50">
+                  <DialogTitle className="text-xl font-bold text-slate-800">
+                    {editingDurationItem.id ? 'Edit Billing Duration' : 'Create Billing Duration'}
+                  </DialogTitle>
+                </DialogHeader>
+                <form onSubmit={handleSaveDuration} className="space-y-4 pt-4">
+                  <div className="grid gap-1.5">
+                    <Label htmlFor="dur-name" className="text-sm font-semibold text-slate-700">Duration Name</Label>
+                    <Input 
+                      id="dur-name"
+                      value={editingDurationItem.name}
+                      onChange={(e) => setEditingDurationItem(prev => prev ? { ...prev, name: e.target.value } : null)}
+                      placeholder="e.g. Quarterly"
+                      className="rounded-xl"
+                      required
+                    />
+                  </div>
+                  <div className="grid grid-cols-2 gap-4">
+                    <div className="grid gap-1.5">
+                      <Label htmlFor="dur-months" className="text-sm font-semibold text-slate-700">Months</Label>
+                      <Input 
+                        id="dur-months"
+                        type="number"
+                        min="1"
+                        value={editingDurationItem.months}
+                        onChange={(e) => setEditingDurationItem(prev => prev ? { ...prev, months: parseInt(e.target.value) || 0 } : null)}
+                        placeholder="e.g. 3"
+                        className="rounded-xl"
+                        required
+                      />
+                    </div>
+                    <div className="grid gap-1.5">
+                      <Label htmlFor="dur-discount" className="text-sm font-semibold text-slate-700">Discount (%)</Label>
+                      <Input 
+                        id="dur-discount"
+                        type="number"
+                        min="0"
+                        max="100"
+                        value={editingDurationItem.discountPercent}
+                        onChange={(e) => setEditingDurationItem(prev => prev ? { ...prev, discountPercent: parseInt(e.target.value) || 0 } : null)}
+                        placeholder="e.g. 5"
+                        className="rounded-xl"
+                        required
+                      />
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2 py-2">
+                    <input 
+                      id="dur-active"
+                      type="checkbox"
+                      checked={editingDurationItem.isActive}
+                      onChange={(e) => setEditingDurationItem(prev => prev ? { ...prev, isActive: e.target.checked } : null)}
+                      className="rounded border-slate-300 text-primary focus:ring-primary h-4 w-4"
+                    />
+                    <Label htmlFor="dur-active" className="text-sm font-semibold text-slate-700">Enable this duration option</Label>
+                  </div>
+                  <DialogFooter className="pt-4 border-t border-slate-50 flex gap-2 justify-end">
+                    <Button type="button" variant="outline" onClick={() => setIsDurationModalOpen(false)} className="rounded-xl">Cancel</Button>
+                    <Button type="submit" className="rounded-xl font-bold px-6" disabled={savingDuration}>
+                      {savingDuration && <Loader2 className="h-4 w-4 animate-spin mr-2" />}
+                      Save Duration
+                    </Button>
+                  </DialogFooter>
+                </form>
+              </DialogContent>
+            </Dialog>
+          )}
+        </div>
+      );
+    }
+
     if (activeView === 'settings') {
       return (
         <div className="max-w-2xl mx-auto space-y-6">
@@ -2669,8 +3306,8 @@ export function SuperAdminDashboard({ user, activeView: propActiveView = 'dashbo
                   </p>
                 </div>
                 <Dialog open={isResetDialogOpen} onOpenChange={setIsResetDialogOpen}>
-                  <DialogTrigger render={<Button variant="destructive" className="font-bold rounded-xl whitespace-nowrap">Reset Database</Button>} />
-                  <DialogContent className="rounded-3xl">
+                  <DialogTrigger render={<Button variant="destructive" className="font-bold rounded-[15px] whitespace-nowrap">Reset Database</Button>} />
+                  <DialogContent className="rounded-[15px]">
                     <DialogHeader>
                       <DialogTitle className="text-red-600 flex items-center gap-2">
                         <AlertTriangle className="w-5 h-5" /> Warning: Permanent Data Loss
@@ -2689,19 +3326,19 @@ export function SuperAdminDashboard({ user, activeView: propActiveView = 'dashbo
                           value={resetConfirmationText}
                           onChange={(e) => setResetConfirmationText(e.target.value)}
                           placeholder="DELETE ALL"
-                          className="rounded-xl"
+                          className="rounded-[15px]"
                         />
                       </div>
                     </div>
                     <DialogFooter>
-                      <Button variant="outline" onClick={() => setIsResetDialogOpen(false)} className="rounded-xl font-bold" disabled={isWiping}>
+                      <Button variant="outline" onClick={() => setIsResetDialogOpen(false)} className="rounded-[15px] font-bold" disabled={isWiping}>
                         Cancel
                       </Button>
                       <Button 
                         variant="destructive" 
                         onClick={handleResetDatabase}
                         disabled={isWiping || resetConfirmationText.trim().toUpperCase() !== 'DELETE ALL'}
-                        className="rounded-xl font-bold flex items-center justify-center gap-2"
+                        className="rounded-[15px] font-bold flex items-center justify-center gap-2"
                       >
                         {isWiping && <Loader2 className="h-4 w-4 animate-spin" />}
                         {isWiping ? 'Wiping Database...' : 'Delete Everything'}
@@ -2724,7 +3361,7 @@ export function SuperAdminDashboard({ user, activeView: propActiveView = 'dashbo
       });
 
       return (
-        <Card className="border-none shadow-sm rounded-3xl overflow-hidden bg-white">
+        <Card className="border-none shadow-sm rounded-[15px] overflow-hidden bg-white">
           <CardHeader className="flex flex-row items-center justify-between pb-2 border-b border-slate-50 bg-white/50 backdrop-blur-md sticky top-0 z-10 px-6">
             <div>
               <CardTitle className="text-lg font-black text-slate-900 tracking-tight flex items-center gap-2">
@@ -2737,7 +3374,7 @@ export function SuperAdminDashboard({ user, activeView: propActiveView = 'dashbo
                  <Search className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 group-focus-within:text-primary transition-colors" size={14} />
                  <Input 
                    placeholder="Search message or ID..." 
-                   className="pl-9 h-9 w-[240px] rounded-xl bg-slate-50/50 border-slate-100 focus:bg-white transition-all text-xs font-medium"
+                   className="pl-9 h-9 w-[240px] rounded-[15px] bg-slate-50/50 border-slate-100 focus:bg-white transition-all text-xs font-medium"
                    value={logSearchTerm}
                    onChange={(e) => setLogSearchTerm(e.target.value)}
                  />
@@ -2845,7 +3482,7 @@ export function SuperAdminDashboard({ user, activeView: propActiveView = 'dashbo
 
     if (activeView === 'seats') {
       return (
-        <div className="flex h-[400px] items-center justify-center rounded-3xl bg-white shadow-xl">
+        <div className="flex h-[400px] items-center justify-center rounded-[15px] bg-white shadow-xl">
           <div className="text-center">
             <div className="mx-auto mb-4 grid h-12 w-12 place-items-center rounded-full bg-slate-100 text-slate-400">
               <Search size={24} />
@@ -3395,7 +4032,7 @@ export function SuperAdminDashboard({ user, activeView: propActiveView = 'dashbo
 
       {libToDelete && (
         <Dialog open={!!libToDelete} onOpenChange={(open) => !open && setLibToDelete(null)}>
-          <DialogContent className="rounded-3xl">
+          <DialogContent className="rounded-[15px]">
             <DialogHeader>
               <DialogTitle>Confirm Deletion</DialogTitle>
             </DialogHeader>
@@ -3403,8 +4040,8 @@ export function SuperAdminDashboard({ user, activeView: propActiveView = 'dashbo
               Are you sure you want to delete <strong>{libToDelete.name}</strong>? This action will permanently remove all associated data, including students, logs, and billing. This cannot be undone.
             </p>
             <DialogFooter>
-              <Button variant="outline" onClick={() => setLibToDelete(null)} className="rounded-xl">Cancel</Button>
-              <Button variant="destructive" isLoading={isDeleting} onClick={() => handleDeleteLibrary(libToDelete.id)} className="rounded-xl">Delete Library</Button>
+              <Button variant="outline" onClick={() => setLibToDelete(null)} className="rounded-[15px]">Cancel</Button>
+              <Button variant="destructive" isLoading={isDeleting} onClick={() => handleDeleteLibrary(libToDelete.id)} className="rounded-[15px]">Delete Library</Button>
             </DialogFooter>
           </DialogContent>
         </Dialog>
@@ -3412,7 +4049,7 @@ export function SuperAdminDashboard({ user, activeView: propActiveView = 'dashbo
 
       {invoiceToUpdate && (
         <Dialog open={!!invoiceToUpdate} onOpenChange={(open) => !open && setInvoiceToUpdate(null)}>
-          <DialogContent className="rounded-3xl sm:max-w-[400px]">
+          <DialogContent className="rounded-[15px] sm:max-w-[400px]">
             <DialogHeader>
               <DialogTitle className="flex items-center gap-2 text-primary">
                 <CreditCard className="h-5 w-5" /> Confirm Payment
@@ -3426,7 +4063,7 @@ export function SuperAdminDashboard({ user, activeView: propActiveView = 'dashbo
               </p>
               
               {invoiceToUpdate?.currentStatus === 'verifying' && (
-                <div className="bg-slate-50 p-4 rounded-1xl border border-slate-100 space-y-2">
+                <div className="bg-slate-50 p-4 rounded-[15px] border border-slate-100 space-y-2">
                   {invoices.find(i => i.id === invoiceToUpdate.id)?.transactionId && (
                     <div>
                       <Label className="text-[10px] uppercase font-bold text-slate-400">Transaction ID</Label>
@@ -3441,7 +4078,7 @@ export function SuperAdminDashboard({ user, activeView: propActiveView = 'dashbo
                         <h4 className="text-[10px] font-black text-slate-400 uppercase tracking-normal mb-1">Proof</h4>
                         <Label className="text-xs font-bold text-slate-700">Payment Screenshot</Label>
                       </div>
-                      <div className="relative group overflow-hidden rounded-xl border border-slate-200 bg-slate-50">
+                      <div className="relative group overflow-hidden rounded-[15px] border border-slate-200 bg-slate-50">
                         <img 
                           src={invoices.find(i => i.id === invoiceToUpdate.id)?.screenshotUrl} 
                           alt="Payment screenshot" 
@@ -3527,7 +4164,7 @@ export function SuperAdminDashboard({ user, activeView: propActiveView = 'dashbo
                   }
                   setInvoiceToUpdate(null);
                 }}
-                className="rounded-xl flex-1 flex items-center justify-center gap-2"
+                className="rounded-[15px] flex-1 flex items-center justify-center gap-2"
                 disabled={isUpdatingStatus}
               >
                 {isUpdatingStatus ? (
@@ -3541,7 +4178,7 @@ export function SuperAdminDashboard({ user, activeView: propActiveView = 'dashbo
               </Button>
               <Button 
                 onClick={handleConfirmStatusChange} 
-                className="rounded-xl flex-1 font-bold"
+                className="rounded-[15px] flex-1 font-bold"
                 disabled={isUpdatingStatus}
               >
                 {isUpdatingStatus ? 'Updating...' : 'Approve & Mark Paid'}
@@ -3553,182 +4190,203 @@ export function SuperAdminDashboard({ user, activeView: propActiveView = 'dashbo
 
       {editingLib && (
         <Dialog open={!!editingLib} onOpenChange={(open) => !open && setEditingLib(null)}>
-          <DialogContent className="rounded-3xl sm:max-w-[600px] max-h-[90vh] overflow-y-auto">
+          <DialogContent className="rounded-[15px] sm:max-w-[650px] max-h-[90vh] overflow-y-auto">
             <DialogHeader>
-              <DialogTitle className="flex items-center gap-2">
-                <Edit2 className="w-5 h-5 text-primary" /> Edit Library Details
+              <DialogTitle className="flex items-center gap-2 text-xl font-bold">
+                <Edit2 className="w-5 h-5 text-primary" /> Edit Library & Subscription Plan
               </DialogTitle>
+              <DialogDescription>
+                Update tenant details, switch subscription plan, or adjust discounts & strict mode
+              </DialogDescription>
             </DialogHeader>
             <div className="grid gap-6 py-4">
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                 <div className="space-y-2">
-                  <Label>Library Name</Label>
+                  <Label className="text-xs font-bold">Library Name</Label>
                   <Input 
                     value={editingLib.name} 
                     onChange={e => setEditingLib({...editingLib, name: e.target.value})} 
-                    className={cn("rounded-xl", formErrors.name && "border-red-500")}
+                    className={cn("rounded-[15px]", formErrors.name && "border-red-500")}
                   />
                   {formErrors.name && <p className="text-[10px] text-red-500 font-bold">{formErrors.name}</p>}
                 </div>
                 <div className="space-y-2">
-                  <Label>Owner Name</Label>
+                  <Label className="text-xs font-bold">Owner Name</Label>
                   <Input 
                     value={editingLib.ownerName} 
                     onChange={e => setEditingLib({...editingLib, ownerName: e.target.value})} 
-                    className={cn("rounded-xl", formErrors.ownerName && "border-red-500")}
+                    className={cn("rounded-[15px]", formErrors.ownerName && "border-red-500")}
                   />
                 </div>
               </div>
               
               <div className="space-y-2">
-                <Label>Address</Label>
+                <Label className="text-xs font-bold">Address</Label>
                 <Input 
                   value={editingLib.address || ''} 
                   onChange={e => setEditingLib({...editingLib, address: e.target.value})} 
-                  className={cn("rounded-xl", formErrors.address && "border-red-500")}
+                  className={cn("rounded-[15px]", formErrors.address && "border-red-500")}
                 />
               </div>
 
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
                 <div className="space-y-2">
-                  <Label>Owner Email</Label>
+                  <Label className="text-xs font-bold">Owner Email</Label>
                   <Input 
                     value={editingLib.ownerEmail} 
                     onChange={e => setEditingLib({...editingLib, ownerEmail: e.target.value})} 
-                    className="rounded-xl"
+                    className="rounded-[15px]"
                   />
                 </div>
                 <div className="space-y-2">
-                  <Label>Owner Phone</Label>
+                  <Label className="text-xs font-bold">Owner Phone</Label>
                   <Input 
                     value={editingLib.ownerPhone} 
                     onChange={e => setEditingLib({...editingLib, ownerPhone: normalizePhone(e.target.value)})} 
-                    className={cn("rounded-xl", formErrors.ownerPhone && "border-red-500")}
+                    className={cn("rounded-[15px]", formErrors.ownerPhone && "border-red-500")}
+                  />
+                </div>
+                <div className="space-y-2">
+                  <Label className="text-xs font-bold">GST Number</Label>
+                  <Input 
+                    value={editingLib.gstNumber || ''} 
+                    onChange={e => setEditingLib({...editingLib, gstNumber: e.target.value})} 
+                    className="rounded-[15px]"
                   />
                 </div>
               </div>
 
-              <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
+              {/* Subscription Plan Selector */}
+              <div className="pt-2">
+                <SubscriptionPlanSelector
+                  selectedPlanId={editingLib.subscriptionPlanId || 'standard'}
+                  customSeats={editingCustomSeats}
+                  customPrice={editingCustomPrice}
+                  onCustomSeatsChange={(s) => {
+                    setEditingCustomSeats(s);
+                    if (editingLib.subscriptionPlanId === 'custom') {
+                      setEditingLib({
+                        ...editingLib,
+                        totalSeats: s,
+                        subscriptionPlan: {
+                          id: 'custom',
+                          name: 'Custom Plan',
+                          seatLimit: s,
+                          price: editingCustomPrice,
+                          billingCycle: 'monthly',
+                          description: 'Tailored capacity and custom pricing'
+                        }
+                      });
+                    }
+                  }}
+                  onCustomPriceChange={(p) => {
+                    setEditingCustomPrice(p);
+                    if (editingLib.subscriptionPlanId === 'custom') {
+                      setEditingLib({
+                        ...editingLib,
+                        subscriptionPlan: {
+                          id: 'custom',
+                          name: 'Custom Plan',
+                          seatLimit: editingCustomSeats,
+                          price: p,
+                          billingCycle: 'monthly',
+                          description: 'Tailored capacity and custom pricing'
+                        }
+                      });
+                    }
+                  }}
+                  onSelectPlan={(plan) => {
+                    const isCustom = plan.id === 'custom';
+                    const seatLimit = isCustom ? editingCustomSeats : plan.seatLimit;
+                    const price = isCustom ? editingCustomPrice : plan.price;
+                    setEditingLib({
+                      ...editingLib,
+                      subscriptionPlanId: plan.id,
+                      subscriptionPlanName: plan.name,
+                      subscriptionPlan: {
+                        ...plan,
+                        seatLimit,
+                        price,
+                      },
+                      totalSeats: seatLimit,
+                    });
+                  }}
+                />
+              </div>
+
+              {/* Strict Mode & Grace Period Controls */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 bg-slate-50 p-4 rounded-[15px] border border-slate-100">
                 <div className="space-y-2">
-                  <Label>Standard Seats</Label>
-                  <Input 
-                    type="number"
-                    value={editingLib.totalSeats === 0 ? '' : editingLib.totalSeats || ''} 
-                    onFocus={e => e.target.select()}
-                    onChange={e => setEditingLib({...editingLib, totalSeats: e.target.value === '' ? 0 : parseInt(e.target.value) || 0})} 
-                    className="rounded-xl"
-                  />
-                </div>
-                <div className="space-y-2">
-                  <Label>Per Student (₹)</Label>
-                  <Input 
-                    type="number"
-                    value={editingLib.perStudentMonthlyCharge} 
-                    onFocus={e => e.target.select()}
-                    onChange={e => setEditingLib({...editingLib, perStudentMonthlyCharge: parseInt(e.target.value) || 0})} 
-                    className="rounded-xl font-bold"
-                  />
-                </div>
-                <div className="space-y-2">
-                  <Label>Billing Mode</Label>
-                  <Select value={editingLib.billingMode || 'paid'} onValueChange={(v: any) => setEditingLib({...editingLib, billingMode: v as 'free' | 'paid'})}>
-                    <SelectTrigger className="rounded-xl"><SelectValue /></SelectTrigger>
+                  <Label className="text-xs font-bold text-slate-700">Strict Seat Limit Mode</Label>
+                  <Select 
+                    value={editingLib.strictMode ? 'strict' : 'grace'} 
+                    onValueChange={(v) => setEditingLib({...editingLib, strictMode: v === 'strict'})}
+                  >
+                    <SelectTrigger className="rounded-[15px] bg-white"><SelectValue /></SelectTrigger>
                     <SelectContent>
-                      <SelectItem value="paid">Paid (Standard)</SelectItem>
-                      <SelectItem value="free">Free Project</SelectItem>
+                      <SelectItem value="strict">Strict (Block additions when full)</SelectItem>
+                      <SelectItem value="grace">Grace Mode (Allow overbooking & notify)</SelectItem>
                     </SelectContent>
                   </Select>
                 </div>
+
                 <div className="space-y-2">
-                  <Label>Discount Type</Label>
+                  <Label className="text-xs font-bold text-slate-700">Payment Grace Period (Days)</Label>
+                  <Input 
+                    type="number"
+                    value={editingLib.gracePeriodDays ?? 7} 
+                    onFocus={e => e.target.select()}
+                    onChange={e => setEditingLib({...editingLib, gracePeriodDays: parseInt(e.target.value) || 0})} 
+                    className="rounded-[15px] bg-white font-bold"
+                  />
+                </div>
+              </div>
+
+              {/* Discount & Net Bill Calculator */}
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 bg-slate-50 p-4 rounded-[15px] border border-slate-100">
+                <div className="space-y-2">
+                  <Label className="text-xs font-bold text-slate-700">Discount Type</Label>
                   <Select value={editingLib.discountType || 'flat'} onValueChange={(v: any) => setEditingLib({...editingLib, discountType: v as 'flat' | 'percent'})}>
-                    <SelectTrigger className="rounded-xl"><SelectValue /></SelectTrigger>
+                    <SelectTrigger className="rounded-[15px] bg-white"><SelectValue /></SelectTrigger>
                     <SelectContent>
-                      <SelectItem value="flat">Flat Cash</SelectItem>
-                      <SelectItem value="percent">Percentage %</SelectItem>
+                      <SelectItem value="flat">Flat Cash (₹)</SelectItem>
+                      <SelectItem value="percent">Percentage (%)</SelectItem>
                     </SelectContent>
                   </Select>
                 </div>
                 <div className="space-y-2">
-                  <Label>Discount Value</Label>
+                  <Label className="text-xs font-bold text-slate-700">Discount Value</Label>
                   <Input 
                     type="number"
-                    value={editingLib.discountValue} 
+                    value={editingLib.discountValue ?? ''} 
                     onFocus={e => e.target.select()}
                     onChange={e => setEditingLib({...editingLib, discountValue: Number(e.target.value)})} 
-                    className="rounded-xl"
+                    className="rounded-[15px] bg-white font-bold"
+                    placeholder="0"
                   />
                 </div>
-              </div>
 
-              <div className="bg-slate-50 p-4 rounded-1xl border border-slate-100 space-y-3">
-                <div className="flex items-center justify-between">
-                  <h4 className="text-xs font-bold uppercase tracking-wider text-slate-500">
-                    {editingLib.billingMode === 'paid' ? 'Estimated Monthly Billing' : 'Shadow Billing Estimate'}
-                  </h4>
-                  <Badge variant="outline" className={cn(
-                    "font-bold",
-                    editingLib.billingMode === 'paid' ? "bg-primary/5 text-primary border-primary/10" : "bg-slate-200 text-slate-500 border-slate-300 italic"
-                  )}>
-                    {editingLib.billingMode === 'paid' ? 'Real-time Calc' : 'Not Charged'}
-                  </Badge>
+                <div className="space-y-1 bg-white p-3 rounded-[15px] border border-slate-200 flex flex-col justify-center">
+                  <span className="text-[10px] uppercase font-bold text-slate-400">Net Monthly Bill</span>
+                  {(() => {
+                    const planPrice = editingLib.subscriptionPlan?.price || 899;
+                    const discVal = Number(editingLib.discountValue || 0);
+                    const discountAmount = editingLib.discountType === 'percent' ? (planPrice * discVal) / 100 : discVal;
+                    const netBill = Math.max(0, planPrice - discountAmount);
+                    return (
+                      <div>
+                        <div className="text-xl font-black text-primary leading-none">₹{netBill.toFixed(0)}<span className="text-[10px] font-normal text-slate-500">/mo</span></div>
+                        <span className="text-[10px] text-slate-500 font-semibold">{editingLib.totalSeats} Active Seats Limit</span>
+                      </div>
+                    );
+                  })()}
                 </div>
-                
-                {(() => {
-                  const billingMonth = format(new Date(), 'MMMM yyyy');
-                  const proportionalCount = calculateProportionalActiveCount(students, editingLib.id, billingMonth);
-                  const baseRate = 2; // ₹2 per student
-                  const baseTotal = proportionalCount * baseRate;
-                  let discount = 0;
-                  if (editingLib.discountType === 'percent') {
-                    discount = (baseTotal * (editingLib.discountValue || 0)) / 100;
-                  } else {
-                    discount = editingLib.discountValue || 0;
-                  }
-                  const taxable = Math.max(0, baseTotal - discount);
-                  const gst = (taxable * 18) / 100;
-                  const final = taxable + gst;
-
-                  return (
-                    <div className={cn("grid grid-cols-2 gap-4", editingLib.billingMode === 'free' && "opacity-60")}>
-                      <div className="space-y-1">
-                        <p className="text-[10px] text-slate-400 font-bold uppercase">Proportional Active Students</p>
-                        <p className="font-bold text-slate-700">{proportionalCount.toFixed(2)}</p>
-                      </div>
-                      <div className="space-y-1">
-                        <p className="text-[10px] text-slate-400 font-bold uppercase">{editingLib.billingMode === 'paid' ? 'Base Amount (₹2/student)' : 'Shadow Base (₹2/student)'}</p>
-                        <p className="font-bold text-slate-700">₹{baseTotal.toFixed(2)}</p>
-                      </div>
-                      <div className="space-y-1">
-                        <p className="text-[10px] text-slate-400 font-bold uppercase tracking-tight">Discount Applied</p>
-                        <p className="font-bold text-red-500">-₹{discount.toFixed(2)}</p>
-                      </div>
-                      <div className="space-y-1">
-                        <p className="text-[10px] text-slate-400 font-bold uppercase tracking-tight">
-                          {editingLib.billingMode === 'paid' ? 'Final Estimated Bill' : 'Calculated Shadow Bill'}
-                        </p>
-                        <p className={cn("text-lg font-black", editingLib.billingMode === 'paid' ? "text-primary" : "text-slate-500")}>₹{final.toFixed(2)}</p>
-                      </div>
-                    </div>
-                  );
-                })()}
               </div>
-
-              {editingLib.billingMode === 'free' && (
-                <div className="bg-green-50 p-4 rounded-1xl border border-green-100 flex items-center gap-3">
-                  <div className="p-2 bg-green-100 rounded-xl">
-                    <ShieldCheck className="h-5 w-5 text-green-600" />
-                  </div>
-                  <div>
-                    <p className="text-xs font-bold text-green-800 uppercase tracking-wider">Free Project Mode Enabled</p>
-                    <p className="text-[10px] text-green-600 font-medium">No actual platform charges will be generated.</p>
-                  </div>
-                </div>
-              )}
             </div>
+
             <DialogFooter>
-              <Button variant="outline" onClick={() => setEditingLib(null)} className="rounded-xl">Cancel</Button>
-              <Button onClick={handleUpdateLibrary} isLoading={isLoading} className="rounded-xl font-bold px-8">Update Details</Button>
+              <Button variant="outline" onClick={() => setEditingLib(null)} className="rounded-[15px]">Cancel</Button>
+              <Button onClick={handleUpdateLibrary} isLoading={isLoading} className="rounded-[15px] font-bold px-8">Save Changes</Button>
             </DialogFooter>
           </DialogContent>
         </Dialog>
@@ -3764,9 +4422,9 @@ export function SuperAdminDashboard({ user, activeView: propActiveView = 'dashbo
         </DialogContent>
       </Dialog>
       <Dialog open={!!adminToReject} onOpenChange={(open) => !open && setAdminToReject(null)}>
-        <DialogContent className="sm:max-w-md p-0 overflow-hidden bg-white border-slate-100 rounded-1xl">
+        <DialogContent className="sm:max-w-md p-0 overflow-hidden bg-white border-slate-100 rounded-[15px]">
           <div className="p-6">
-            <div className="w-12 h-12 bg-red-50 text-red-600 rounded-1xl flex items-center justify-center mb-4">
+            <div className="w-12 h-12 bg-red-50 text-red-600 rounded-[15px] flex items-center justify-center mb-4">
               <X className="w-6 h-6" />
             </div>
             <h3 className="text-xl font-black text-slate-900 tracking-tight">Reject Registration</h3>
@@ -3780,7 +4438,7 @@ export function SuperAdminDashboard({ user, activeView: propActiveView = 'dashbo
                 </Label>
                 <textarea
                   id="rejection-reason"
-                  className="w-full h-24 px-4 py-3 bg-slate-50 border border-slate-200 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-red-500/20 focus:border-red-500 resize-none transition-all placeholder:text-slate-400"
+                  className="w-full h-24 px-4 py-3 bg-slate-50 border border-slate-200 rounded-[15px] text-sm focus:outline-none focus:ring-2 focus:ring-red-500/20 focus:border-red-500 resize-none transition-all placeholder:text-slate-400"
                   placeholder="e.g. Document mismatch, incomplete details..."
                   value={rejectionReason}
                   onChange={(e) => setRejectionReason(e.target.value)}
@@ -3793,7 +4451,7 @@ export function SuperAdminDashboard({ user, activeView: propActiveView = 'dashbo
               type="button"
               variant="outline"
               onClick={() => setAdminToReject(null)}
-              className="flex-1 rounded-xl font-bold bg-white"
+              className="flex-1 rounded-[15px] font-bold bg-white"
               disabled={!!processingAdminUid}
             >
               Cancel
@@ -3802,7 +4460,7 @@ export function SuperAdminDashboard({ user, activeView: propActiveView = 'dashbo
               type="button"
               variant="destructive"
               onClick={handleRejectAdmin}
-              className="flex-1 rounded-xl font-bold shadow-none"
+              className="flex-1 rounded-[15px] font-bold shadow-none"
               disabled={!!processingAdminUid}
             >
               {processingAdminUid ? (

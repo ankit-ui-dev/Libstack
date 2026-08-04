@@ -89,11 +89,13 @@ export function InvoiceModernView({ invoice, library, onDownload, onClose }: Inv
               <tbody className="divide-y divide-slate-50">
                 <tr>
                   <td className="px-4 py-4">
-                    <p className="font-bold text-slate-900">Platform Access - {invoice.billingMonth}</p>
-                    <p className="text-[10px] text-slate-500 mt-0.5">Full dashboard access and cloud syncing</p>
+                    <p className="font-bold text-slate-900">{invoice.subscriptionPlanName || 'Subscription Plan'} - {invoice.billingMonth}</p>
+                    <p className="text-[10px] text-slate-500 mt-0.5">
+                      Includes up to {invoice.seatLimit || library.totalSeats || 50} active student seats & full dashboard access
+                    </p>
                   </td>
-                  <td className="px-4 py-4 text-center text-slate-600 font-medium">{Number(invoice.activeStudentCount || 0).toFixed(2)}</td>
-                  <td className="px-4 py-4 text-right text-slate-600 font-medium">{fC(invoice.costPerStudent)}</td>
+                  <td className="px-4 py-4 text-center text-slate-600 font-medium">1</td>
+                  <td className="px-4 py-4 text-right text-slate-600 font-medium">{fC(invoice.planPrice || invoice.totalAmount)}</td>
                   <td className="px-4 py-4 text-right font-bold text-slate-900">{fC(invoice.totalAmount)}</td>
                 </tr>
                 <tr>

@@ -20,6 +20,6 @@
       "@/*": ["./src/*"]
     }
   },
-  "include": ["src", "server.ts"],
+  "include": ["src", "server.ts", "App.tsx", "babel.config.js", "metro.config.js", "tailwind.config.js", "nativewind-env.d.ts"],
   "exclude": ["node_modules", "dist"]
 }

@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useState, useEffect } from 'react';
 import {
   LayoutDashboard,
   Users,
@@ -11,11 +11,13 @@ import {
   Terminal,
   LogOut,
   X,
-  Smartphone
+  Smartphone,
+  Cpu
 } from 'lucide-react';
 import { Badge } from './ui/badge';
 import { Button } from './ui/button';
 import { Library, UserProfile } from '../types';
+import { checkIsPWAInstalled, subscribeToPWA } from '../services/pwaService';
 
 interface AppSidebarProps {
   user: UserProfile;
@@ -58,6 +60,15 @@ export function AppSidebar({
 }: AppSidebarProps) {
   const isSuperAdmin = user.role === 'super-admin';
   const isLibraryRole = user.role === 'library-admin' || user.role === 'library-staff';
+
+  const [isPWAInstalled, setIsPWAInstalled] = useState(checkIsPWAInstalled());
+
+  useEffect(() => {
+    const unsubscribe = subscribeToPWA(() => {
+      setIsPWAInstalled(checkIsPWAInstalled());
+    });
+    return () => unsubscribe();
+  }, []);
 
   return (
     <>
@@ -199,6 +210,19 @@ export function AppSidebar({
 
                   <div
                     onClick={() => {
+                      onViewChange('subscription_setup');
+                      if (onMobileClose) onMobileClose();
+                    }}
+                    className={`flex cursor-pointer items-center gap-3 rounded-xl px-4 py-3 transition-all ${
+                      activeView === 'subscription_setup' ? 'bg-primary text-white shadow-lg shadow-primary/20' : 'text-slate-400 hover:bg-white/5 hover:text-white'
+                    }`}
+                  >
+                    <Cpu size={20} />
+                    <span className="font-medium">Subscription Setup</span>
+                  </div>
+
+                  <div
+                    onClick={() => {
                       onViewChange('settings');
                       if (onMobileClose) onMobileClose();
                     }}
@@ -227,7 +251,7 @@ export function AppSidebar({
             </nav>
 
             <div className="mt-auto pt-4 border-t border-white/10 space-y-2">
-              {onInstallApp && (
+              {onInstallApp && !isPWAInstalled && (
                 <Button variant="ghost" size="sm" onClick={() => {
                   onInstallApp();
                   if (onMobileClose) onMobileClose();
@@ -247,13 +271,13 @@ export function AppSidebar({
       <aside className="hidden w-72 flex-col bg-slate-900 text-slate-300 lg:flex fixed inset-y-0 left-0 z-30 border-r border-slate-800 shadow-2xl transition-all duration-300 h-screen overflow-hidden">
         <div className="flex items-center gap-4 px-8 py-10">
           <div className="relative group">
-            <div className="absolute -inset-1 bg-gradient-to-r from-primary to-blue-600 rounded-1xl blur opacity-25 group-hover:opacity-50 transition duration-1000 group-hover:duration-200"></div>
+            <div className="absolute -inset-1 bg-gradient-to-r from-primary to-blue-600 rounded-[15px] blur opacity-25 group-hover:opacity-50 transition duration-1000 group-hover:duration-200"></div>
             {library?.branding?.logoUrl ? (
-              <div className="relative h-12 w-12 overflow-hidden rounded-1xl bg-white p-1 ring-1 ring-slate-800">
+              <div className="relative h-12 w-12 overflow-hidden rounded-[15px] bg-white p-1 ring-1 ring-slate-800">
                 <img src={library.branding.logoUrl} alt={library.name} className="h-full w-full object-contain" />
               </div>
             ) : (
-              <div className="relative grid h-12 w-12 place-items-center rounded-1xl bg-primary font-black text-white text-xl shadow-lg shadow-primary/20 ring-1 ring-white/10">
+              <div className="relative grid h-12 w-12 place-items-center rounded-[15px] bg-primary font-black text-white text-xl shadow-lg shadow-primary/20 ring-1 ring-white/10">
                 {library?.name?.charAt(0) || 'L'}
               </div>
             )}
@@ -365,6 +389,16 @@ export function AppSidebar({
               </div>
 
               <div
+                onClick={() => onViewChange('subscription_setup')}
+                className={`group flex cursor-pointer items-center gap-3 rounded-xl px-4 py-3 transition-all duration-200 ${
+                  activeView === 'subscription_setup' ? 'bg-primary text-white shadow-lg shadow-primary/30 translate-x-1' : 'hover:bg-white/5 hover:text-white'
+                }`}
+              >
+                <Cpu size={18} className={activeView === 'subscription_setup' ? 'text-white' : 'text-slate-500 group-hover:text-primary'} />
+                <span className="font-semibold text-sm">Subscription Setup</span>
+              </div>
+
+              <div
                 onClick={() => onViewChange('settings')}
                 className={`group flex cursor-pointer items-center gap-3 rounded-xl px-4 py-3 transition-all duration-200 ${
                   activeView === 'settings' ? 'bg-primary text-white shadow-lg shadow-primary/30 translate-x-1' : 'hover:bg-white/5 hover:text-white'
@@ -388,7 +422,7 @@ export function AppSidebar({
         </nav>
 
         <div className="p-6 border-t border-slate-800 bg-slate-900/50 space-y-2">
-          {onInstallApp && (
+          {onInstallApp && !isPWAInstalled && (
             <div
               className="group flex cursor-pointer items-center gap-3 rounded-xl px-4 py-3 transition-all duration-200 text-amber-500 hover:bg-amber-500/10 hover:text-amber-400"
               onClick={onInstallApp}

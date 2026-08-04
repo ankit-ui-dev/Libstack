@@ -117,3 +117,29 @@ export function getFriendlyErrorMessage(error: any): string {
   return errStr;
 }
 
+export function getContrastColor(hexColor?: string): string {
+  if (!hexColor) return '#ffffff';
+  
+  // Remove the hash if it's there
+  const hex = hexColor.replace('#', '');
+  
+  // If short hex (e.g. #FFF)
+  if (hex.length === 3) {
+    const r = parseInt(hex[0] + hex[0], 16);
+    const g = parseInt(hex[1] + hex[1], 16);
+    const b = parseInt(hex[2] + hex[2], 16);
+    const luminance = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
+    return luminance > 0.5 ? '#000000' : '#ffffff';
+  }
+  
+  // Convert to RGB
+  const r = parseInt(hex.substring(0, 2), 16);
+  const g = parseInt(hex.substring(2, 4), 16);
+  const b = parseInt(hex.substring(4, 6), 16);
+  
+  // Calculate relative luminance
+  const luminance = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
+  
+  return luminance > 0.5 ? '#000000' : '#ffffff';
+}
+

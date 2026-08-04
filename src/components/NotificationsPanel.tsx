@@ -4,6 +4,9 @@ import { Button } from './ui/button';
 import { doc, updateDoc, deleteDoc, serverTimestamp } from 'firebase/firestore';
 import { db } from '../lib/firebase';
 import { UserProfile } from '../types';
+import { getNotificationRedirectView, markNotificationRead } from '../services/notificationService';
+
+export { getNotificationRedirectView };
 
 export interface NotificationItem {
   id: string;
@@ -35,112 +38,6 @@ interface NotificationsPanelProps {
   onNavigate: (view: string, targetId?: string) => void;
   onMarkAllRead: () => void;
   onLightboxImage?: (url: string) => void;
-}
-
-export function getNotificationRedirectView(n: NotificationItem, role: string): { view: string; targetId?: string } {
-  if (n.url) {
-    const cleanedUrl = n.url.replace(/^\//, '').trim().toLowerCase();
-    if (cleanedUrl && cleanedUrl !== 'dashboard' && cleanedUrl !== 'overview') {
-      return { view: cleanedUrl, targetId: n.targetId };
-    }
-  }
-
-  const notifType = (n.type || '').toLowerCase();
-  const title = (n.title || '').toLowerCase();
-  const message = (n.message || '').toLowerCase();
-
-  if (role === 'super-admin') {
-    if (
-      notifType === 'bill' ||
-      notifType === 'payment' ||
-      notifType === 'platform_billing' ||
-      title.includes('payment') ||
-      title.includes('billing') ||
-      title.includes('fee') ||
-      title.includes('utr')
-    ) {
-      return { view: 'billing', targetId: n.targetId || n.billId };
-    } else if (notifType === 'library' || title.includes('library')) {
-      return { view: 'libraries', targetId: n.targetId || n.libraryId };
-    } else if (
-      notifType === 'approval' ||
-      notifType === 'registration' ||
-      title.includes('approval') ||
-      title.includes('register') ||
-      title.includes('pending')
-    ) {
-      return { view: 'approvals', targetId: n.targetId };
-    } else {
-      return { view: 'dashboard' };
-    }
-  }
-
-  if (role === 'library-admin' || role === 'library-staff') {
-    // 1. Inquiry notifications
-    if (
-      notifType === 'inquiry' ||
-      notifType === 'follow_up' ||
-      notifType === 'followup' ||
-      title.includes('inquiry') ||
-      title.includes('follow-up') ||
-      title.includes('call') ||
-      message.includes('inquiry')
-    ) {
-      return { view: 'inquiries', targetId: n.targetId || n.inquiryId };
-    }
-
-    // 2. Payment notifications
-    if (
-      notifType === 'bill' ||
-      notifType === 'payment' ||
-      notifType === 'platform_billing' ||
-      notifType === 'renewal' ||
-      title.includes('payment') ||
-      title.includes('bill') ||
-      title.includes('fee') ||
-      title.includes('utr') ||
-      title.includes('renewal') ||
-      message.includes('payment')
-    ) {
-      return { view: 'payments', targetId: n.targetId || n.billId };
-    }
-
-    // 3. Student registration / Student notifications
-    if (
-      notifType === 'student' ||
-      notifType === 'registration' ||
-      notifType === 'approval' ||
-      notifType === 'student_registration' ||
-      title.includes('student') ||
-      title.includes('register') ||
-      title.includes('expiry') ||
-      title.includes('member') ||
-      title.includes('approval') ||
-      message.includes('student') ||
-      message.includes('registration')
-    ) {
-      return { view: 'students', targetId: n.targetId || n.studentId };
-    }
-
-    // 4. Staff notifications
-    if (notifType === 'staff' || title.includes('staff') || title.includes('invite') || message.includes('staff')) {
-      return { view: 'staff', targetId: n.targetId };
-    }
-
-    // 5. Seat notifications
-    if (notifType === 'seat' || title.includes('seat')) {
-      return { view: 'seats', targetId: n.targetId };
-    }
-
-    // 6. Attendance / Overtime notifications
-    if (notifType === 'attendance' || notifType === 'overtime' || title.includes('attendance') || title.includes('overtime')) {
-      return { view: 'attendance', targetId: n.targetId };
-    }
-
-    return { view: 'overview' };
-  }
-
-  return { view: 'overview' };
 }
 
 export function NotificationsPanel({

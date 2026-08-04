@@ -1,5 +1,5 @@
 import express from "express";
-import { createServer as createViteServer } from "vite";
+import { createProxyMiddleware } from "http-proxy-middleware";
 import path from "path";
 import Razorpay from "razorpay";
 import dotenv from "dotenv";
@@ -63,7 +63,7 @@ function formatMsg(args: any[]): string {
 console.warn = function(...args: any[]) {
   const msg = formatMsg(args);
   if (msg.includes('iam.serviceAccounts.signBlob') || msg.includes('identitytoolkit') || msg.includes('customToken') || msg.includes('FirebaseAuthError')) {
-    console.log(`[INFO-BYPASS-WARN] ${msg}`);
+    // Suppress warnings related to sandbox/IAM token signing limitations to keep logs clean.
   } else {
     originalWarn.apply(console, args);
   }
@@ -72,7 +72,7 @@ console.warn = function(...args: any[]) {
 console.error = function(...args: any[]) {
   const msg = formatMsg(args);
   if (msg.includes('iam.serviceAccounts.signBlob') || msg.includes('identitytoolkit') || msg.includes('customToken') || msg.includes('FirebaseAuthError')) {
-    console.log(`[INFO-BYPASS-ERROR] ${msg}`);
+    // Suppress errors related to sandbox/IAM token signing limitations to keep logs clean.
   } else {
     originalError.apply(console, args);
   }
@@ -417,6 +417,74 @@ async function startServer() {
 
   app.use(express.json());
 
+  // Dynamic manifest route
+  app.get("/manifest.json", async (req, res) => {
+    const host = req.headers.host || '';
+    const xForwardedHost = req.headers['x-forwarded-host'] || '';
+    console.log(`[DEBUG] Manifest request - host: ${host}, x-forwarded-host: ${xForwardedHost}`);
+    
+    const librarySlug = host.split('.')[0]; // Assuming subdomain is library slug
+    console.log(`[DEBUG] Resolved librarySlug: ${librarySlug}`);
+
+    try {
+      const database = getDb();
+      // Fetch library config
+      const libSnap = await database.collection("libraries").where("slug", "==", librarySlug).get();
+      
+      let manifest: any;
+      if (!libSnap.empty) {
+        const libData = libSnap.docs[0].data();
+        console.log(`[DEBUG] Found library: ${libData.name}`);
+        manifest = {
+          name: libData.name,
+          short_name: libData.code || libData.name.substring(0, 10),
+          description: libData.description || "LibStack Library App",
+          start_url: "/",
+          scope: "/",
+          display: "standalone",
+          background_color: libData.themeColor || "#2563eb",
+          theme_color: libData.themeColor || "#2563eb",
+          icons: [
+            {
+              src: libData.logoUrl ? (libData.logoUrl.startsWith('/') ? libData.logoUrl : `/${libData.logoUrl}`) : "/icon-192.png",
+              sizes: "192x192",
+              type: "image/png",
+              purpose: "any"
+            },
+            {
+              src: libData.logoUrl ? (libData.logoUrl.startsWith('/') ? libData.logoUrl : `/${libData.logoUrl}`) : "/icon-512.png",
+              sizes: "512x512",
+              type: "image/png",
+              purpose: "any"
+            }
+          ]
+        };
+      } else {
+        console.log(`[DEBUG] Library not found for slug: ${librarySlug}`);
+        // Fallback to static manifest or generic LibStack manifest
+        manifest = {
+          name: "LibStack",
+          short_name: "LibStack",
+          description: "Digital Library",
+          start_url: "/",
+          scope: "/",
+          display: "standalone",
+          background_color: "#2563eb",
+          theme_color: "#2563eb",
+          icons: [
+            { src: "/icon-192.png", sizes: "192x192", type: "image/png", purpose: "any" },
+            { src: "/icon-512.png", sizes: "512x512", type: "image/png", purpose: "any" }
+          ]
+        };
+      }
+      res.setHeader('Content-Type', 'application/manifest+json');
+      res.json(manifest);
+    } catch (error) {
+      console.error("Manifest generation error:", error);
+      res.status(500).json({ error: "Failed to generate manifest" });
+    }
+  });
+
   // Middleware to verify Super Admin
   const verifySuperAdmin = async (req: any, res: any, next: any) => {
     const authHeader = req.headers.authorization;
@@ -445,6 +513,7 @@ async function startServer() {
 
   app.post("/api/auth/pre-login-check", async (req, res) => {
     const { email, libraryId } = req.body;
+    console.log(`[DEBUG] Pre-login check - email: ${email}, libraryId passed: ${libraryId}, host: ${req.headers.host}`);
     if (!email) return res.status(400).json({ error: "Email required" });
 
     try {
@@ -472,6 +541,7 @@ async function startServer() {
       if (!userData) {
         return res.json({ status: "unregistered" });
       }
+      console.log(`[DEBUG] Pre-login check - userData: ${JSON.stringify(userData)}`);
 
       // Check library scope if libraryId is specified
       if (libraryId && userData.role !== 'super-admin') {
@@ -808,8 +878,8 @@ async function queryFirestoreRest(collectionName: string) {
         let customToken: string | null = null;
         try {
           customToken = await auth.createCustomToken(primaryUid);
-        } catch (tokErr) {
-          console.warn("[AUTH] Could not create customToken (IAM signBlob restricted):", tokErr);
+        } catch (tokErr: any) {
+          // Suppressed custom token error
         }
         return res.json({ exists: true, primaryUid, customToken });
       }
@@ -887,16 +957,16 @@ async function queryFirestoreRest(collectionName: string) {
         let customToken: string | null = null;
         try {
           customToken = await auth.createCustomToken(primaryUid);
-        } catch (tokErr) {
-          console.warn("[AUTH] Could not create customToken in resolve-phone-user:", tokErr);
+        } catch (tokErr: any) {
+          // Suppressed custom token error
         }
 
         // Delete temporary duplicate phone auth user from Firebase Auth
         try {
           await auth.deleteUser(firebaseUid);
           console.log(`[AUTH SINGLE-UID] Cleaned up temporary duplicate Auth user: ${firebaseUid}`);
-        } catch (delErr) {
-          console.warn(`[AUTH SINGLE-UID] Could not delete secondary Auth user ${firebaseUid}:`, delErr);
+        } catch (delErr: any) {
+          console.warn(`[AUTH SINGLE-UID] Could not delete secondary Auth user ${firebaseUid}:`, delErr?.message || delErr);
         }
 
         return res.json({ success: true, isMerged: true, primaryUid, customToken });
@@ -1096,15 +1166,15 @@ async function queryFirestoreRest(collectionName: string) {
         let customToken: string | null = null;
         try {
           customToken = await auth.createCustomToken(primaryUid);
-        } catch (tokErr) {
-          console.warn("[AUTH] Could not create customToken for Google user:", tokErr);
+        } catch (tokErr: any) {
+          // Suppressed custom token error
         }
 
         try {
           await auth.deleteUser(googleUid);
           console.log(`[AUTH SINGLE-UID] Cleaned up duplicate Google user: ${googleUid}`);
-        } catch (delErr) {
-          console.warn(`[AUTH SINGLE-UID] Could not delete secondary Google user ${googleUid}:`, delErr);
+        } catch (delErr: any) {
+          console.warn(`[AUTH SINGLE-UID] Could not delete secondary Google user ${googleUid}:`, delErr?.message || delErr);
         }
 
         return res.json({ success: true, isMerged: true, primaryUid, customToken });
@@ -1189,10 +1259,12 @@ async function queryFirestoreRest(collectionName: string) {
       }
 
       if (!libDoc) {
+        console.log(`[DEBUG] Library not found for identifier: ${identifier}`);
         return res.status(404).json({ error: "Library not found" });
       }
 
       const lib = libDoc.data();
+      console.log(`[DEBUG] Library found: ${lib.name}, ID: ${libDoc.id}`);
       // Only return public fields for branding
       res.json({
         id: libDoc.id,
@@ -1279,9 +1351,7 @@ async function queryFirestoreRest(collectionName: string) {
         .where("billingMonth", "==", targetMonth)
         .get();
 
-      if (!existingInvoices.empty && !force) {
-        return res.status(400).json({ error: "Invoice already exists for this month" });
-      }
+      // Gracefully update existing invoices if they already exist instead of returning a 400 error
 
       // Get library details
       const libDoc = await database.collection("libraries").doc(libraryId).get();
@@ -1290,16 +1360,14 @@ async function queryFirestoreRest(collectionName: string) {
       }
       const library = libDoc.data()!;
 
-      // Get active students for proportional calculation if needed, 
-      // but for now let's use simple active count at the time of generation
-      const studentsSnap = await database.collection("students")
-        .where("libraryId", "==", libraryId)
-        .where("status", "==", "active")
-        .get();
-      
-      const activeCount = studentsSnap.size;
-      const costPerStudent = library.perStudentMonthlyCharge || 10;
-      const totalAmount = Math.round(activeCount * costPerStudent);
+      // Get library subscription plan details
+      const planPrice = library.subscriptionPlan?.price || library.planPrice || 899;
+      const planName = library.subscriptionPlanName || library.subscriptionPlan?.name || 'Standard Plan';
+      const planId = library.subscriptionPlanId || library.subscriptionPlan?.id || 'standard';
+      const seatLimit = library.subscriptionPlan?.seatLimit || library.totalSeats || 100;
+      const billingCycle = library.subscriptionPlan?.billingCycle || 'monthly';
+
+      const totalAmount = planPrice;
       
       let discountAmount = 0;
       if (library.discountValue) {
@@ -1320,8 +1388,11 @@ async function queryFirestoreRest(collectionName: string) {
         libraryId,
         libraryName: library.name,
         billingMonth: targetMonth,
-        activeStudentCount: activeCount,
-        costPerStudent,
+        subscriptionPlanId: planId,
+        subscriptionPlanName: planName,
+        planPrice,
+        seatLimit,
+        billingCycle,
         totalAmount,
         discountAmount,
         gstPercentage,
@@ -1329,20 +1400,40 @@ async function queryFirestoreRest(collectionName: string) {
         finalAmount,
         status: "pending",
         invoiceNumber: `INV-${targetMonth.replace(/\s+/g, '-')}-${libraryId.substring(0, 5).toUpperCase()}`,
-        dueDate: Timestamp.fromDate(new Date()),
+        dueDate: Timestamp.fromDate(new Date(Date.now() + 7 * 24 * 60 * 60 * 1000)), // 7 days due date
         createdAt: FieldValue.serverTimestamp(),
         updatedAt: FieldValue.serverTimestamp(),
         version: 1
       };
 
+      let newInvId = '';
       if (!existingInvoices.empty) {
-        const invId = existingInvoices.docs[0].id;
-        await database.collection("invoices").doc(invId).update({
+        newInvId = existingInvoices.docs[0].id;
+        await database.collection("invoices").doc(newInvId).update({
           ...invoiceData,
           version: (existingInvoices.docs[0].data().version || 1) + 1
         });
       } else {
-        await database.collection("invoices").add(invoiceData);
+        const addedRef = await database.collection("invoices").add(invoiceData);
+        newInvId = addedRef.id;
+      }
+
+      // Automatically notify library owner/staff about new subscription invoice
+      try {
+        if (library.ownerUid) {
+          await database.collection("notifications").add({
+            user_uid: library.ownerUid,
+            title: "New Subscription Invoice Generated",
+            message: `Invoice #${invoiceData.invoiceNumber} of ₹${finalAmount} for ${planName} (${targetMonth}) is now due.`,
+            type: "platform_billing",
+            targetId: newInvId,
+            read: false,
+            created_at: FieldValue.serverTimestamp(),
+            createdAt: FieldValue.serverTimestamp()
+          });
+        }
+      } catch (nErr) {
+        console.error("Failed to trigger invoice notification:", nErr);
       }
 
       res.json({ success: true, finalAmount });
@@ -1712,10 +1803,23 @@ async function queryFirestoreRest(collectionName: string) {
     }
   });
 
+  // API health check
+  app.get("/api/health", (req, res) => {
+    res.json({ status: "ok", time: new Date().toISOString() });
+  });
+
   // Vite middleware for development
-  // Explicitly serve service worker, manifest and icons with correct MIME types & headers
-  app.get(["/service-worker.js", "/_service-worker.js", "/manifest.json", "/icon-192.jpg", "/icon-512.jpg", "/icon-192.png", "/icon-512.png"], (req, res) => {
-    let filename = req.path.split('/').pop() || "";
+  // Serve static assets from public directory
+  app.get("/:filename", async (req, res, next) => {
+    const filename = req.params.filename;
+    // Only serve allowed files to avoid security issues
+    const allowedExtensions = [".js", ".json", ".jpg", ".png", ".ico", ".svg"];
+    const isAllowed = allowedExtensions.some(ext => filename.endsWith(ext));
+    
+    if (!isAllowed) {
+        return next(); // Pass to next middleware
+    }
+    
     const distPath = path.join(process.cwd(), "dist");
     
     // Map PNG requests to JPG icons if PNG doesn't exist on disk
@@ -1754,21 +1858,18 @@ async function queryFirestoreRest(collectionName: string) {
   });
 
   if (process.env.NODE_ENV !== "production") {
-    try {
-      const vite = await createViteServer({
-        server: { 
-          middlewareMode: true,
-          hmr: false
-        },
-        appType: "spa",
-      });
-      app.use(vite.middlewares);
-    } catch (viteError) {
-      console.error("Vite initialization failed:", viteError);
-      throw viteError;
-    }
+    // Proxy frontend requests to Expo Web dev server on port 3001
+    app.use("/", createProxyMiddleware({
+      target: "http://localhost:3001",
+      changeOrigin: true,
+      ws: true, // support websockets for dev server
+      pathFilter: (path, req) => {
+        // Only proxy if it's not an API route
+        return !path.startsWith("/api") && !path.startsWith("/manifest.json");
+      }
+    }));
   } else {
-    const distPath = path.join(process.cwd(), "dist");
+    const distPath = path.join(process.cwd(), "dist-mobile");
     app.use(express.static(distPath));
     app.get("*", (req, res) => {
       res.sendFile(path.join(distPath, "index.html"));

@@ -3,15 +3,17 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useState, useEffect, useContext } from 'react';
+import React, { useState, useEffect, useContext, useMemo } from 'react';
 import { BrowserRouter, Routes, Route, Navigate, useNavigate, useLocation, useParams } from 'react-router-dom';
 import { auth, db } from './lib/firebase';
+import { PWAInstallPrompt } from './components/PWAInstallPrompt';
+import { applyPWABranding, LIBSTACK_BRANDING, PWABrandingConfig, recordPWAPageView, checkIsPWAInstalled } from './services/pwaService';
 import { onAuthStateChanged, signInWithPopup, GoogleAuthProvider, signOut, signInWithEmailAndPassword, createUserWithEmailAndPassword, sendPasswordResetEmail, RecaptchaVerifier, signInWithPhoneNumber, updatePassword, PhoneAuthProvider, linkWithCredential, EmailAuthProvider, signInWithCustomToken, signInWithCredential } from 'firebase/auth';
 import { doc, getDoc, setDoc, updateDoc, getDocs, query, where, orderBy, onSnapshot, collection, addDoc, serverTimestamp, deleteField, deleteDoc, increment, limit as firestoreLimit } from 'firebase/firestore';
 import { motion, AnimatePresence } from 'motion/react';
 import { UserProfile, UserRole, Library, AppNotification, OTPTracker } from './types';
 import { themes } from './constants';
-import { cn, getFriendlyErrorMessage } from './lib/utils';
+import { cn, getFriendlyErrorMessage, getContrastColor } from './lib/utils';
 import { logAudit } from './lib/logger';
 import { Button } from './components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from './components/ui/card';
@@ -28,8 +30,16 @@ import { StudentDashboard } from './components/StudentDashboard';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { PublicInquiryForm } from './components/PublicInquiryForm';
 import { SaaSLandingPage } from './components/SaaSLandingPage';
+import { MobileTopBar } from './components/layout/MobileTopBar';
+import { BottomNav } from './components/layout/BottomNav';
 import { AppSidebar } from './components/AppSidebar';
 import { NotificationsPanel } from './components/NotificationsPanel';
+import { getNotificationRedirectView, markNotificationRead, DEFAULT_SUBSCRIPTION_PLANS } from './services/notificationService';
+import { getSubscriptionPlans, getBillingDurations, getBillingSettings, BillingSettings } from './services/subscriptionService';
+import { SubscriptionPlanSelector } from './components/forms/SubscriptionPlanSelector';
+import { SubscriptionPlan, BillingDuration } from './types';
+import { OfflineDetector } from './components/OfflineDetector';
+import { SkeletonDashboard } from './components/ui/skeletons';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from './components/ui/dialog';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from './components/ui/tabs';
 import { Loader2, LogOut, Library as LibraryIcon, LayoutDashboard, Users, Armchair, CreditCard, CalendarCheck, Settings, Mail, Lock, User, HelpCircle, CheckCircle2, XCircle, Clock, Menu, Bell, X, Shield, Crown, Terminal, Check, Trash2, Phone, ShieldCheck, QrCode, AlertCircle, Eye as EyeIcon, Download, Smartphone, Share, Plus } from 'lucide-react';
@@ -74,24 +84,70 @@ function LibraryLoginPage({ type }: { type: 'admin' | 'student' }) {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
-  useEffect(() => {
-    const resolve = async () => {
-      try {
-        const resp = await fetch(`/api/libraries/resolve/${identifier}`);
-        if (resp.ok) {
-          const data = await resp.json();
-          setLibrary(data);
+  const resolve = React.useCallback(async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      const resp = await fetch(`/api/libraries/resolve/${identifier}`);
+      console.log(`[DEBUG] Resolve fetch response: ${resp.status}, ok: ${resp.ok}`);
+      if (resp.ok || resp.status === 304) {
+        let data;
+        if (resp.status === 304) {
+            // If 304, the browser has cached data. We might need to handle this.
+            // Actually, fetch handles 304 by returning the cached response if it's still fresh, 
+            // but the body might be empty.
+            // If the body is empty, we can't json() it.
+            console.log(`[DEBUG] Received 304, data might be in browser cache.`);
+            // For now, let's just retry the fetch without conditional headers? 
+            // Or just treat 304 as success if the browser handles it.
+            // Actually, if fetch returns a 304, it means it's still fresh.
+            // It seems the issue might be that we need to return the data.
+            // Let's assume the browser handles 304 and returns the cached body if it was a successful conditional get.
+            // If the body is empty, we have a problem.
+            
+            // Let's re-fetch without conditional headers if 304? No, that defeats the purpose.
+            
+            // The issue is that resp.json() might fail if body is empty.
+            data = await resp.json().catch(() => null);
         } else {
-          setError("Library not found or invalid URL");
+            data = await resp.json();
         }
-      } catch (err) {
-        setError("Network error. Please try again.");
-      } finally {
-        setLoading(false);
+        
+        console.log(`[DEBUG] Resolve data:`, data);
+        if (data) {
+          setLibrary(data);
+          if (data.branding) {
+            applyPWABranding({
+              appName: data.name,
+              shortName: data.code || data.name.substring(0, 10),
+              logoUrl: data.branding.logoUrl,
+              primaryColor: data.branding.primaryColor || '#2563eb',
+              backgroundColor: data.branding.backgroundColor || '#f8fafc',
+              themeColor: data.branding.themeColor || data.branding.primaryColor || '#2563eb',
+              description: data.description,
+              isStudent: true
+            });
+          }
+        } else {
+             setError("Library data not found in cache.");
+        }
+      } else {
+        console.log(`[DEBUG] Resolve fetch failed: ${resp.status}`);
+        setError("We're having trouble locating this library. Please ensure the link is correct or try again.");
       }
-    };
-    resolve();
+    } catch (err) {
+      setError("Network error. Please try again.");
+    } finally {
+      setLoading(false);
+    }
   }, [identifier]);
+
+  useEffect(() => {
+    if (!library && type !== 'student') {
+        applyPWABranding(LIBSTACK_BRANDING);
+    }
+    resolve();
+  }, [resolve, type]);
 
   if (loading) {
     return (
@@ -105,14 +161,19 @@ function LibraryLoginPage({ type }: { type: 'admin' | 'student' }) {
     return (
       <div className="flex h-screen flex-col items-center justify-center bg-slate-50 p-6">
         <Card className="w-full max-w-md text-center p-8 border-none shadow-xl">
-          <XCircle className="w-16 h-16 text-red-500 mx-auto mb-4" />
-          <h1 className="text-3xl font-black text-slate-800 mb-2">404 - Page Not Found</h1>
+          <Loader2 className="w-16 h-16 animate-spin text-primary mx-auto mb-4" />
+          <h1 className="text-xl font-bold text-slate-800 mb-2">Locating library...</h1>
           <p className="text-slate-600 text-sm font-medium mb-6">
-            Invalid student login link. Please use the login link provided by your library.
+            {error || 'Invalid student login link. Please use the login link provided by your library.'}
           </p>
-          <Button onClick={() => window.location.href = "/admin/login"} variant="outline" className="w-full font-bold h-11 rounded-xl">
-            Go to Admin Portal
-          </Button>
+          <div className="flex flex-col gap-3">
+            <Button onClick={resolve} variant="default" className="w-full font-bold h-11 rounded-xl">
+              Retry
+            </Button>
+            <Button onClick={() => window.location.href = "/admin/login"} variant="outline" className="w-full font-bold h-11 rounded-xl">
+              Go to Admin Portal
+            </Button>
+          </div>
         </Card>
       </div>
     );
@@ -688,106 +749,40 @@ function LoginPage({ type, library }: { type: 'admin' | 'student' | 'platform', 
         </div>
       )}
 
-      {/* Branded Side Section (Desktop) or Header (Mobile) */}
-      <div className={cn(
-        "z-10 flex flex-col items-center justify-center p-8 lg:w-1/2 transition-all duration-700",
-        library ? "bg-white/80 backdrop-blur-md border-r border-slate-100" : "w-full lg:w-full"
-      )}>
-        <div className="mb-8 flex flex-col items-center text-center animate-fade-in">
-          <div className={cn(
-            "mb-6 flex items-center justify-center rounded-3xl shadow-2xl transition-transform hover:scale-105 duration-500",
-            library ? "h-24 w-24 bg-white p-2" : "h-20 w-20 bg-primary p-4 text-white"
-          )}>
-            {library?.branding?.logoUrl ? (
-              <img src={library.branding.logoUrl} alt={library.name} className="h-full w-full object-contain rounded-1xl" />
-            ) : (
-              <LibraryIcon size={library ? 48 : 40} className={library ? "text-primary" : "text-white"} />
-            )}
-          </div>
-          <h1 className="text-3xl lg:text-4xl font-black tracking-tight text-slate-900 drop-shadow-sm">
-            {library?.name || 'LibStack'}
-          </h1>
-          <p className="mt-2 text-slate-600 font-medium max-w-sm">
-            {library ? (
-              <>
-                <span className="inline-block px-3 py-1 rounded-full bg-primary/10 text-primary text-xs font-black uppercase tracking-widest">
-                  {type === 'student' ? 'Student Portal' : 'Admin Portal'}
-                </span>
-              </>
-            ) : (
-              type === 'platform' ? 'Internal Platform Administration' : 
-              type === 'admin' ? 'Library Administration Portal' : 'Student Access Portal'
-            )}
-          </p>
-          
-          {/* QR Code Section for Library Login */}
-          {library && (
-            <div className="mt-12 flex flex-col items-center gap-4 animate-in slide-in-from-bottom-4 duration-700">
-              <AnimatePresence>
-                {(!isMobile || showQR) && (
-                  <motion.div 
-                    initial={{ opacity: 0, scale: 0.9, height: 0 }}
-                    animate={{ opacity: 1, scale: 1, height: 'auto' }}
-                    exit={{ opacity: 0, scale: 0.9, height: 0 }}
-                    className="p-4 bg-white rounded-3xl shadow-xl border border-slate-100 ring-4 ring-slate-50 overflow-hidden"
-                  >
-                    <QRCodeSVG 
-                      value={loginUrl} 
-                      size={140} 
-                      level="H"
-                      includeMargin={false}
-                      imageSettings={library?.branding?.logoUrl ? {
-                        src: library.branding.logoUrl,
-                        x: undefined,
-                        y: undefined,
-                        height: 30,
-                        width: 30,
-                        excavate: true,
-                      } : undefined}
-                    />
-                    <div className="mt-3 text-center">
-                      <p className="text-[10px] font-black text-slate-400 uppercase tracking-widest">Scan to Login</p>
-                    </div>
-                  </motion.div>
-                )}
-              </AnimatePresence>
-              
-              {isMobile && (
-                <Button 
-                  variant="outline" 
-                  size="sm" 
-                  onClick={() => setShowQR(!showQR)}
-                  className="rounded-full px-6 font-bold bg-white/50 backdrop-blur-sm border-slate-200"
-                >
-                  <QrCode className="w-4 h-4 mr-2" />
-                  {showQR ? 'Hide QR Code' : 'Show QR Code'}
-                </Button>
-              )}
-            </div>
-          )}
-        </div>
-      </div>
-      
       {/* Login Form Section */}
       <div className={cn(
-        "z-10 flex flex-col items-center justify-center p-4 transition-all duration-700",
-        library ? "lg:w-1/2" : "w-full"
+        "z-10 flex flex-col items-center justify-center p-4 w-full transition-all duration-700"
       )}>
-        <Card className="w-full max-w-md border-none shadow-2xl overflow-hidden rounded-[2.5rem]">
-          <CardHeader className="text-center bg-white pt-10 pb-6">
-            <CardTitle className="text-3xl font-black text-slate-800">Welcome Back</CardTitle>
-            <CardDescription className="font-bold text-slate-500 mt-1">Sign in to your account</CardDescription>
+        <Card className="w-full max-w-md border-none shadow-2xl overflow-hidden rounded-[15px]">
+          <CardHeader className="text-center bg-white pt-8 pb-4">
+            <div className="flex flex-row items-center justify-center gap-2 mb-2">
+               <div className={cn(
+                 "h-8 w-8 flex items-center justify-center rounded-lg shadow-md",
+                 library ? "bg-white p-0.5" : "bg-primary p-1 text-white"
+               )}>
+                 {library?.branding?.logoUrl ? (
+                   <img src={library.branding.logoUrl} alt={library.name} className="h-full w-full object-contain rounded-sm" />
+                 ) : (
+                   <LibraryIcon size={18} className={library ? "text-primary" : "text-white"} />
+                 )}
+               </div>
+               <h1 className="text-xl font-black tracking-tight text-slate-900">
+                 {library?.name || 'LibStack'}
+               </h1>
+            </div>
+            <CardTitle className="text-2xl font-black text-slate-900">Welcome Back</CardTitle>
+            <CardDescription className="font-bold text-slate-500 mt-0.5 text-xs">Sign in to your account</CardDescription>
           </CardHeader>
-          <CardContent className="px-10 pb-10">
-            <Tabs value={loginMethod} onValueChange={(v: any) => setLoginMethod(v)} className="mb-6 w-full">
-              <TabsList className="grid grid-cols-2 w-full h-12 p-1 bg-slate-100 rounded-2xl">
-                <TabsTrigger value="otp" className="rounded-xl font-black text-xs uppercase tracking-widest">Mobile OTP</TabsTrigger>
-                <TabsTrigger value="email" className="rounded-xl font-black text-xs uppercase tracking-widest">Email Login</TabsTrigger>
+          <CardContent className="px-5 pb-5">
+            <Tabs value={loginMethod} onValueChange={(v: any) => setLoginMethod(v)} className="mb-4 w-full">
+              <TabsList className="grid grid-cols-2 w-full h-10 p-1 bg-slate-100 rounded-xl border border-slate-200">
+                <TabsTrigger value="otp" className="rounded-lg font-black text-[10px] uppercase tracking-widest h-full flex items-center justify-center py-0 data-[state=active]:bg-slate-900 data-[state=active]:text-white">Mobile OTP</TabsTrigger>
+                <TabsTrigger value="email" className="rounded-lg font-black text-[10px] uppercase tracking-widest h-full flex items-center justify-center py-0 data-[state=active]:bg-slate-900 data-[state=active]:text-white">Email Login</TabsTrigger>
               </TabsList>
               
               <TabsContent value="otp" className="space-y-5 pt-4">
                 {phoneFormError && (
-                  <div className="p-3.5 bg-red-50 border border-red-200 text-red-700 rounded-xl text-xs font-bold flex items-center gap-2 animate-in fade-in">
+                  <div className="p-3.5 bg-red-50 border border-red-200 text-red-700 rounded-[15px] text-xs font-bold flex items-center gap-2 animate-in fade-in">
                     <AlertCircle className="w-4 h-4 text-red-600 shrink-0" />
                     <span>{phoneFormError}</span>
                   </div>
@@ -797,14 +792,21 @@ function LoginPage({ type, library }: { type: 'admin' | 'student' | 'platform', 
                     <div className="space-y-2">
                       <Label htmlFor="phone" className="text-[10px] font-black uppercase tracking-[0.2em] text-slate-400 ml-1">Mobile Number</Label>
                       <div className="relative group">
-                        <div className="absolute -inset-0.5 bg-primary/10 rounded-1xl blur opacity-0 group-focus-within:opacity-100 transition duration-300"></div>
                         <div className="relative">
                           <Phone className="absolute left-4 top-3.5 h-5 w-5 text-slate-400 group-focus-within:text-primary transition-colors" />
-                          <Input id="phone" type="tel" placeholder="10-digit mobile number" className="rounded-1xl h-12 pl-12 border-slate-200 focus:border-primary bg-slate-50/50" value={phone} onChange={e => { setPhone(e.target.value); if (phoneFormError) setPhoneFormError(null); }} />
+                          <Input id="phone" type="tel" placeholder="10-digit mobile number" className="rounded-[15px] h-12 pl-12 border-slate-200 focus:border-primary bg-slate-50/50" value={phone} onChange={e => { setPhone(e.target.value); if (phoneFormError) setPhoneFormError(null); }} />
                         </div>
                       </div>
                     </div>
-                    <Button onClick={() => handleSendOTP(phone)} disabled={isSubmitting || countdown > 0} className="w-full h-14 rounded-1xl font-black text-base shadow-xl shadow-primary/25 bg-primary hover:bg-primary/90 transition-all active:scale-[0.98]">
+                    <Button 
+                      onClick={() => handleSendOTP(phone)} 
+                      disabled={isSubmitting || countdown > 0} 
+                      className="w-full h-11 rounded-xl font-black text-base shadow-lg shadow-slate-900/10 transition-all active:scale-[0.98]"
+                      style={{ 
+                        backgroundColor: library?.branding?.primaryColor || '#0f172a',
+                        color: getContrastColor(library?.branding?.primaryColor || '#0f172a')
+                      }}
+                    >
                       {isSubmitting ? <Loader2 className="h-5 w-5 animate-spin mr-2" /> : null}
                       {countdown > 0 ? `Resend in ${countdown}s` : 'Send OTP'}
                     </Button>
@@ -821,7 +823,7 @@ function LoginPage({ type, library }: { type: 'admin' | 'student' | 'platform', 
                         maxLength={6} 
                         placeholder="••••••" 
                         className={cn(
-                          "rounded-1xl h-16 text-center text-3xl tracking-[0.8em] font-black font-mono border-slate-200 focus:border-primary shadow-inner bg-slate-50/50 transition-colors",
+                          "rounded-[15px] h-16 text-center text-3xl tracking-[0.8em] font-black font-mono border-slate-200 focus:border-primary shadow-inner bg-slate-50/50 transition-colors",
                           otpError && "border-red-500 focus:border-red-500 bg-red-50/20 text-red-600"
                         )} 
                         value={otp} 
@@ -838,16 +840,24 @@ function LoginPage({ type, library }: { type: 'admin' | 'student' | 'platform', 
                         </p>
                       )}
                     </div>
-                    <Button type="submit" disabled={isSubmitting || otp.length !== 6 || !!otpError} className="w-full h-14 rounded-1xl font-black text-base shadow-xl shadow-primary/25 bg-primary hover:bg-primary/90 transition-all active:scale-[0.98] disabled:opacity-50">
+                    <Button 
+                      type="submit" 
+                      disabled={isSubmitting || otp.length !== 6 || !!otpError} 
+                      className="w-full h-11 rounded-xl font-black text-base shadow-lg shadow-slate-900/10 transition-all active:scale-[0.98] disabled:opacity-50"
+                      style={{ 
+                        backgroundColor: library?.branding?.primaryColor || '#0f172a',
+                        color: getContrastColor(library?.branding?.primaryColor || '#0f172a')
+                      }}
+                    >
                       {isSubmitting ? <Loader2 className="h-5 w-5 animate-spin mr-2" /> : null}
                       Verify & Login
                     </Button>
                     <div className="flex justify-between items-center text-xs">
-                      <Button type="button" variant="link" onClick={() => { setVerificationId(null); setOtpError(null); setPhoneFormError(null); }} className="p-0 h-auto font-bold text-slate-500 hover:text-primary">Change Number</Button>
+                      <Button type="button" variant="link" onClick={() => { setVerificationId(null); setOtpError(null); setPhoneFormError(null); }} className="p-0 h-auto font-bold text-slate-500 hover:text-slate-900">Change Number</Button>
                       {countdown > 0 ? (
                         <span className="text-slate-400 font-bold">Resend in {countdown}s</span>
                       ) : (
-                        <Button type="button" variant="link" onClick={() => handleSendOTP(phone)} className="p-0 h-auto font-black text-primary uppercase tracking-widest">Resend OTP</Button>
+                        <Button type="button" variant="link" onClick={() => handleSendOTP(phone)} className="p-0 h-auto font-black text-slate-900 uppercase tracking-widest">Resend OTP</Button>
                       )}
                     </div>
                   </form>
@@ -856,7 +866,7 @@ function LoginPage({ type, library }: { type: 'admin' | 'student' | 'platform', 
   
               <TabsContent value="email" className="space-y-5 pt-4">
                 {emailFormError && (
-                  <div className="p-3.5 bg-red-50 border border-red-200 text-red-700 rounded-xl text-xs font-bold flex items-center gap-2 animate-in fade-in">
+                  <div className="p-3.5 bg-red-50 border border-red-200 text-red-700 rounded-[15px] text-xs font-bold flex items-center gap-2 animate-in fade-in">
                     <AlertCircle className="w-4 h-4 text-red-600 shrink-0" />
                     <span>{emailFormError}</span>
                   </div>
@@ -864,12 +874,9 @@ function LoginPage({ type, library }: { type: 'admin' | 'student' | 'platform', 
                 <form onSubmit={handleEmailLogin} className="space-y-5">
                   <div className="space-y-2">
                     <Label htmlFor="email" className="text-[10px] font-black uppercase tracking-[0.2em] text-slate-400 ml-1">Email Address</Label>
-                    <div className="relative group">
-                      <div className="absolute -inset-0.5 bg-primary/10 rounded-1xl blur opacity-0 group-focus-within:opacity-100 transition duration-300"></div>
-                      <div className="relative">
-                        <Mail className="absolute left-4 top-3.5 h-5 w-5 text-slate-400 group-focus-within:text-primary transition-colors" />
-                        <Input id="email" type="email" placeholder="name@example.com" className="rounded-1xl h-12 pl-12 border-slate-200 focus:border-primary bg-slate-50/50" value={email} onChange={e => { setEmail(e.target.value); if (emailFormError) setEmailFormError(null); }} required />
-                      </div>
+                    <div className="relative">
+                        <Mail className="absolute left-4 top-3.5 h-5 w-5 text-slate-400" />
+                        <Input id="email" type="email" placeholder="name@example.com" className="rounded-[15px] h-12 pl-12 border-slate-200 focus:border-slate-900 bg-slate-50/50" value={email} onChange={e => { setEmail(e.target.value); if (emailFormError) setEmailFormError(null); }} required />
                     </div>
                   </div>
                   <div className="space-y-2">
@@ -878,19 +885,24 @@ function LoginPage({ type, library }: { type: 'admin' | 'student' | 'platform', 
                       <Button type="button" variant="link" onClick={() => {
                         setIsResetDialogOpen(true);
                         setResetPhone(phone);
-                      }} className="px-0 h-auto font-bold text-[10px] uppercase tracking-wider text-primary">
+                      }} className="px-0 h-auto font-bold text-[10px] uppercase tracking-wider text-slate-900">
                         Forgot?
                       </Button>
                     </div>
-                    <div className="relative group">
-                      <div className="absolute -inset-0.5 bg-primary/10 rounded-1xl blur opacity-0 group-focus-within:opacity-100 transition duration-300"></div>
-                      <div className="relative">
-                        <Lock className="absolute left-4 top-3.5 h-5 w-5 text-slate-400 group-focus-within:text-primary transition-colors" />
-                        <Input id="password" type="password" placeholder="••••••••" className="rounded-1xl h-12 pl-12 border-slate-200 focus:border-primary bg-slate-50/50" value={password} onChange={e => { setPassword(e.target.value); if (emailFormError) setEmailFormError(null); }} required />
-                      </div>
+                    <div className="relative">
+                        <Lock className="absolute left-4 top-3.5 h-5 w-5 text-slate-400" />
+                        <Input id="password" type="password" placeholder="••••••••" className="rounded-[15px] h-12 pl-12 border-slate-200 focus:border-slate-900 bg-slate-50/50" value={password} onChange={e => { setPassword(e.target.value); if (emailFormError) setEmailFormError(null); }} required />
                     </div>
                   </div>
-                  <Button type="submit" disabled={isSubmitting} className="w-full h-14 rounded-1xl font-black text-base shadow-xl shadow-primary/25 bg-primary hover:bg-primary/90 transition-all active:scale-[0.98]">
+                  <Button 
+                    type="submit" 
+                    disabled={isSubmitting} 
+                    className="w-full h-11 rounded-xl font-black text-base shadow-lg shadow-slate-900/10 transition-all active:scale-[0.98]"
+                    style={{ 
+                      backgroundColor: library?.branding?.primaryColor || '#0f172a',
+                      color: getContrastColor(library?.branding?.primaryColor || '#0f172a')
+                    }}
+                  >
                     {isSubmitting ? <Loader2 className="h-5 w-5 animate-spin mr-2" /> : null}
                     Sign In
                   </Button>
@@ -899,13 +911,13 @@ function LoginPage({ type, library }: { type: 'admin' | 'student' | 'platform', 
 
             </Tabs>
   
-            <div className="relative my-8">
+            <div className="relative my-4">
               <div className="absolute inset-0 flex items-center"><span className="w-full border-t border-slate-100" /></div>
-              <div className="relative flex justify-center text-[10px] uppercase tracking-[0.2em]"><span className="bg-white px-4 text-slate-400 font-black">Secure Gate</span></div>
+              <div className="relative flex justify-center text-[10px] uppercase tracking-[0.2em]"><span className="bg-white px-4 text-slate-400 font-black">OR</span></div>
             </div>
   
-            <Button onClick={handleGoogleLogin} variant="outline" className="w-full h-14 rounded-1xl font-black text-slate-700 mb-2 shadow-sm border-slate-200 bg-white hover:bg-slate-50 transition-all">
-              <svg className="mr-3 h-5 w-5" viewBox="0 0 24 24">
+            <Button onClick={handleGoogleLogin} variant="outline" className="w-full h-11 rounded-xl font-bold text-slate-900 mb-1 shadow-sm border-slate-200 bg-white hover:bg-slate-50 transition-all text-xs">
+              <svg className="mr-2 h-4 w-4" viewBox="0 0 24 24">
                 <path d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z" fill="#4285F4"/>
                 <path d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z" fill="#34A853"/>
                 <path d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.07H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.93l3.66-2.84z" fill="#FBBC05"/>
@@ -913,15 +925,23 @@ function LoginPage({ type, library }: { type: 'admin' | 'student' | 'platform', 
               </svg>
               Continue with Google
             </Button>
-  
-            {(type === 'admin' && !library) && (
-              <div className="mt-8 text-center">
-                <p className="text-xs font-bold text-slate-400 uppercase tracking-widest mb-2">Not registered yet?</p>
-                <Button variant="outline" onClick={() => navigate('/register')} className="w-full h-12 rounded-xl font-black text-primary bg-primary/5 border-primary/20 hover:bg-primary/10">
-                  Register your Library
-                </Button>
-              </div>
+
+            {!checkIsPWAInstalled() && (
+              <Button 
+                variant="ghost" 
+                onClick={() => {
+                   window.dispatchEvent(new CustomEvent('pwa-manual-trigger'));
+                }}
+                className="w-full h-11 mt-2 rounded-xl font-black text-amber-700 bg-amber-100 hover:bg-amber-200 transition-all gap-2 text-xs"
+              >
+                <Smartphone className="w-4 h-4" />
+                Install Mobile App
+              </Button>
             )}
+            
+            <p className="mt-4 text-center text-[10px] text-slate-400 font-medium">
+              By continuing, you agree to our <a href="#" className="underline hover:text-slate-600">Terms of Service</a> and <a href="#" className="underline hover:text-slate-600">Privacy Policy</a>.
+            </p>
           </CardContent>
         </Card>
       </div>
@@ -938,9 +958,9 @@ function LoginPage({ type, library }: { type: 'admin' | 'student' | 'platform', 
       {/* Forgot Password Dialog */}
       {isResetDialogOpen && (
         <div className="fixed inset-0 z-[100] flex items-center justify-center bg-black/60 p-4 backdrop-blur-md animate-in fade-in duration-300">
-          <Card className="w-full max-w-md rounded-[2rem] border-none shadow-2xl overflow-hidden animate-in zoom-in-95 duration-300">
+          <Card className="w-full max-w-md rounded-[15px] border-none shadow-2xl overflow-hidden animate-in zoom-in-95 duration-300">
             <CardHeader className="text-center bg-white pt-10 pb-6">
-              <div className="mx-auto mb-4 flex h-16 w-16 items-center justify-center rounded-1xl bg-blue-100 text-blue-600 shadow-inner ring-4 ring-blue-50">
+              <div className="mx-auto mb-4 flex h-16 w-16 items-center justify-center rounded-[15px] bg-blue-100 text-blue-600 shadow-inner ring-4 ring-blue-50">
                 <ShieldCheck size={32} />
               </div>
               <CardTitle className="text-2xl font-black text-slate-800">Reset Password</CardTitle>
@@ -953,9 +973,9 @@ function LoginPage({ type, library }: { type: 'admin' | 'student' | 'platform', 
                     <>
                       <div className="space-y-2">
                         <Label className="text-[10px] font-black uppercase tracking-[0.2em] text-slate-400 ml-1">Registered Mobile Number</Label>
-                        <Input type="tel" placeholder="10-digit mobile" className="rounded-1xl h-12 border-slate-200 focus:border-primary bg-slate-50/50" value={resetPhone} onChange={e => setResetPhone(e.target.value)} />
+                        <Input type="tel" placeholder="10-digit mobile" className="rounded-[15px] h-12 border-slate-200 focus:border-primary bg-slate-50/50" value={resetPhone} onChange={e => setResetPhone(e.target.value)} />
                       </div>
-                      <Button onClick={() => handleSendOTP(resetPhone, true)} disabled={isSubmitting || countdown > 0} className="w-full h-14 rounded-1xl font-black text-base shadow-xl shadow-primary/25">
+                      <Button onClick={() => handleSendOTP(resetPhone, true)} disabled={isSubmitting || countdown > 0} className="w-full h-14 rounded-[15px] font-black text-base shadow-xl shadow-primary/25">
                          {isSubmitting ? <Loader2 className="h-5 w-5 animate-spin mr-2" /> : null}
                          {countdown > 0 ? `Resend in ${countdown}s` : 'Send OTP'}
                       </Button>
@@ -964,9 +984,9 @@ function LoginPage({ type, library }: { type: 'admin' | 'student' | 'platform', 
                     <form onSubmit={handleResetPasswordOTP} className="space-y-5">
                       <div className="space-y-3">
                         <Label className="text-sm font-bold text-slate-600">Enter 6-digit OTP sent to {resetPhone}</Label>
-                        <Input type="text" inputMode="numeric" autoComplete="one-time-code" maxLength={6} placeholder="••••••" className="rounded-1xl h-16 text-center text-3xl tracking-[0.8em] font-black font-mono border-slate-200 focus:border-primary shadow-inner bg-slate-50/50" value={otp} onChange={e => setOtp(e.target.value)} required />
+                        <Input type="text" inputMode="numeric" autoComplete="one-time-code" maxLength={6} placeholder="••••••" className="rounded-[15px] h-16 text-center text-3xl tracking-[0.8em] font-black font-mono border-slate-200 focus:border-primary shadow-inner bg-slate-50/50" value={otp} onChange={e => setOtp(e.target.value)} required />
                       </div>
-                      <Button type="submit" disabled={isSubmitting} className="w-full h-14 rounded-1xl font-black text-base shadow-xl shadow-primary/25">Verify OTP</Button>
+                      <Button type="submit" disabled={isSubmitting} className="w-full h-14 rounded-[15px] font-black text-base shadow-xl shadow-primary/25">Verify OTP</Button>
                     </form>
                   )}
                   <Button variant="ghost" onClick={async () => {
@@ -974,28 +994,28 @@ function LoginPage({ type, library }: { type: 'admin' | 'student' | 'platform', 
                     setVerificationId(null);
                     sessionStorage.removeItem('isResettingPassword');
                     if (auth.currentUser) await signOut(auth);
-                  }} className="w-full h-12 rounded-1xl font-bold text-slate-500 hover:bg-slate-100">Cancel</Button>
+                  }} className="w-full h-12 rounded-[15px] font-bold text-slate-500 hover:bg-slate-100">Cancel</Button>
                 </div>
               ) : (
                 <div className="space-y-4">
                   <form onSubmit={handleUpdatePassword} className="space-y-5">
                     <div className="space-y-2">
                       <Label className="text-[10px] font-black uppercase tracking-[0.2em] text-slate-400 ml-1">New Password</Label>
-                      <Input type="password" placeholder="••••••••" className="rounded-1xl h-12 border-slate-200 focus:border-primary bg-slate-50/50" value={newPassword} onChange={e => setNewPassword(e.target.value)} required />
+                      <Input type="password" placeholder="••••••••" className="rounded-[15px] h-12 border-slate-200 focus:border-primary bg-slate-50/50" value={newPassword} onChange={e => setNewPassword(e.target.value)} required />
                       <p className="text-[9px] text-slate-500 font-medium px-2">Min 8 chars, 1 uppercase, 1 lowercase, 1 number, 1 special char.</p>
                     </div>
                     <div className="space-y-2">
                       <Label className="text-[10px] font-black uppercase tracking-[0.2em] text-slate-400 ml-1">Confirm New Password</Label>
-                      <Input type="password" placeholder="••••••••" className="rounded-1xl h-12 border-slate-200 focus:border-primary bg-slate-50/50" value={confirmPassword} onChange={e => setConfirmPassword(e.target.value)} required />
+                      <Input type="password" placeholder="••••••••" className="rounded-[15px] h-12 border-slate-200 focus:border-primary bg-slate-50/50" value={confirmPassword} onChange={e => setConfirmPassword(e.target.value)} required />
                     </div>
-                    <Button type="submit" disabled={isSubmitting} className="w-full h-14 rounded-1xl font-black text-base shadow-xl shadow-primary/25">Update Password</Button>
+                    <Button type="submit" disabled={isSubmitting} className="w-full h-14 rounded-[15px] font-black text-base shadow-xl shadow-primary/25">Update Password</Button>
                   </form>
                   <Button variant="ghost" onClick={async () => {
                     setIsResetDialogOpen(false);
                     setIsForgotPassMode(false);
                     sessionStorage.removeItem('isResettingPassword');
                     if (auth.currentUser) await signOut(auth);
-                  }} className="w-full h-12 rounded-1xl font-bold text-slate-500 hover:bg-slate-100">Cancel</Button>
+                  }} className="w-full h-12 rounded-[15px] font-bold text-slate-500 hover:bg-slate-100">Cancel</Button>
                 </div>
               )}
             </CardContent>
@@ -1018,6 +1038,92 @@ function RegisterPage() {
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [existingRequestError, setExistingRequestError] = useState<string | null>(location.state?.error || null);
   const navigate = useNavigate();
+  const [step, setStep] = useState(1);
+
+  // Dynamic subscriptions data
+  const [plans, setPlans] = useState<SubscriptionPlan[]>([]);
+  const [durations, setDurations] = useState<BillingDuration[]>([]);
+  const [billingSettings, setBillingSettings] = useState<any>(null);
+  const [selectedPlan, setSelectedPlan] = useState<SubscriptionPlan | null>(null);
+  const [selectedDuration, setSelectedDuration] = useState<BillingDuration | null>(null);
+
+  useEffect(() => {
+    const loadBillingData = async () => {
+      try {
+        const fetchedPlans = await getSubscriptionPlans();
+        const fetchedDurations = await getBillingDurations();
+        const settings = await getBillingSettings();
+        
+        setPlans(fetchedPlans);
+        setDurations(fetchedDurations);
+        setBillingSettings(settings);
+
+        // Filter out 'custom' plans which are restricted for Super Admin setup
+        const availablePlans = fetchedPlans.filter(p => p.isActive && !p.isCustom);
+        if (availablePlans.length > 0) {
+          setSelectedPlan(availablePlans[1] || availablePlans[0]);
+        }
+        
+        const activeDurations = fetchedDurations.filter(d => d.isActive);
+        if (activeDurations.length > 0) {
+          setSelectedDuration(activeDurations[0]);
+        }
+      } catch (err) {
+        console.error("Failed to load dynamic billing data on registration:", err);
+      }
+    };
+    loadBillingData();
+  }, []);
+
+  const pricingBreakdown = useMemo(() => {
+    if (!selectedPlan || !selectedDuration) return null;
+    const monthlyPrice = selectedPlan.price;
+    const months = selectedDuration.months;
+    const discountPercent = selectedDuration.discountPercent;
+    const gstPercent = billingSettings?.gstPercentage ?? 18;
+
+    const subtotal = monthlyPrice * months;
+    const discountAmount = Math.round((subtotal * discountPercent) / 100);
+    const taxableAmount = Math.max(0, subtotal - discountAmount);
+    const gstAmount = Math.round((taxableAmount * gstPercent) / 100);
+    const finalAmount = taxableAmount + gstAmount;
+
+    return {
+      monthlyPrice,
+      months,
+      discountPercent,
+      subtotal,
+      discountAmount,
+      taxableAmount,
+      gstAmount,
+      finalAmount,
+    };
+  }, [selectedPlan, selectedDuration, billingSettings]);
+
+  const handleNextStep = () => {
+    if (step === 1) {
+      if (!name.trim()) { toast.error("Admin Full Name is required."); return; }
+      if (!email.trim()) { toast.error("Email Address is required."); return; }
+      const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+      if (!emailRegex.test(email.trim())) { toast.error("Please enter a valid email address."); return; }
+      if (!phone.trim()) { toast.error("Contact Phone is required."); return; }
+      setStep(2);
+    } else if (step === 2) {
+      if (!libName.trim()) { toast.error("Library Name is required."); return; }
+      setStep(3);
+    }
+  };
+
+  const canGoToStep = (targetStep: number) => {
+    if (targetStep === 1) return true;
+    if (targetStep === 2) {
+      return !!(name.trim() && email.trim() && phone.trim());
+    }
+    if (targetStep === 3) {
+      return !!(name.trim() && email.trim() && phone.trim() && libName.trim());
+    }
+    return false;
+  };
 
   useEffect(() => {
     if (location.state?.error) {
@@ -1051,6 +1157,10 @@ function RegisterPage() {
     if (!name.trim()) { toast.error("Admin Name is required."); return; }
     if (!email.trim()) { toast.error("Email is required."); return; }
     if (!password.trim()) { toast.error("Password is required."); return; }
+    if (!selectedPlan || !selectedDuration || !pricingBreakdown) {
+      toast.error("Please select a subscription plan and billing duration.");
+      return;
+    }
 
     const error = validatePassword(password);
     if (error) {
@@ -1062,7 +1172,7 @@ function RegisterPage() {
       const cleanPhone = phone.replace(/\D/g, '').replace(/^91/, '');
       const normEmail = email.trim().toLowerCase();
 
-      // Check existing admin_requests or users by phone or email via backend API (bypassing client-side rules restriction for unauthenticated users)
+      // Check existing admin_requests or users by phone or email via backend API
       const [emailStatusResp, phoneStatusResp] = await Promise.all([
         fetch('/api/auth/registration-status', {
           method: 'POST',
@@ -1114,7 +1224,7 @@ function RegisterPage() {
       // Create auth user
       const res = await createUserWithEmailAndPassword(auth, email, password);
       
-      // Store pending admin profile
+      // Store pending admin profile with subscription details
       const newUser: UserProfile = {
         uid: res.user.uid,
         email: email,
@@ -1128,6 +1238,16 @@ function RegisterPage() {
           libraryName: libName,
           gstNumber: gst,
           phone: phone,
+          subscriptionPlanId: selectedPlan.id,
+          subscriptionPlanName: selectedPlan.name,
+          subscriptionPlan: selectedPlan,
+          totalSeats: selectedPlan.seatLimit,
+          billingDurationId: selectedDuration.id,
+          billingDurationMonths: selectedDuration.months,
+          billingDurationName: selectedDuration.name,
+          discountAppliedPercent: selectedDuration.discountPercent,
+          gstPercentage: billingSettings?.gstPercentage ?? 18,
+          calculatedPricing: pricingBreakdown,
           createdAt: new Date().toISOString()
         }
       };
@@ -1138,7 +1258,7 @@ function RegisterPage() {
         createdAt: serverTimestamp()
       });
       
-      logAudit('registration_submitted', { email, phone, libraryName: libName });
+      logAudit('registration_submitted', { email, phone, libraryName: libName, planId: selectedPlan.id });
 
       // Notify Super Admin via API (to bypass read permissions)
       await fetch('/api/auth/notify-super-admin', {
@@ -1146,13 +1266,13 @@ function RegisterPage() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           title: 'New Library Registration',
-          message: `New library "${libName}" registered by ${name}. Approval pending.`,
+          message: `New library "${libName}" registered by ${name} on ${selectedPlan.name} Plan (${selectedPlan.seatLimit} seats). Duration: ${selectedDuration.name}. Approval pending.`,
           type: 'system',
           link: '/admin/dashboard'
         })
       });
       
-      toast.success('Registration request submitted! Please wait for Super Admin approval.');
+      toast.success(`Registration submitted for ${selectedPlan.name}! Pending Super Admin approval.`);
       navigate('/');
     } catch (error: any) {
       setIsSubmitting(false);
@@ -1170,63 +1290,252 @@ function RegisterPage() {
   const isFormValid = !!(libName.trim() && phone.trim() && name.trim() && email.trim() && password.trim());
 
   return (
-    <div className="flex min-h-screen flex-col items-center justify-center bg-slate-50 p-4">
-      <Card className="w-full max-w-md border-none shadow-2xl">
-        <CardHeader className="text-center">
-          <CardTitle className="text-2xl font-bold">Library Registration</CardTitle>
-          <CardDescription>Submit your library for approval</CardDescription>
+    <div className="flex min-h-screen flex-col items-center justify-center bg-slate-50 p-4 py-8">
+      <Card className="w-full max-w-2xl border-none shadow-2xl rounded-[15px] overflow-hidden">
+        <CardHeader className="text-center bg-white pb-2 pt-6">
+          <CardTitle className="text-2xl font-black text-slate-900">Library Registration</CardTitle>
+          <CardDescription className="text-sm text-slate-500">
+            Create your account and choose a subscription plan to get started
+          </CardDescription>
         </CardHeader>
-        <CardContent className="p-8 pt-0">
+        <CardContent className="p-6 sm:p-8 pt-4">
           {existingRequestError && (
-            <div className="mb-4 p-4 bg-red-50 border border-red-200 text-red-800 rounded-xl flex items-start gap-3 text-xs font-medium shadow-sm">
+            <div className="mb-6 p-4 bg-red-50 border border-red-200 text-red-800 rounded-[15px] flex items-start gap-3 text-xs font-medium shadow-sm">
               <AlertCircle className="w-5 h-5 text-red-600 shrink-0 mt-0.5" />
               <div className="leading-relaxed font-semibold">
                 {existingRequestError}
               </div>
             </div>
           )}
-          <form onSubmit={handleRegister} className="space-y-4">
-            <div className="space-y-2">
-              <Label className="flex items-center gap-1">Library Name <span className="text-red-500 font-bold">*</span></Label>
-              <Input placeholder="City Central Library" value={libName} maxLength={20} onChange={e => setLibName(e.target.value)} className="rounded-xl" />
+
+          {/* Dynamic 3-Step Wizard Layout */}
+          <div className="flex flex-col gap-4 mb-8">
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-black uppercase tracking-[0.15em] text-slate-400">
+                {step === 1 && "Step 1: Admin Profile"}
+                {step === 2 && "Step 2: Library Setup"}
+                {step === 3 && "Step 3: Choose Plan & Password"}
+              </span>
+              <Badge variant="outline" className="bg-slate-50 text-slate-700 border-slate-200 rounded-[15px] font-bold px-3 py-1">
+                Step {step} of 3
+              </Badge>
             </div>
-            <div className="grid grid-cols-2 gap-4">
-              <div className="space-y-2">
-                <Label>GST Number <span className="text-slate-400 text-[10px] font-normal">(Optional)</span></Label>
-                <Input placeholder="Optional" value={gst} onChange={e => setGst(e.target.value)} className="rounded-xl" />
-              </div>
-              <div className="space-y-2">
-                <Label className="flex items-center gap-1">Contact Phone <span className="text-red-500 font-bold">*</span></Label>
-                <Input placeholder="9876543210" value={phone} onChange={e => setPhone(e.target.value)} className="rounded-xl" />
-              </div>
-            </div>
-            <div className="space-y-2">
-              <Label className="flex items-center gap-1">Admin Name <span className="text-red-500 font-bold">*</span></Label>
-              <Input placeholder="Your Name" value={name} maxLength={20}  onChange={e => setName(e.target.value)} className="rounded-xl" />
-            </div>
-            <div className="space-y-2">
-              <Label className="flex items-center gap-1">Email <span className="text-red-500 font-bold">*</span></Label>
-              <Input type="email" placeholder="admin@library.com" value={email} onChange={e => setEmail(e.target.value)} className="rounded-xl" />
-            </div>
-            <div className="space-y-2">
-              <Label className="flex items-center gap-1">Password <span className="text-red-500 font-bold">*</span></Label>
-              <Input 
-                type="password" 
-                placeholder="••••••••" 
-                value={password} 
-                onChange={e => handlePasswordChange(e.target.value)} 
-                className={cn("rounded-xl", passwordError && "border-red-500 focus-visible:ring-red-500")} 
+            
+            {/* Progress line */}
+            <div className="w-full h-1.5 bg-slate-100 rounded-full overflow-hidden">
+              <div 
+                className="h-full bg-primary transition-all duration-300 rounded-full" 
+                style={{ width: `${(step / 3) * 100}%` }}
               />
-              {passwordError && <p className="text-xs text-red-500 font-medium">{passwordError}</p>}
             </div>
-            <Button type="submit" className="w-full h-11 rounded-xl font-bold mt-4 shadow-lg" disabled={isSubmitting || !isFormValid}>
-              {isSubmitting && <Loader2 className="animate-spin h-4 w-4 mr-2" />} Submit Request
-            </Button>
-            {location.state?.from === 'landing' ? (
-              <Button variant="ghost" type="button" onClick={() => navigate('/')} className="w-full h-11 rounded-xl">Back to Website</Button>
-            ) : (
-              <Button variant="ghost" type="button" onClick={() => navigate('/admin/login')} className="w-full h-11 rounded-xl">Back to Login</Button>
+
+            {/* Step Pills Buttons */}
+            <div className="grid grid-cols-3 gap-2 mt-2">
+              <button
+                type="button"
+                onClick={() => canGoToStep(1) && setStep(1)}
+                className={cn(
+                  "h-10 text-xs font-black transition-all border rounded-[15px] flex items-center justify-center px-1",
+                  step === 1
+                    ? "bg-slate-900 text-white border-slate-900 shadow-sm"
+                    : "bg-white text-slate-500 hover:text-slate-800 border-slate-200 hover:bg-slate-50"
+                )}
+              >
+                1. Personal
+              </button>
+              <button
+                type="button"
+                disabled={!canGoToStep(2)}
+                onClick={() => canGoToStep(2) && setStep(2)}
+                className={cn(
+                  "h-10 text-xs font-black transition-all border rounded-[15px] flex items-center justify-center px-1 disabled:opacity-50 disabled:cursor-not-allowed",
+                  step === 2
+                    ? "bg-slate-900 text-white border-slate-900 shadow-sm"
+                    : "bg-white text-slate-500 hover:text-slate-800 border-slate-200 hover:bg-slate-50"
+                )}
+              >
+                2. Setup
+              </button>
+              <button
+                type="button"
+                disabled={!canGoToStep(3)}
+                onClick={() => canGoToStep(3) && setStep(3)}
+                className={cn(
+                  "h-10 text-xs font-black transition-all border rounded-[15px] flex items-center justify-center px-1 disabled:opacity-50 disabled:cursor-not-allowed",
+                  step === 3
+                    ? "bg-slate-900 text-white border-slate-900 shadow-sm"
+                    : "bg-white text-slate-500 hover:text-slate-800 border-slate-200 hover:bg-slate-50"
+                )}
+              >
+                3. Plan & Credentials
+              </button>
+            </div>
+          </div>
+
+          <form onSubmit={handleRegister} className="space-y-6">
+            {step === 1 && (
+              <div className="space-y-5 animate-in fade-in slide-in-from-bottom-2 duration-300">
+                <div className="space-y-2">
+                  <Label className="text-xs font-black uppercase tracking-wider text-slate-600 flex items-center gap-1">
+                    Admin Full Name <span className="text-red-500 font-bold">*</span>
+                  </Label>
+                  <Input placeholder="Your Full Name" value={name} maxLength={30} onChange={e => setName(e.target.value)} className="rounded-[15px] h-12 border-slate-200 focus:border-primary bg-slate-50/30" />
+                </div>
+                
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  <div className="space-y-2">
+                    <Label className="text-xs font-black uppercase tracking-wider text-slate-600 flex items-center gap-1">
+                      Email Address <span className="text-red-500 font-bold">*</span>
+                    </Label>
+                    <Input type="email" placeholder="admin@library.com" value={email} onChange={e => setEmail(e.target.value)} className="rounded-[15px] h-12 border-slate-200 focus:border-primary bg-slate-50/30" />
+                  </div>
+                  <div className="space-y-2">
+                    <Label className="text-xs font-black uppercase tracking-wider text-slate-600 flex items-center gap-1">
+                      Contact Phone <span className="text-red-500 font-bold">*</span>
+                    </Label>
+                    <Input placeholder="9876543210" value={phone} onChange={e => setPhone(e.target.value)} className="rounded-[15px] h-12 border-slate-200 focus:border-primary bg-slate-50/30" />
+                  </div>
+                </div>
+              </div>
             )}
+
+            {step === 2 && (
+              <div className="space-y-5 animate-in fade-in slide-in-from-bottom-2 duration-300">
+                <div className="space-y-2">
+                  <Label className="text-xs font-black uppercase tracking-wider text-slate-600 flex items-center gap-1">
+                    Library Name <span className="text-red-500 font-bold">*</span>
+                  </Label>
+                  <Input placeholder="City Central Library" value={libName} maxLength={30} onChange={e => setLibName(e.target.value)} className="rounded-[15px] h-12 border-slate-200 focus:border-primary bg-slate-50/30" />
+                </div>
+                <div className="space-y-2">
+                  <Label className="text-xs font-black uppercase tracking-wider text-slate-600 flex items-center gap-1">
+                    GST Number <span className="text-slate-400 font-normal">(Optional)</span>
+                  </Label>
+                  <Input placeholder="22AAAAA0000A1Z5" value={gst} onChange={e => setGst(e.target.value)} className="rounded-[15px] h-12 border-slate-200 focus:border-primary bg-slate-50/30" />
+                </div>
+              </div>
+            )}
+
+            {step === 3 && (
+              <div className="space-y-5 animate-in fade-in slide-in-from-bottom-2 duration-300">
+                <div className="space-y-2">
+                  <Label className="text-xs font-black uppercase tracking-wider text-slate-600 flex items-center gap-1">
+                    Account Password <span className="text-red-500 font-bold">*</span>
+                  </Label>
+                  <Input 
+                    type="password" 
+                    placeholder="••••••••" 
+                    value={password} 
+                    onChange={e => handlePasswordChange(e.target.value)} 
+                    className={cn("rounded-[15px] h-12 border-slate-200 focus:border-primary bg-slate-50/30", passwordError && "border-red-500 focus-visible:ring-red-500")} 
+                  />
+                  {passwordError ? (
+                    <p className="text-xs text-red-500 font-semibold">{passwordError}</p>
+                  ) : (
+                    <p className="text-[10px] text-slate-400 font-medium px-1">Min 8 chars, 1 uppercase, 1 lowercase, 1 number, 1 special char.</p>
+                  )}
+                </div>
+
+                <div className="pt-2">
+                  <SubscriptionPlanSelector
+                    selectedPlanId={selectedPlan?.id || ''}
+                    onSelectPlan={(plan) => setSelectedPlan(plan)}
+                    allowCustom={false}
+                    plans={plans}
+                  />
+                </div>
+
+                {/* Duration Selection */}
+                <div className="space-y-2 pt-2">
+                  <Label className="text-xs font-black uppercase tracking-wider text-slate-600">Choose Subscription Duration <span className="text-red-500 font-bold">*</span></Label>
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                    {durations.filter(d => d.isActive).map((dur) => {
+                      const isSelected = selectedDuration?.id === dur.id;
+                      return (
+                        <div
+                          key={dur.id}
+                          onClick={() => setSelectedDuration(dur)}
+                          className={cn(
+                            "p-3 rounded-[12px] border-2 text-center cursor-pointer transition-all flex flex-col justify-center items-center gap-0.5",
+                            isSelected
+                              ? "border-primary bg-primary/5 text-slate-900"
+                              : "border-slate-200 bg-white text-slate-600 hover:border-slate-300"
+                          )}
+                        >
+                          <span className="text-xs font-bold leading-none">{dur.name}</span>
+                          {dur.discountPercent > 0 && (
+                            <span className="text-[9px] font-extrabold text-emerald-600 bg-emerald-50 px-1.5 py-0.5 rounded-full mt-1">
+                              -{dur.discountPercent}% Off
+                            </span>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* Real-Time Pricing Summary */}
+                {pricingBreakdown && (
+                  <div className="bg-slate-50/50 border border-slate-200/60 rounded-[15px] p-4 space-y-2 animate-in fade-in-50">
+                    <div className="text-[10px] font-black uppercase tracking-wider text-slate-400 mb-1">Pricing Summary</div>
+                    <div className="space-y-1.5 text-xs">
+                      <div className="flex justify-between text-slate-600">
+                        <span>Base Price ({selectedPlan?.name}):</span>
+                        <span className="font-semibold">₹{pricingBreakdown.monthlyPrice}/mo</span>
+                      </div>
+                      <div className="flex justify-between text-slate-600">
+                        <span>Subtotal ({pricingBreakdown.months} Month{pricingBreakdown.months > 1 ? 's' : ''}):</span>
+                        <span className="font-semibold">₹{pricingBreakdown.subtotal}</span>
+                      </div>
+                      {pricingBreakdown.discountPercent > 0 && (
+                        <div className="flex justify-between text-emerald-600 font-bold">
+                          <span>Duration Discount ({pricingBreakdown.discountPercent}%):</span>
+                          <span>-₹{pricingBreakdown.discountAmount}</span>
+                        </div>
+                      )}
+                      <div className="flex justify-between text-slate-600">
+                        <span>Taxable Amount:</span>
+                        <span className="font-semibold">₹{pricingBreakdown.taxableAmount}</span>
+                      </div>
+                      <div className="flex justify-between text-slate-600">
+                        <span>GST ({billingSettings?.gstPercentage ?? 18}%):</span>
+                        <span className="font-semibold">₹{pricingBreakdown.gstAmount}</span>
+                      </div>
+                      <div className="border-t border-slate-200/80 pt-2 flex justify-between items-baseline">
+                        <span className="font-extrabold text-slate-900 text-sm">Total Payable:</span>
+                        <span className="text-xl font-black text-primary">₹{pricingBreakdown.finalAmount}</span>
+                      </div>
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+
+            <div className="pt-4 flex flex-col sm:flex-row gap-3">
+              {step > 1 && (
+                <Button variant="outline" type="button" onClick={() => setStep(prev => prev - 1)} className="flex-1 h-12 rounded-[15px] font-bold text-slate-600 border-slate-200 hover:bg-slate-50">
+                  ← Back
+                </Button>
+              )}
+              
+              {step < 3 ? (
+                <Button type="button" onClick={handleNextStep} className="flex-1 h-12 rounded-[15px] font-bold text-base bg-primary text-white hover:bg-primary/95 shadow-lg shadow-primary/10 transition-all">
+                  Next Step →
+                </Button>
+              ) : (
+                <Button type="submit" className="flex-1 h-12 rounded-[15px] font-bold text-base shadow-lg hover:shadow-xl transition-all" disabled={isSubmitting || !isFormValid}>
+                  {isSubmitting && <Loader2 className="animate-spin h-5 w-5 mr-2" />} Submit Registration Request
+                </Button>
+              )}
+            </div>
+
+            <div className="text-center pt-2">
+              {location.state?.from === 'landing' ? (
+                <Button variant="ghost" type="button" onClick={() => navigate('/')} className="h-10 rounded-[15px] text-xs font-black uppercase tracking-wider text-slate-400 hover:text-slate-600">Back to Website</Button>
+              ) : (
+                <Button variant="ghost" type="button" onClick={() => navigate('/admin/login')} className="h-10 rounded-[15px] text-xs font-black uppercase tracking-wider text-slate-400 hover:text-slate-600">Back to Login</Button>
+              )}
+            </div>
           </form>
         </CardContent>
       </Card>
@@ -1237,6 +1546,8 @@ function RegisterPage() {
 export const ThemeContext = React.createContext<{ theme: keyof typeof themes, setTheme: (t: keyof typeof themes) => void }>({ theme: 'light', setTheme: () => {} });
 
 function MainApp() {
+  const navigate = useNavigate();
+  const location = useLocation();
   const [user, setUser] = useState<UserProfile | null>(() => {
     try {
       const saved = localStorage.getItem('libstack_user_profile');
@@ -1263,14 +1574,7 @@ function MainApp() {
 
   const [pendingAdminsCount, setPendingAdminsCount] = useState(0);
   const [loading, setLoading] = useState(true);
-  const [animationDelayActive, setAnimationDelayActive] = useState(true);
 
-  useEffect(() => {
-    const timer = setTimeout(() => {
-      setAnimationDelayActive(false);
-    }, 2000);
-    return () => clearTimeout(timer);
-  }, []);
   const { theme, setTheme } = useContext(ThemeContext);
   const [library, setLibrary] = useState<Library | null>(() => {
     try {
@@ -1299,6 +1603,12 @@ function MainApp() {
       const url = new URL(window.location.href);
       url.searchParams.set('view', newView);
       window.history.replaceState({}, '', url.toString());
+      
+      // Scroll to top
+      const mainContent = document.querySelector('main');
+      if (mainContent) {
+        mainContent.scrollTop = 0;
+      }
     } catch (e) {}
   };
 
@@ -1310,95 +1620,50 @@ function MainApp() {
   const [showLibrarySelector, setShowLibrarySelector] = useState(false);
   const [tempUser, setTempUser] = useState<UserProfile | null>(null);
   const [deferredPrompt, setDeferredPrompt] = useState<any>(null);
-  const [showInstallPrompt, setShowInstallPrompt] = useState(false);
   const [showPWAInstructionModal, setShowPWAInstructionModal] = useState(false);
-  const [isStandaloneApp, setIsStandaloneApp] = useState(false);
 
-  useEffect(() => {
-    // Detect standalone mode
-    const checkStandalone = () => {
-      const standalone = window.matchMedia('(display-mode: standalone)').matches || (navigator as any).standalone === true;
-      setIsStandaloneApp(standalone);
-    };
-
-    checkStandalone();
-    
-    try {
-      const mediaQuery = window.matchMedia('(display-mode: standalone)');
-      if (mediaQuery.addEventListener) {
-        mediaQuery.addEventListener('change', checkStandalone);
-      }
-    } catch (e) {
-      console.warn("MatchMedia listener error:", e);
-    }
-
-    const isMobileOrTablet = () => {
-      if (typeof window === 'undefined') return false;
-      const ua = navigator.userAgent || '';
-      const touchCapable = ('ontouchstart' in window) || (navigator.maxTouchPoints && navigator.maxTouchPoints > 0);
-      return /Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini|Tablet/i.test(ua)
-        || (touchCapable && window.innerWidth <= 1024)
-        || window.innerWidth <= 820;
-    };
-
-    const handler = (e: any) => {
-      e.preventDefault();
-      setDeferredPrompt(e);
-      const dismissed = sessionStorage.getItem('pwa-prompt-dismissed');
-      const standalone = window.matchMedia('(display-mode: standalone)').matches || (navigator as any).standalone === true;
-      if (!dismissed && !standalone && isMobileOrTablet()) {
-        setShowInstallPrompt(true);
-      }
-    };
-
-    window.addEventListener('beforeinstallprompt', handler);
-
-    window.addEventListener('appinstalled', () => {
-      setDeferredPrompt(null);
-      setShowInstallPrompt(false);
-      setIsStandaloneApp(true);
-      toast.success('LibStack app installed successfully!');
-    });
-
-    // Automatically display installation prompt on mobile/tablet devices if app is not installed
-    const timer = setTimeout(() => {
-      const dismissed = sessionStorage.getItem('pwa-prompt-dismissed');
-      const standalone = window.matchMedia('(display-mode: standalone)').matches || (navigator as any).standalone === true;
-      if (!dismissed && !standalone && isMobileOrTablet()) {
-        setShowInstallPrompt(true);
-      }
-    }, 1200);
-
-    return () => {
-      window.removeEventListener('beforeinstallprompt', handler);
-      clearTimeout(timer);
-    };
-  }, []);
-
-  const handleInstallClick = async () => {
-    if (deferredPrompt) {
-      try {
-        deferredPrompt.prompt();
-        const { outcome } = await deferredPrompt.userChoice;
-        console.log(`User response to the install prompt: ${outcome}`);
-        if (outcome === 'accepted') {
-          setShowInstallPrompt(false);
-          toast.success('Installing LibStack App...');
-        }
-        setDeferredPrompt(null);
-      } catch (err) {
-        console.error("Install prompt trigger error:", err);
-        setShowPWAInstructionModal(true);
+  // Multi-Tenant Dynamic PWA Branding Computation
+  const currentBranding: PWABrandingConfig = useMemo(() => {
+    // 1. Library Admin / Staff / Super Admin: Always LibStack branding
+    if (user) {
+      if (user.role === 'super-admin' || user.role === 'library-admin' || user.role === 'library-staff') {
+        return LIBSTACK_BRANDING;
       }
     } else {
-      setShowPWAInstructionModal(true);
+      // If user is not logged in, determine based on URL path context (Admin & Staff -> LibStack)
+      const path = location.pathname;
+      const isAdminContext = path.startsWith('/a/') || 
+                            path.startsWith('/platform/login') || 
+                            path.startsWith('/admin/login') || 
+                            path.startsWith('/register') || 
+                            path.startsWith('/super-admin/login') ||
+                            path.startsWith('/admin/register');
+      if (isAdminContext) {
+        return LIBSTACK_BRANDING;
+      }
     }
-  };
 
-  const handleDismissPrompt = () => {
-    setShowInstallPrompt(false);
-    sessionStorage.setItem('pwa-prompt-dismissed', 'true');
-  };
+    // 2. Student context / active library: Dynamic library branding
+    if (library) {
+      return {
+        appName: library.name || 'Library App',
+        shortName: library.branding?.shortName || library.name || 'Library',
+        logoUrl: library.branding?.logoUrl || undefined,
+        primaryColor: library.branding?.primaryColor || '#2563eb',
+        backgroundColor: library.branding?.backgroundColorAccent || '#f8fafc',
+        themeColor: library.branding?.primaryColor || '#2563eb',
+        description: `${library.name} Student Mobile App`,
+        isStudent: true
+      };
+    }
+
+    return LIBSTACK_BRANDING;
+  }, [user, library, location.pathname]);
+
+  // Apply PWA branding dynamically to page title, meta tags, favicons & manifest
+  useEffect(() => {
+    applyPWABranding(currentBranding);
+  }, [currentBranding]);
 
   const [showLogoutConfirm, setShowLogoutConfirm] = useState(false);
 
@@ -1426,18 +1691,53 @@ function MainApp() {
     }
     setIsNotifOpen(open);
   };
-  const navigate = useNavigate();
-  const location = useLocation();
 
   const activeTheme = themes[theme];
 
 
+  // Resolve library globally for guest/unauthenticated users visiting a library tenant page (so PWA installation and branding matches the library)
   useEffect(() => {
+    const path = window.location.pathname;
+    const isTenantPath = path.startsWith('/s/') || path.startsWith('/a/');
+    if (isTenantPath) {
+      const parts = path.split('/');
+      const identifier = parts[2];
+      
+      // Don't re-fetch if we already have the correct library
+      if (identifier && (library?.slug === identifier || library?.code === identifier)) {
+          return;
+      }
+
+      if (identifier) {
+        fetch(`/api/libraries/resolve/${identifier}`)
+          .then(res => {
+            if (res.ok || res.status === 304) return res.json().catch(() => null);
+            throw new Error('Failed to resolve');
+          })
+          .then(data => {
+            if (data) {
+              setLibrary(data);
+            }
+          })
+          .catch(err => {
+            console.error("Failed to resolve library from path:", err);
+          });
+      }
+    }
+  }, [location.pathname, library]); // Still need library in deps to know when it's updated
+
+
+  useEffect(() => {
+    const path = window.location.pathname;
+    const isTenantPath = path.startsWith('/s/') || path.startsWith('/a/');
+
     if (!user) {
-      setLibrary(null);
-      try {
-        localStorage.removeItem('libstack_cached_library');
-      } catch (e) {}
+      if (!isTenantPath) {
+        setLibrary(null);
+        try {
+          localStorage.removeItem('libstack_cached_library');
+        } catch (e) {}
+      }
       return;
     }
 
@@ -1511,20 +1811,23 @@ function MainApp() {
           // Only toast if it's new (created in the last minute) to avoid old notifs on load
           const createdAt = notif.created_at?.toMillis?.() || notif.created_at?.seconds * 1000 || 0;
           if (Date.now() - createdAt < 60000) {
+            const handleNotifRedirect = async () => {
+              if (change.doc.id) {
+                await markNotificationRead(change.doc.id);
+              }
+              const redirect = getNotificationRedirectView(notif, user.role);
+              setActiveView(redirect.view);
+              if (redirect.targetId) {
+                setNotificationTargetId(redirect.targetId);
+              }
+            };
+
             toast(notif.title, {
               description: notif.message,
-              action: notif.targetId || notif.type === 'inquiry' ? {
+              action: {
                 label: 'View',
-                onClick: () => {
-                  if (notif.type === 'follow_up' || notif.type === 'inquiry') {
-                    setActiveView('inquiries');
-                    setNotificationTargetId(notif.targetId || null);
-                  } else if (notif.type === 'platform_billing') {
-                    setActiveView('payments');
-                    setNotificationTargetId(notif.targetId || null);
-                  }
-                }
-              } : undefined,
+                onClick: handleNotifRedirect,
+              },
               duration: 10000,
             });
             
@@ -1568,23 +1871,6 @@ function MainApp() {
   };
 
   useEffect(() => {
-    // Service Worker Registration for PWA
-    if ('serviceWorker' in navigator) {
-      const registerSW = () => {
-        navigator.serviceWorker.register('/service-worker.js', { scope: '/' }).then(registration => {
-          console.log('SW registered successfully: ', registration);
-        }).catch(registrationError => {
-          console.log('SW registration failed: ', registrationError);
-        });
-      };
-
-      if (document.readyState === 'complete') {
-        registerSW();
-      } else {
-        window.addEventListener('load', registerSW);
-      }
-    }
-
     const handleDemoLogin = (e: any) => {
       setUser(e.detail);
       setLoading(false);
@@ -1930,7 +2216,11 @@ function MainApp() {
   }, []); 
 
   useEffect(() => {
-    if (user && !loading && !animationDelayActive) {
+    recordPWAPageView();
+  }, []); 
+
+  useEffect(() => {
+    if (user && !loading) {
       const p = location.pathname;
       const isAuthPage = p === '/' || p === '/platform/login' || p === '/admin/login' || p === '/register' || p === '/student/login' || p === '/super-admin/login';
       
@@ -1944,193 +2234,12 @@ function MainApp() {
         }
       }
     }
-  }, [user, loading, animationDelayActive, location.pathname, navigate]);
+  }, [user, loading, location.pathname, navigate]);
 
-  if (loading || animationDelayActive) {
+  if (loading) {
     return (
-      <div className="flex min-h-screen flex-col items-center justify-center bg-slate-950 text-white p-6 relative overflow-hidden select-none">
-        {/* Deep magical atmosphere radial background */}
-        <div className="absolute inset-0 bg-[radial-gradient(circle_at_center,_rgba(99,102,241,0.15)_0%,_rgba(15,23,42,1)_70%)] pointer-events-none"></div>
-        <div className="absolute inset-0 bg-[linear-gradient(to_bottom,_rgba(244,196,48,0.02)_0%,_transparent_100%)] pointer-events-none"></div>
-
-        {/* Ambient floating magical library particles in background */}
-        <div className="absolute inset-0 overflow-hidden pointer-events-none opacity-40">
-          {[...Array(20)].map((_, i) => (
-            <motion.div
-              key={i}
-              className="absolute h-1.5 w-1.5 bg-amber-400 rounded-full blur-[1px]"
-              style={{
-                top: `${Math.random() * 100}%`,
-                left: `${Math.random() * 100}%`,
-              }}
-              animate={{
-                y: [0, -60, 0],
-                opacity: [0.2, 1, 0.2],
-                scale: [0.8, 1.2, 0.8],
-              }}
-              transition={{
-                duration: 5 + Math.random() * 5,
-                repeat: Infinity,
-                ease: "easeInOut",
-                delay: Math.random() * 5,
-              }}
-            />
-          ))}
-        </div>
-
-        {/* Main 3D Container */}
-        <div className="relative z-10 flex flex-col items-center justify-center w-full max-w-lg text-center gap-8">
-          
-          {/* Typographic Arch Label */}
-          <div className="space-y-1">
-            <motion.h2 
-              initial={{ opacity: 0 }}
-              animate={{ opacity: 1 }}
-              transition={{ duration: 1.2, delay: 0.2 }}
-              className="text-2xl font-black tracking-widest text-slate-100 uppercase"
-            >
-              LIBSTACK GATEWAY
-            </motion.h2>
-          </div>
-
-          {/* Majestic Archway with 3D Doors */}
-          <div className="relative w-80 h-96 flex items-center justify-center rounded-t-full border-[6px] border-slate-800/80 bg-slate-900/60 shadow-[0_0_50px_rgba(0,0,0,0.8)] overflow-hidden">
-            {/* Archway Outer Shadow/Glow */}
-            <div className="absolute inset-0 rounded-t-full border border-amber-500/15 pointer-events-none"></div>
-            
-            {/* The Sanctuary Interior (Revealed when doors open) */}
-            <div className="absolute inset-0 bg-slate-950 flex flex-col items-center justify-center overflow-hidden">
-              {/* Backlight / Golden Glow of Knowledge */}
-              <motion.div 
-                animate={{
-                  scale: [1, 1.15, 1],
-                  opacity: [0.7, 1, 0.7],
-                }}
-                transition={{
-                  duration: 4,
-                  repeat: Infinity,
-                  ease: "easeInOut",
-                }}
-                className="absolute inset-0 bg-[radial-gradient(circle_at_center,_rgba(245,158,11,0.35)_0%,_rgba(245,158,11,0.05)_50%,_transparent_100%)]"
-              />
-              
-              {/* Floating Book / Wisdom Emblem */}
-              <motion.div
-                animate={{
-                  y: [4, -8, 4],
-                  rotate: [0, 2, -2, 0],
-                }}
-                transition={{
-                  duration: 5,
-                  repeat: Infinity,
-                  ease: "easeInOut",
-                }}
-                className="relative z-10 flex flex-col items-center gap-3"
-              >
-                <div className="p-4 bg-amber-500/10 border border-amber-500/30 rounded-full shadow-[0_0_25px_rgba(245,158,11,0.2)]">
-                  {/* Custom Open Book SVG */}
-                  <svg className="w-12 h-12 text-amber-400" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="1.5">
-                    <path strokeLinecap="round" strokeLinejoin="round" d="M12 6.042A8.967 8.967 0 006 3.75c-1.052 0-2.062.18-3 .512v14.25A8.987 8.987 0 016 18c2.305 0 4.408.867 6 2.292m0-14.25a8.966 8.966 0 016-2.292c1.052 0 2.062.18 3 .512v14.25A8.987 8.987 0 0018 18a8.967 8.967 0 00-6 2.292m0-14.25v14.25" />
-                  </svg>
-                </div>
-                
-                {/* Wisdom particles drifting outwards */}
-                <div className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 pointer-events-none">
-                  {[...Array(6)].map((_, idx) => (
-                    <motion.div
-                      key={idx}
-                      className="absolute text-amber-300 font-serif text-[10px]"
-                      initial={{ y: 20, x: 0, opacity: 0, scale: 0.5 }}
-                      animate={{
-                        y: [-20, -100],
-                        x: [0, (idx % 2 === 0 ? 30 : -30) * Math.random()],
-                        opacity: [0, 1, 0],
-                        scale: [0.5, 1.2, 0.8],
-                      }}
-                      transition={{
-                        duration: 3,
-                        repeat: Infinity,
-                        delay: idx * 0.5,
-                        ease: "easeOut",
-                      }}
-                    >
-                      {idx % 3 === 0 ? "✦" : idx % 3 === 1 ? "✎" : "📚"}
-                    </motion.div>
-                  ))}
-                </div>
-                
-                <span className="text-xs font-black tracking-[0.2em] text-amber-300/90 uppercase">UNLOCKING</span>
-              </motion.div>
-            </div>
-
-            {/* 3D Doors Wrapper */}
-            <div className="absolute inset-0 flex" style={{ perspective: "1000px" }}>
-              {/* LEFT DOOR */}
-              <motion.div
-                className="w-1/2 h-full bg-gradient-to-br from-slate-900 via-slate-800 to-slate-950 border-r-2 border-slate-700/60 relative flex items-center justify-end pr-1 shadow-2xl"
-                style={{ transformOrigin: "left center" }}
-                animate={{
-                  rotateY: [0, 0, -115, -115, 0],
-                }}
-                transition={{
-                  duration: 8,
-                  ease: "easeInOut",
-                  repeat: Infinity,
-                  times: [0, 0.15, 0.45, 0.75, 0.95],
-                }}
-              >
-                {/* Wood Panel Molding Details */}
-                <div className="absolute inset-3 border border-slate-700/30 rounded-l-md pointer-events-none"></div>
-                <div className="absolute inset-6 border-2 border-slate-800/60 rounded-l-sm flex items-center justify-center pointer-events-none">
-                  <div className="w-10 h-32 border border-slate-700/30 rounded-sm"></div>
-                </div>
-
-                {/* Left Brass Handle */}
-                <div className="relative z-20 w-3 h-10 bg-gradient-to-r from-amber-400 to-amber-600 rounded-full border border-amber-300 shadow-md mr-1 flex items-center justify-center">
-                  <div className="w-1.5 h-1.5 bg-amber-800 rounded-full"></div>
-                </div>
-              </motion.div>
-
-              {/* RIGHT DOOR */}
-              <motion.div
-                className="w-1/2 h-full bg-gradient-to-bl from-slate-900 via-slate-800 to-slate-950 border-l-2 border-slate-700/60 relative flex items-center justify-start pl-1 shadow-2xl"
-                style={{ transformOrigin: "right center" }}
-                animate={{
-                  rotateY: [0, 0, 115, 115, 0],
-                }}
-                transition={{
-                  duration: 8,
-                  ease: "easeInOut",
-                  repeat: Infinity,
-                  times: [0, 0.15, 0.45, 0.75, 0.95],
-                }}
-              >
-                {/* Wood Panel Molding Details */}
-                <div className="absolute inset-3 border border-slate-700/30 rounded-r-md pointer-events-none"></div>
-                <div className="absolute inset-6 border-2 border-slate-800/60 rounded-r-sm flex items-center justify-center pointer-events-none">
-                  <div className="w-10 h-32 border border-slate-700/30 rounded-sm"></div>
-                </div>
-
-                {/* Right Brass Handle */}
-                <div className="relative z-20 w-3 h-10 bg-gradient-to-l from-amber-400 to-amber-600 rounded-full border border-amber-300 shadow-md ml-1 flex items-center justify-center">
-                  <div className="w-1.5 h-1.5 bg-amber-800 rounded-full"></div>
-                </div>
-              </motion.div>
-            </div>
-          </div>
-
-          {/* Verification / Loading Details Panel */}
-          <div className="space-y-4">
-            {/* Micro loader indicator */}
-            <div className="flex items-center justify-center gap-3">
-              <div className="flex items-center gap-2 bg-slate-900/80 backdrop-blur-md px-4 py-2 rounded-full border border-slate-800 shadow-inner">
-                <Loader2 className="h-3 w-3 animate-spin text-amber-500" />
-                <span className="text-[10px] font-black uppercase tracking-widest text-slate-400">LibStack Engine v2.0</span>
-              </div>
-            </div>
-          </div>
-
-        </div>
+      <div className="min-h-screen bg-slate-50 p-6 flex flex-col justify-center items-center">
+        <SkeletonDashboard className="w-full max-w-7xl" />
       </div>
     );
   }
@@ -2175,7 +2284,7 @@ function MainApp() {
       <div className="flex min-h-screen flex-col items-center justify-center bg-slate-50 p-6">
         <Card className="w-full max-w-md border-none shadow-2xl overflow-hidden bg-white">
           <CardHeader className="text-center pb-4 border-b border-slate-100">
-            <div className="mx-auto mb-4 grid h-16 w-16 place-items-center rounded-1xl bg-primary/10 text-primary">
+            <div className="mx-auto mb-4 grid h-16 w-16 place-items-center rounded-[15px] bg-primary/10 text-primary">
               <LibraryIcon className="w-8 h-8" />
             </div>
             <CardTitle className="text-2xl font-black text-slate-800">Select Library</CardTitle>
@@ -2221,22 +2330,31 @@ function MainApp() {
 
   if (!user) {
     return (
-      <Routes>
-        <Route path="/" element={<SaaSLandingPage />} />
-        <Route path="/platform/login" element={<LoginPage type="platform" />} />
-        <Route path="/admin/login" element={<LoginPage type="admin" />} />
-        <Route path="/register" element={<RegisterPage />} />
-        <Route path="/student/login" element={<SaaSLandingPage notice="Invalid student login link. Please use the login link provided by your library." />} />
-        
-        <Route path="/s/:identifier" element={<LibraryLoginPage type="student" />} />
-        <Route path="/a/:identifier" element={<LibraryLoginPage type="admin" />} />
-        
-        <Route path="/super-admin/login" element={<Navigate to="/platform/login" replace />} />
-        <Route path="/admin/register" element={<Navigate to="/register" replace />} />
+      <>
+        <Routes>
+          <Route path="/" element={<SaaSLandingPage />} />
+          <Route path="/platform/login" element={<LoginPage type="platform" />} />
+          <Route path="/admin/login" element={<LoginPage type="admin" />} />
+          <Route path="/register" element={<RegisterPage />} />
+          <Route path="/student/login" element={<SaaSLandingPage notice="Invalid student login link. Please use the login link provided by your library." />} />
+          
+          <Route path="/s/:identifier" element={<LibraryLoginPage type="student" />} />
+          <Route path="/a/:identifier" element={<LibraryLoginPage type="admin" />} />
+          
+          <Route path="/super-admin/login" element={<Navigate to="/platform/login" replace />} />
+          <Route path="/admin/register" element={<Navigate to="/register" replace />} />
 
-        <Route path="/inquiry/:libraryId" element={<PublicInquiryForm />} />
-        <Route path="*" element={<SaaSLandingPage />} />
-      </Routes>
+          <Route path="/inquiry/:libraryId" element={<PublicInquiryForm />} />
+          <Route path="*" element={<SaaSLandingPage />} />
+        </Routes>
+        
+        {/* Smart PWA Install Prompt with Multi-Tenant Branding */}
+        <PWAInstallPrompt 
+          branding={currentBranding} 
+          isOpenManual={showPWAInstructionModal} 
+          onCloseManual={() => setShowPWAInstructionModal(false)} 
+        />
+      </>
     );
   }
 
@@ -2280,7 +2398,7 @@ function MainApp() {
               </div>
             )}
             <div className="pt-4 border-t border-white/10">
-              <Button onClick={handleLogout} variant="outline" className="w-full font-bold h-11 rounded-xl bg-transparent border-white/20 hover:bg-white/5 text-white">
+              <Button onClick={confirmLogout} variant="outline" className="w-full font-bold h-11 rounded-xl bg-transparent border-white/20 hover:bg-white/5 text-white">
                 <LogOut className="w-4 h-4 mr-2" /> Sign Out
               </Button>
             </div>
@@ -2308,7 +2426,7 @@ function MainApp() {
               Please wait for approval from the Super Admin to access your dashboard. We will notify you once your account is active.
             </p>
             <div className="pt-4 border-t border-orange-100/50">
-              <Button onClick={handleLogout} variant="outline" className="w-full font-bold">
+              <Button onClick={confirmLogout} variant="outline" className="w-full font-bold">
                 <LogOut className="w-4 h-4 mr-2" /> Sign Out
               </Button>
             </div>
@@ -2345,7 +2463,7 @@ function MainApp() {
               <Button onClick={handleRequestReVerification} className="w-full h-11 rounded-xl font-bold shadow-lg shadow-primary/20">
                 Request Re-Verification
               </Button>
-              <Button onClick={handleLogout} variant="outline" className="w-full font-bold h-11 rounded-xl">
+              <Button onClick={confirmLogout} variant="outline" className="w-full font-bold h-11 rounded-xl">
                 <LogOut className="w-4 h-4 mr-2" /> Sign Out
               </Button>
             </div>
@@ -2364,40 +2482,18 @@ function MainApp() {
 
   return (
     <div className={`flex flex-col min-h-screen bg-background text-foreground lg:flex-row theme-${theme}`}>
-      {/* Mobile Header */}
-      <div className="lg:hidden sticky top-0 z-40 flex items-center justify-between bg-white px-4 py-3 shadow-sm border-b">
-        <div className="flex items-center gap-3">
-          <Button variant="ghost" size="icon" onClick={() => setIsMobileMenuOpen(!isMobileMenuOpen)} className="-ml-2">
-            <Menu className="h-6 w-6" />
-          </Button>
-          <div className="flex items-center gap-2">
-            {library?.branding?.logoUrl ? (
-               <img src={library.branding.logoUrl} alt={library.name || 'Library Logo'} className="max-h-[30px] max-w-[30px] object-contain rounded-lg" />
-            ) : (
-               <div className="grid h-7 w-7 place-items-center rounded-lg bg-primary font-bold text-white text-xs">L</div>
-            )}
-            <span className="text-base font-bold tracking-tight">{library?.name || 'LibStack'}</span>
-          </div>
-        </div>
-        <div className="flex items-center gap-2">
-          {/* Mobile User Profile */}
-          <div className="flex items-center gap-1.5 mr-1 border-r pr-2 border-slate-100">
-            <div className="grid h-7 w-7 place-items-center rounded-lg bg-primary/10 text-primary font-black text-[11px] border border-primary/5">
-              {user.name?.charAt(0).toUpperCase() || 'U'}
-            </div>
-            <span className="text-xs font-bold text-slate-700 max-w-[70px] truncate hidden sm:inline">{user.name?.split(' ')[0]}</span>
-          </div>
-          <Button variant="ghost" size="icon" className="relative h-9 w-9 rounded-xl animate-fade-in" onClick={() => toggleNotifPanel(true)}>
-            <Bell className="h-5 w-5 text-slate-600" />
-            {notifications.some(n => !n.read) && (
-              <span className="absolute top-1.5 right-1.5 h-2.5 w-2.5 rounded-full bg-red-500 border-2 border-white"></span>
-            )}
-          </Button>
-          <Button variant="ghost" size="icon" onClick={handleLogout} className="text-slate-600 h-9 w-9 rounded-xl">
-            <LogOut className="h-5 w-5" />
-          </Button>
-        </div>
-      </div>
+      <OfflineDetector />
+      {/* Mobile Nav */}
+      <MobileTopBar
+        user={user}
+        onToggleSidebar={() => setIsMobileMenuOpen(!isMobileMenuOpen)}
+        onOpenNotifications={() => toggleNotifPanel(true)}
+        unreadNotifications={notifications.some(n => !n.read)}
+      />
+      <BottomNav
+        activeView={activeView}
+        onViewChange={handleActiveViewChange}
+      />
 
       <AppSidebar
         user={user}
@@ -2437,8 +2533,8 @@ function MainApp() {
                   <span className="text-[10px] font-bold text-primary uppercase tracking-[0.15em]">{user.role.replace('-', ' ')}</span>
                 </div>
                 <div className="relative group cursor-pointer" onClick={() => handleActiveViewChange('settings')}>
-                  <div className="absolute -inset-1 bg-gradient-to-r from-primary to-blue-600 rounded-1xl blur opacity-0 group-hover:opacity-20 transition duration-300"></div>
-                  <div className="relative h-12 w-12 rounded-1xl bg-slate-100 border-2 border-white shadow-sm flex items-center justify-center overflow-hidden ring-1 ring-slate-200/50 group-hover:ring-primary/30 transition-all">
+                  <div className="absolute -inset-1 bg-gradient-to-r from-primary to-blue-600 rounded-[15px] blur opacity-0 group-hover:opacity-20 transition duration-300"></div>
+                  <div className="relative h-12 w-12 rounded-[15px] bg-slate-100 border-2 border-white shadow-sm flex items-center justify-center overflow-hidden ring-1 ring-slate-200/50 group-hover:ring-primary/30 transition-all">
                     <span className="text-lg font-black text-primary">{user.name?.charAt(0).toUpperCase()}</span>
                   </div>
                 </div>
@@ -2447,7 +2543,7 @@ function MainApp() {
           </div>
         </header>
 
-        <div className="flex-1 p-4 lg:p-8 bg-background overflow-y-auto">
+        <div className="flex-1 p-4 pb-24 lg:p-8 bg-background overflow-y-auto">
           <ErrorBoundary fallbackTitle="Dashboard Error">
             {user.role === 'super-admin' && <SuperAdminDashboard user={user} activeView={activeView} onViewChange={handleActiveViewChange} targetId={notificationTargetId || undefined} />}
             {(user.role === 'library-admin' || user.role === 'library-staff') && <LibraryAdminDashboard user={user} activeTab={activeView} onTabChange={handleActiveViewChange} targetId={notificationTargetId || undefined} />}
@@ -2472,153 +2568,13 @@ function MainApp() {
         onLightboxImage={(url) => setLightboxImage(url)}
       />
 
-      {/* PWA Install Prompt */}
-      <AnimatePresence>
-        {showInstallPrompt && (
-          <motion.div 
-            initial={{ opacity: 0, y: 50, scale: 0.9 }}
-            animate={{ opacity: 1, y: 0, scale: 1 }}
-            exit={{ opacity: 0, y: 20, scale: 0.95 }}
-            className="fixed bottom-6 left-1/2 -translate-x-1/2 z-[100] w-[calc(100%-2rem)] max-w-md"
-          >
-            <div className="bg-white rounded-3xl shadow-2xl border border-slate-100 p-6 flex flex-col gap-4 relative overflow-hidden">
-              <div className="absolute top-0 left-0 w-full h-1.5 bg-gradient-to-r from-primary to-blue-400"></div>
-              
-              <div className="flex items-start gap-4">
-                <div className="h-16 w-16 rounded-1xl bg-primary flex-shrink-0 flex items-center justify-center shadow-lg shadow-primary/20 overflow-hidden">
-                  <img src="/icon-192.jpg" alt="LibStack Icon" className="h-full w-full object-cover" onError={(e) => {
-                    (e.target as any).src = 'https://img.icons8.com/fluency/96/library.png';
-                  }} />
-                </div>
-                <div className="flex-1">
-                  <h3 className="font-black text-slate-900 text-lg leading-tight">Install LibStack</h3>
-                  <p className="text-sm text-slate-500 font-medium mt-1 leading-relaxed">
-                    Add LibStack to your home screen for faster access and a better mobile experience.
-                  </p>
-                </div>
-                <Button variant="ghost" size="icon" className="h-8 w-8 rounded-full -mt-1 -mr-1" onClick={handleDismissPrompt}>
-                  <X className="h-4 w-4" />
-                </Button>
-              </div>
-              
-              <div className="flex items-center gap-3 mt-2">
-                <Button onClick={handleInstallClick} className="flex-1 h-12 rounded-1xl font-bold text-base shadow-lg shadow-primary/25">
-                  Install App
-                </Button>
-                <Button variant="ghost" onClick={handleDismissPrompt} className="flex-1 h-12 rounded-1xl font-bold text-slate-500 hover:bg-slate-50">
-                  Maybe Later
-                </Button>
-              </div>
-            </div>
-          </motion.div>
-        )}
-      </AnimatePresence>
+      {/* Smart PWA Install Prompt with Multi-Tenant Branding */}
+      <PWAInstallPrompt 
+        branding={currentBranding} 
+        isOpenManual={showPWAInstructionModal} 
+        onCloseManual={() => setShowPWAInstructionModal(false)} 
+      />
 
-      {/* PWA Step-by-Step Installation Instruction Modal */}
-      <Dialog open={showPWAInstructionModal} onOpenChange={setShowPWAInstructionModal}>
-        <DialogContent className="max-w-md rounded-3xl p-6 bg-white shadow-2xl border-0 overflow-hidden z-[110]">
-          <DialogHeader className="space-y-1 text-left pb-2 border-b border-slate-100">
-            <div className="flex items-center gap-3">
-              <div className="h-12 w-12 rounded-1xl bg-primary/10 border border-primary/20 flex items-center justify-center text-primary shrink-0">
-                <Smartphone className="h-6 w-6" />
-              </div>
-              <div>
-                <DialogTitle className="text-xl font-black text-slate-900">Install LibStack App</DialogTitle>
-                <p className="text-xs text-slate-500 font-bold">Add LibStack to your mobile Home Screen</p>
-              </div>
-            </div>
-          </DialogHeader>
-
-          <Tabs defaultValue="ios" className="w-full mt-2">
-            <TabsList className="grid grid-cols-3 w-full p-1 bg-slate-100 rounded-1xl">
-              <TabsTrigger value="ios" className="rounded-xl font-bold text-xs py-2">iPhone/iPad</TabsTrigger>
-              <TabsTrigger value="android" className="rounded-xl font-bold text-xs py-2">Android</TabsTrigger>
-              <TabsTrigger value="desktop" className="rounded-xl font-bold text-xs py-2">Desktop</TabsTrigger>
-            </TabsList>
-
-            <TabsContent value="ios" className="space-y-3 pt-3">
-              <div className="space-y-2.5">
-                <div className="flex items-start gap-3 p-3 rounded-1xl bg-slate-50 border border-slate-100">
-                  <div className="h-7 w-7 rounded-xl bg-primary text-white font-black text-xs flex items-center justify-center shrink-0 mt-0.5">1</div>
-                  <p className="text-xs text-slate-700 font-semibold leading-relaxed">
-                    Open this app link in <span className="font-bold text-slate-900">Safari Browser</span> on your iPhone/iPad.
-                  </p>
-                </div>
-                <div className="flex items-start gap-3 p-3 rounded-1xl bg-slate-50 border border-slate-100">
-                  <div className="h-7 w-7 rounded-xl bg-primary text-white font-black text-xs flex items-center justify-center shrink-0 mt-0.5">2</div>
-                  <p className="text-xs text-slate-700 font-semibold leading-relaxed flex items-center gap-1.5 flex-wrap">
-                    Tap the <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-blue-100 text-blue-800 font-bold text-xs"><Share className="h-3 w-3" /> Share</span> icon at the bottom.
-                  </p>
-                </div>
-                <div className="flex items-start gap-3 p-3 rounded-1xl bg-slate-50 border border-slate-100">
-                  <div className="h-7 w-7 rounded-xl bg-primary text-white font-black text-xs flex items-center justify-center shrink-0 mt-0.5">3</div>
-                  <p className="text-xs text-slate-700 font-semibold leading-relaxed flex items-center gap-1.5 flex-wrap">
-                    Scroll down & tap <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-slate-200 text-slate-900 font-bold text-xs"><Plus className="h-3 w-3" /> Add to Home Screen</span>.
-                  </p>
-                </div>
-                <div className="flex items-start gap-3 p-3 rounded-1xl bg-slate-50 border border-slate-100">
-                  <div className="h-7 w-7 rounded-xl bg-primary text-white font-black text-xs flex items-center justify-center shrink-0 mt-0.5">4</div>
-                  <p className="text-xs text-slate-700 font-semibold leading-relaxed">
-                    Tap <span className="font-bold text-primary">"Add"</span> at top right.
-                  </p>
-                </div>
-              </div>
-            </TabsContent>
-
-            <TabsContent value="android" className="space-y-3 pt-3">
-              <div className="space-y-2.5">
-                <div className="flex items-start gap-3 p-3 rounded-1xl bg-slate-50 border border-slate-100">
-                  <div className="h-7 w-7 rounded-xl bg-primary text-white font-black text-xs flex items-center justify-center shrink-0 mt-0.5">1</div>
-                  <p className="text-xs text-slate-700 font-semibold leading-relaxed">
-                    Tap the browser menu <span className="font-bold text-slate-900">(⋮ or ...)</span> at top right in Chrome/Edge.
-                  </p>
-                </div>
-                <div className="flex items-start gap-3 p-3 rounded-1xl bg-slate-50 border border-slate-100">
-                  <div className="h-7 w-7 rounded-xl bg-primary text-white font-black text-xs flex items-center justify-center shrink-0 mt-0.5">2</div>
-                  <p className="text-xs text-slate-700 font-semibold leading-relaxed flex items-center gap-1.5 flex-wrap">
-                    Tap <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-slate-200 text-slate-900 font-bold text-xs"><Download className="h-3 w-3" /> Install App</span> or <span className="font-bold">Add to Home screen</span>.
-                  </p>
-                </div>
-                <div className="flex items-start gap-3 p-3 rounded-1xl bg-slate-50 border border-slate-100">
-                  <div className="h-7 w-7 rounded-xl bg-primary text-white font-black text-xs flex items-center justify-center shrink-0 mt-0.5">3</div>
-                  <p className="text-xs text-slate-700 font-semibold leading-relaxed">
-                    Confirm by tapping <span className="font-bold text-primary">"Install"</span>.
-                  </p>
-                </div>
-              </div>
-            </TabsContent>
-
-            <TabsContent value="desktop" className="space-y-3 pt-3">
-              <div className="space-y-2.5">
-                <div className="flex items-start gap-3 p-3 rounded-1xl bg-slate-50 border border-slate-100">
-                  <div className="h-7 w-7 rounded-xl bg-primary text-white font-black text-xs flex items-center justify-center shrink-0 mt-0.5">1</div>
-                  <p className="text-xs text-slate-700 font-semibold leading-relaxed">
-                    Look at the right side of your browser address bar.
-                  </p>
-                </div>
-                <div className="flex items-start gap-3 p-3 rounded-1xl bg-slate-50 border border-slate-100">
-                  <div className="h-7 w-7 rounded-xl bg-primary text-white font-black text-xs flex items-center justify-center shrink-0 mt-0.5">2</div>
-                  <p className="text-xs text-slate-700 font-semibold leading-relaxed flex items-center gap-1.5 flex-wrap">
-                    Click the <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-slate-200 text-slate-900 font-bold text-xs"><Download className="h-3 w-3" /> Install</span> icon.
-                  </p>
-                </div>
-                <div className="flex items-start gap-3 p-3 rounded-1xl bg-slate-50 border border-slate-100">
-                  <div className="h-7 w-7 rounded-xl bg-primary text-white font-black text-xs flex items-center justify-center shrink-0 mt-0.5">3</div>
-                  <p className="text-xs text-slate-700 font-semibold leading-relaxed">
-                    Click <span className="font-bold text-primary">"Install"</span> to open as a standalone app.
-                  </p>
-                </div>
-              </div>
-            </TabsContent>
-          </Tabs>
-
-          <div className="mt-4 pt-3 border-t border-slate-100 flex justify-end">
-            <Button onClick={() => setShowPWAInstructionModal(false)} className="rounded-xl h-10 px-5 font-black text-xs bg-primary text-white shadow-md shadow-primary/20">
-              Got it!
-            </Button>
-          </div>
-        </DialogContent>
-      </Dialog>
 
       {/* Image Lightbox Modal */}
       <Dialog open={!!lightboxImage} onOpenChange={(open) => !open && setLightboxImage(null)}>

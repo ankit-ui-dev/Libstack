@@ -14,9 +14,11 @@ import { QrCode as QrIcon, Armchair, CalendarCheck, Building2, CreditCard, India
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogFooter, DialogTrigger } from './ui/dialog';
 import { toast } from 'sonner';
 import { copyToClipboard } from '../lib/utils';
+import { SkeletonDashboard, SkeletonCard } from './ui/skeletons';
 
 export function StudentDashboard({ user }: { user: UserProfile }) {
   const [student, setStudent] = useState<Student | null>(null);
+  const [isLoading, setIsLoading] = useState(true);
   const [library, setLibrary] = useState<Library | null>(null);
   const [attendance, setAttendance] = useState<AttendanceLog[]>([]);
   const [bills, setBills] = useState<Bill[]>([]);
@@ -32,6 +34,7 @@ export function StudentDashboard({ user }: { user: UserProfile }) {
     let unsubs: (() => void)[] = [];
 
     const fetchStudent = async () => {
+      setIsLoading(true);
       try {
         const studentDoc = await getDoc(doc(db, 'students', user.uid));
         if (studentDoc.exists()) {
@@ -71,21 +74,32 @@ export function StudentDashboard({ user }: { user: UserProfile }) {
         }
       } catch (error) {
         console.error("Error fetching student profile", error);
+      } finally {
+        setIsLoading(false);
       }
     };
-    fetchStudent().catch(err => console.error("fetchStudent error in useEffect:", err));
+    fetchStudent().catch(err => {
+      console.error("fetchStudent error in useEffect:", err);
+      setIsLoading(false);
+    });
 
     return () => {
       unsubs.forEach(unsub => unsub());
     };
   }, [user.uid]);
 
+  if (isLoading) {
+    return <SkeletonDashboard />;
+  }
+
   if (!student) {
     return (
-      <div className="flex flex-col items-center justify-center py-20 text-center">
-        <QrIcon className="mb-4 h-12 w-12 text-slate-300" />
-        <h2 className="text-xl font-semibold">Contact admin (not registered properly)</h2>
-        <p className="max-w-xs text-slate-500 mt-2">No active record found attached strictly to this User UID.</p>
+      <div className="flex flex-col items-center justify-center py-20 text-center px-4">
+        <div className="p-4 bg-slate-100 rounded-2xl mb-4 text-slate-400">
+          <QrIcon className="h-12 w-12 text-slate-400" />
+        </div>
+        <h2 className="text-xl font-bold text-slate-800">No Student Profile Found</h2>
+        <p className="max-w-xs text-slate-500 text-sm mt-1">No active student record found attached to your account. Please contact your library administrator.</p>
       </div>
     );
   }

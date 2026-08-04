@@ -7,7 +7,7 @@ import { Card, CardContent, CardHeader, CardTitle, CardDescription } from './ui/
 import { Button } from './ui/button';
 import { toast } from 'sonner';
 import { Building2, Send, CheckCircle2, Phone } from 'lucide-react';
-import { validatePhone, validateEmail } from '../lib/utils';
+import { validatePhone, validateEmail, getContrastColor } from '../lib/utils';
 import { FormSelectInput, FormTextInput, FormEmailInput, FormPhoneInput } from './forms';
 
 export function PublicInquiryForm() {
@@ -193,7 +193,10 @@ export function PublicInquiryForm() {
             <Button 
               type="submit" 
               className="w-full rounded-xl h-11 font-bold mt-2 shadow-lg"
-              style={{ backgroundColor: library?.branding?.enableCustomTheme ? library.branding.primaryColor : undefined }}
+              style={{ 
+                backgroundColor: library?.branding?.enableCustomTheme ? library.branding.primaryColor : undefined,
+                color: library?.branding?.enableCustomTheme ? getContrastColor(library.branding.primaryColor) : undefined
+              }}
               disabled={loading}
             >
               {loading ? 'Submitting...' : (

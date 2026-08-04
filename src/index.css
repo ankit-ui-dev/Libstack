@@ -38,6 +38,21 @@
   .data-grid-row {
     @apply border-b border-slate-100 hover:bg-slate-50 transition-colors cursor-pointer;
   }
+
+  .shimmer-effect {
+    background: linear-gradient(90deg, rgba(226, 232, 240, 0.5) 25%, rgba(241, 245, 249, 0.95) 50%, rgba(226, 232, 240, 0.5) 75%);
+    background-size: 200% 100%;
+    animation: shimmer-anim 1.5s infinite ease-in-out;
+  }
+}
+
+@keyframes shimmer-anim {
+  0% {
+    background-position: -200% 0;
+  }
+  100% {
+    background-position: 200% 0;
+  }
 }
 
 /* Custom Scrollbar */

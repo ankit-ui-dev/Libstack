@@ -69,9 +69,11 @@ self.addEventListener('fetch', (event) => {
         // Only cache successful responses
         if (networkResponse && networkResponse.status === 200 && networkResponse.type === 'basic') {
           const responseToCache = networkResponse.clone();
-          caches.open(CACHE_NAME).then((cache) => {
-            cache.put(request, responseToCache);
-          });
+          if (request.url.startsWith('http')) {
+            caches.open(CACHE_NAME).then((cache) => {
+              cache.put(request, responseToCache);
+            });
+          }
         }
         return networkResponse;
       }).catch(() => null);

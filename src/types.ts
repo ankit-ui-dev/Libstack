@@ -59,6 +59,26 @@ export interface UserProfile {
   };
 }
 
+export interface SubscriptionPlan {
+  id: string; // 'micro' | 'standard' | 'growth' | 'enterprise' | 'custom' | string
+  name: string;
+  seatLimit: number; // e.g. 50, 100, 200, 999
+  price: number; // in INR
+  billingCycle: 'monthly' | 'quarterly' | 'yearly';
+  features?: string[];
+  description?: string;
+  isActive?: boolean;
+  isCustom?: boolean;
+}
+
+export interface BillingDuration {
+  id: string;
+  name: string;
+  months: number;
+  discountPercent: number;
+  isActive: boolean;
+}
+
 export interface Library {
   id: string;
   code: string; // Unique short code e.g. EDU001
@@ -71,14 +91,21 @@ export interface Library {
   isActive: boolean;
   verificationStatus?: 'pending' | 'approved' | 'rejected';
   accountStatus?: 'active' | 'inactive' | 'suspended' | 'closed';
-  subscriptionStatus?: 'active' | 'payment_due' | 'grace_period' | 'suspended' | 'closed';
-  perStudentMonthlyCharge?: number;
+  subscriptionPlanId?: string;
+  subscriptionPlanName?: string;
+  subscriptionPlan?: SubscriptionPlan;
+  subscriptionStatus?: 'active' | 'payment_due' | 'grace_period' | 'overdue' | 'expired' | 'suspended' | 'closed';
+  subscriptionStartDate?: any;
+  subscriptionEndDate?: any;
+  strictMode?: boolean; // true = Strict Mode, false = Grace Mode
+  gracePeriodDays?: number;
   totalOutstanding?: number;
   nextBillingDate?: any;
   lastPaymentDate?: any;
   gracePeriodEnds?: any;
   rejectionReason?: string;
   billingMode?: 'free' | 'paid';
+  perStudentMonthlyCharge?: number;
   defaultTheme?: string;
   ownerUid: string;
   ownerName?: string;
@@ -95,6 +122,7 @@ export interface Library {
   razorpayKeySecret?: string;
   branding?: {
     logoUrl?: string;
+    shortName?: string;
     primaryColor: string;
     backgroundColorAccent: string;
     textColor: string;
@@ -105,10 +133,16 @@ export interface Library {
 export interface Invoice {
   id: string;
   libraryId: string;
-  billingMonth: string; // e.g., "July 2026"
+  libraryName?: string;
+  billingMonth: string; // e.g., "July 2026" or subscription billing period
   invoiceNumber: string; // e.g., "INV-2026-07-LIBID"
-  activeStudentCount: number;
-  costPerStudent: number; // ₹10, ₹15, etc.
+  subscriptionPlanId?: string;
+  subscriptionPlanName?: string;
+  planPrice?: number;
+  seatLimit?: number;
+  activeStudentCount?: number;
+  costPerStudent?: number;
+  billingCycle?: 'monthly' | 'quarterly' | 'yearly';
   totalAmount: number; // Subtotal
   discountAmount: number;
   gstPercentage?: number;
