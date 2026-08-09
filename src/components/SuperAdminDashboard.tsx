@@ -25,6 +25,7 @@ import {
 , writeBatch, Timestamp } from 'firebase/firestore';
 import { Library, UserProfile, Student, Invoice, AttendanceLog, Bill, DiscountRequest, SystemLog, SubscriptionPlan, BillingDuration } from '../types';
 import { InvoiceModernView } from './InvoiceModernView';
+import { downloadInvoicePDF as downloadInvoicePDFUtil } from '../utils/invoiceDownload';
 import { sendNotification, DEFAULT_SUBSCRIPTION_PLANS } from '../services/notificationService';
 import { getSubscriptionPlans, getBillingDurations, getBillingSettings, BillingSettings, saveSubscriptionPlan, deleteSubscriptionPlan, saveBillingDuration, deleteBillingDuration, saveBillingSettings } from '../services/subscriptionService';
 import { SubscriptionPlanSelector } from './forms/SubscriptionPlanSelector';
@@ -77,7 +78,7 @@ export function SuperAdminDashboard({ user, activeView: propActiveView = 'dashbo
   const [payments, setPayments] = useState<Bill[]>([]);
   const [systemLogs, setSystemLogs] = useState<SystemLog[]>([]);
   const [discountRequests, setDiscountRequests] = useState<DiscountRequest[]>([]);
-  const [platformConfig, setPlatformConfig] = useState<{ upiId: string, name: string } | null>(null);
+  const [platformConfig, setPlatformConfig] = useState<{ upiId: string, name: string, razorpayKeyId?: string, razorpayKeySecret?: string } | null>(null);
   const [search, setSearch] = useState('');
   const [isAdding, setIsAdding] = useState(false);
   const [editingLib, setEditingLib] = useState<Library | null>(null);
@@ -223,15 +224,28 @@ export function SuperAdminDashboard({ user, activeView: propActiveView = 'dashbo
     }));
   }, [invoices]);
 
-  const handleSavePlatformConfig = async () => {
-    if (!platformConfig?.upiId || !platformConfig?.name) {
+  const handleSavePlatformConfig = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const form = e.target as HTMLFormElement;
+    const upiId = (form.elements.namedItem('upiId') as HTMLInputElement)?.value;
+    const name = (form.elements.namedItem('name') as HTMLInputElement)?.value;
+    const razorpayKeyId = (form.elements.namedItem('razorpayKeyId') as HTMLInputElement)?.value;
+    const razorpayKeySecret = (form.elements.namedItem('razorpayKeySecret') as HTMLInputElement)?.value;
+
+    if (!upiId || !name) {
       toast.error('Please fill both UPI ID and Name');
       return;
     }
     setIsSavingConfig(true);
     try {
-      await setDoc(doc(db, 'platform_config', 'payment'), platformConfig);
-      toast.success('Configuration saved successfully');
+      const data = { upiId, name, razorpayKeyId: razorpayKeyId || '', razorpayKeySecret: razorpayKeySecret || '' };
+      await setDoc(doc(db, 'platform_config', 'payment'), data, { merge: true });
+      await setDoc(doc(db, 'platform_config', 'main'), data, { merge: true });
+      const publicData = { upiId, name, razorpayKeyId: razorpayKeyId || '' };
+      await setDoc(doc(db, 'public_settings', 'payment'), publicData, { merge: true });
+      await setDoc(doc(db, 'public_settings', 'main'), publicData, { merge: true });
+      setPlatformConfig(data);
+      toast.success('Platform payment & Razorpay configuration saved successfully');
     } catch (err) {
       toast.error('Failed to save configuration');
     } finally {
@@ -471,6 +485,11 @@ export function SuperAdminDashboard({ user, activeView: propActiveView = 'dashbo
       }
     }, (err) => console.error("Config listener error:", err));
 
+    const qLibraries = query(collection(db, 'libraries'), orderBy('createdAt', 'desc'));
+    const unsubLibraries = onSnapshot(qLibraries, (snapshot) => {
+      setLibraries(snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() } as Library)));
+    }, (err) => console.error("Libraries listener error:", err));
+
     const qInvoices = query(collection(db, 'invoices'), orderBy('createdAt', 'desc'), limit(50));
     const unsubInvoices = onSnapshot(qInvoices, (snapshot) => {
       setInvoices(snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() } as Invoice)));
@@ -497,6 +516,7 @@ export function SuperAdminDashboard({ user, activeView: propActiveView = 'dashbo
 
     return () => {
       unsubConfig();
+      unsubLibraries();
       unsubInvoices();
       unsubDiscountReqs();
       unsubPendingUsers();
@@ -532,7 +552,7 @@ export function SuperAdminDashboard({ user, activeView: propActiveView = 'dashbo
       }
       const snap = await getDocs(q);
       const newItems = snap.docs.map(d => ({ id: d.id, ...d.data() } as Library));
-      setLibraries(prev => isFirst ? newItems : [...prev, ...newItems]);
+      setLibraries(prev => isFirst ? newItems : [...prev, ...newItems.filter(n => !prev.some(p => p.id === n.id))]);
       setLastVisibleLibrary(snap.docs[snap.docs.length - 1]);
       setHasMoreLibraries(snap.docs.length === 50);
     } catch (err) {
@@ -552,7 +572,7 @@ export function SuperAdminDashboard({ user, activeView: propActiveView = 'dashbo
       }
       const snap = await getDocs(q);
       const newItems = snap.docs.map(d => ({ id: d.id, ...d.data() } as Student));
-      setStudents(prev => isFirst ? newItems : [...prev, ...newItems]);
+      setStudents(prev => isFirst ? newItems : [...prev, ...newItems.filter(n => !prev.some(p => p.id === n.id))]);
       setLastVisibleStudent(snap.docs[snap.docs.length - 1]);
       setHasMoreStudents(snap.docs.length === studentsPageSize);
     } catch (err) {
@@ -573,7 +593,7 @@ export function SuperAdminDashboard({ user, activeView: propActiveView = 'dashbo
       }
       const snap = await getDocs(q);
       const newItems = snap.docs.map(d => ({ id: d.id, ...d.data() } as SystemLog));
-      setSystemLogs(prev => isFirst ? newItems : [...prev, ...newItems]);
+      setSystemLogs(prev => isFirst ? newItems : [...prev, ...newItems.filter(n => !prev.some(p => p.id === n.id))]);
       setLastVisibleLog(snap.docs[snap.docs.length - 1]);
       setHasMoreLogs(snap.docs.length === logsPageSize);
     } catch (err) {
@@ -594,7 +614,7 @@ export function SuperAdminDashboard({ user, activeView: propActiveView = 'dashbo
       }
       const snap = await getDocs(q);
       const newItems = snap.docs.map(d => ({ id: d.id, ...d.data() } as Bill));
-      setPayments(prev => isFirst ? newItems : [...prev, ...newItems]);
+      setPayments(prev => isFirst ? newItems : [...prev, ...newItems.filter(n => !prev.some(p => p.id === n.id))]);
       setLastVisiblePayment(snap.docs[snap.docs.length - 1]);
       setHasMorePayments(snap.docs.length === paymentsPageSize);
     } catch (err) {
@@ -614,7 +634,7 @@ export function SuperAdminDashboard({ user, activeView: propActiveView = 'dashbo
       }
       const snap = await getDocs(q);
       const newItems = snap.docs.map(d => ({ id: d.id, ...d.data() } as AttendanceLog));
-      setAttendance(prev => isFirst ? newItems : [...prev, ...newItems]);
+      setAttendance(prev => isFirst ? newItems : [...prev, ...newItems.filter(n => !prev.some(p => p.id === n.id))]);
       setLastVisibleAttendance(snap.docs[snap.docs.length - 1]);
       setHasMoreAttendance(snap.docs.length === attendancePageSize);
     } catch (err) {
@@ -1237,198 +1257,7 @@ export function SuperAdminDashboard({ user, activeView: propActiveView = 'dashbo
   };
   const downloadInvoicePDF = (invoice: Invoice, library: Library) => {
     try {
-      const doc = new jsPDF();
-      const pageWidth = doc.internal.pageSize.width;
-      
-      // Brand Colors
-      const primaryColor: [number, number, number] = [15, 23, 42]; // Slate 900
-      const accentColor: [number, number, number] = [59, 130, 246]; // Blue 500
-      const grayColor: [number, number, number] = [100, 116, 139]; // Slate 500
-      const lightGray: [number, number, number] = [248, 250, 252]; // Slate 50
-
-      const fC = (num: any) => {
-        const val = Number(num) || 0;
-        return `Rs. ${val.toLocaleString('en-IN', { minimumFractionDigits: 2 })}`;
-      };
-
-      // 1. Header with subtle accent
-      doc.setFillColor(lightGray[0], lightGray[1], lightGray[2]);
-      doc.rect(0, 0, pageWidth, 45, 'F');
-      doc.setDrawColor(accentColor[0], accentColor[1], accentColor[2]);
-      doc.setLineWidth(1.5);
-      doc.line(0, 0, pageWidth, 0);
-
-      // Brand Logo/Name
-      doc.setTextColor(primaryColor[0], primaryColor[1], primaryColor[2]);
-      doc.setFontSize(24);
-      doc.setFont('helvetica', 'bold');
-      doc.text('LibStack', 20, 25);
-      doc.setFontSize(8);
-      doc.setFont('helvetica', 'normal');
-      doc.setTextColor(grayColor[0], grayColor[1], grayColor[2]);
-      doc.text('PREMIUM LIBRARY SaaS PLATFORM', 20, 32);
-
-      // Invoice Title & Status
-      doc.setTextColor(primaryColor[0], primaryColor[1], primaryColor[2]);
-      doc.setFontSize(10);
-      doc.setFont('helvetica', 'bold');
-      doc.text('INVOICE', pageWidth - 20, 20, { align: 'right' });
-      
-      const status = (invoice.status || 'pending').toUpperCase();
-      if (status === 'PAID') doc.setTextColor(22, 163, 74);
-      else if (status === 'PENDING') doc.setTextColor(234, 179, 8);
-      else doc.setTextColor(220, 38, 38);
-      
-      doc.setFontSize(14);
-      doc.text(status, pageWidth - 20, 30, { align: 'right' });
-
-      // 2. Info Grid
-      doc.setDrawColor(226, 232, 240);
-      doc.setLineWidth(0.1);
-      doc.line(20, 55, pageWidth - 20, 55);
-      doc.line(20, 85, pageWidth - 20, 85);
-
-      doc.setTextColor(grayColor[0], grayColor[1], grayColor[2]);
-      doc.setFontSize(7);
-      doc.setFont('helvetica', 'bold');
-      
-      const gridY = 65;
-      const colW = (pageWidth - 40) / 4;
-
-      doc.text('INVOICE NUMBER', 25, gridY);
-      doc.text('BILLING PERIOD', 25 + colW, gridY);
-      doc.text('DATE ISSUED', 25 + colW * 2, gridY);
-      doc.text('GSTIN', 25 + colW * 3, gridY);
-
-      doc.setTextColor(primaryColor[0], primaryColor[1], primaryColor[2]);
-      doc.setFontSize(9);
-      doc.text(`#${invoice.invoiceNumber || invoice.id.slice(0, 8).toUpperCase()}`, 25, gridY + 6);
-      doc.text(`${invoice.billingMonth}`, 25 + colW, gridY + 6);
-      doc.text(`${format(new Date(), 'dd MMM yyyy')}`, 25 + colW * 2, gridY + 6);
-      doc.text(`${library.gstNumber || 'N/A'}`, 25 + colW * 3, gridY + 6);
-
-      // 3. Billing Parties
-      const partyY = 105;
-      doc.setTextColor(primaryColor[0], primaryColor[1], primaryColor[2]);
-      doc.setFontSize(10);
-      doc.setFont('helvetica', 'bold');
-      doc.text('BILLED TO', 20, partyY);
-      doc.text('PLATFORM PROVIDER', 120, partyY);
-
-      doc.setFontSize(9);
-      doc.setFont('helvetica', 'normal');
-      doc.setTextColor(grayColor[0], grayColor[1], grayColor[2]);
-      
-      // Client
-      doc.setFont('helvetica', 'bold');
-      doc.setTextColor(primaryColor[0], primaryColor[1], primaryColor[2]);
-      doc.text(library.name, 20, partyY + 8);
-      doc.setFont('helvetica', 'normal');
-      doc.setTextColor(grayColor[0], grayColor[1], grayColor[2]);
-      doc.setFontSize(8);
-      doc.text(`Owner: ${library.ownerName || 'N/A'}`, 20, partyY + 14);
-      doc.text(library.address || 'Address not available', 20, partyY + 20, { maxWidth: 80 });
-
-      // Provider
-      doc.setFont('helvetica', 'bold');
-      doc.setTextColor(primaryColor[0], primaryColor[1], primaryColor[2]);
-      doc.text('LibStack Services Ltd.', 120, partyY + 8);
-      doc.setFont('helvetica', 'normal');
-      doc.setTextColor(grayColor[0], grayColor[1], grayColor[2]);
-      doc.setFontSize(8);
-      doc.text('Sector 5, Noida, UP, 201301', 120, partyY + 14);
-      doc.text('Email: support@libstack.in', 120, partyY + 20);
-
-      // 4. Charges Table
-      autoTable(doc, {
-        startY: 145,
-        head: [['SERVICE DESCRIPTION', 'QTY', 'UNIT PRICE', 'AMOUNT']],
-        body: [
-          [
-            { content: `${invoice.subscriptionPlanName || 'Subscription Plan'} - ${invoice.billingMonth}\nIncludes up to ${invoice.seatLimit || library.totalSeats || 50} active seats & cloud syncing.`, styles: { halign: 'left' } },
-            '1',
-            fC(invoice.planPrice || invoice.totalAmount),
-            fC(invoice.totalAmount)
-          ],
-          [
-            'Premium Support & Maintenance',
-            '1',
-            'Included',
-            fC(0)
-          ]
-        ],
-        theme: 'plain',
-        headStyles: { 
-          fillColor: [248, 250, 252], 
-          textColor: grayColor, 
-          fontStyle: 'bold',
-          fontSize: 7,
-          cellPadding: 5
-        },
-        bodyStyles: {
-          fontSize: 8,
-          textColor: primaryColor,
-          cellPadding: 5
-        },
-        columnStyles: {
-          0: { cellWidth: 90 },
-          1: { halign: 'center' },
-          2: { halign: 'right' },
-          3: { halign: 'right', fontStyle: 'bold' }
-        },
-        margin: { left: 20, right: 20 }
-      });
-
-      let finalY = (doc as any).lastAutoTable.finalY + 10;
-
-      // 5. Totals with prominent highlight
-      const summaryX = pageWidth - 80;
-      doc.setDrawColor(241, 245, 249);
-      doc.line(summaryX, finalY, pageWidth - 20, finalY);
-      finalY += 8;
-
-      const addSummaryRow = (label: string, value: string, isTotal = false) => {
-        doc.setFontSize(isTotal ? 10 : 8);
-        doc.setFont('helvetica', isTotal ? 'bold' : 'normal');
-        doc.setTextColor(isTotal ? primaryColor[0] : grayColor[0], isTotal ? primaryColor[1] : grayColor[1], isTotal ? primaryColor[2] : grayColor[2]);
-        doc.text(label, summaryX, finalY);
-        doc.text(value, pageWidth - 20, finalY, { align: 'right' });
-        finalY += isTotal ? 12 : 7;
-      };
-
-      addSummaryRow('Subtotal', fC(invoice.totalAmount));
-      if (invoice.discountAmount > 0) {
-        doc.setTextColor(220, 38, 38);
-        addSummaryRow(`Discount (${library.discountType === 'percent' ? library.discountValue + '%' : 'Flat'})`, `- ${fC(invoice.discountAmount)}`);
-      }
-      if (invoice.gstAmount && invoice.gstAmount > 0) {
-        addSummaryRow(`GST (${invoice.gstPercentage || 18}%)`, fC(invoice.gstAmount));
-      }
-
-      // Grand Total Highlight
-      const topMargin = 8;
-      doc.setFillColor(primaryColor[0], primaryColor[1], primaryColor[2]);
-      doc.roundedRect(summaryX - 5, finalY - 7, 65, 14, 2, 2, 'F');
-      doc.setTextColor(255, 255, 255);
-      doc.setFontSize(10);
-      doc.setFont('helvetica', 'bold');
-      doc.text('TOTAL PAYABLE', summaryX, finalY + 2);
-      doc.text(fC(invoice.finalAmount), pageWidth - 25, finalY + 2, { align: 'right' });
-
-      // 6. Footer
-      const footerY = doc.internal.pageSize.height - 30;
-      doc.setDrawColor(241, 245, 249);
-      doc.line(20, footerY, pageWidth - 20, footerY);
-      
-      doc.setFontSize(7);
-      doc.setFont('helvetica', 'normal');
-      doc.setTextColor(grayColor[0], grayColor[1], grayColor[2]);
-      doc.text('This is a computer generated invoice and does not require a physical signature.', pageWidth / 2, footerY + 8, { align: 'center' });
-      doc.setFont('helvetica', 'bold');
-      doc.text('Thank you for your business!', pageWidth / 2, footerY + 14, { align: 'center' });
-
-      doc.save(`Invoice_${library.name.replace(/\s+/g, '_')}_${invoice.billingMonth.replace(/\s+/g, '_')}.pdf`);
-      toast.success('Invoice downloaded successfully');
+      downloadInvoicePDFUtil(invoice, library);
     } catch (err) {
       console.error(err);
       toast.error('Could not generate PDF');
@@ -2367,7 +2196,9 @@ export function SuperAdminDashboard({ user, activeView: propActiveView = 'dashbo
               <div className="flex flex-wrap gap-2">
                 <Select value={selectedLibId} onValueChange={(v: any) => setSelectedLibId(v)}>
                   <SelectTrigger className="w-[180px] rounded-xl">
-                    <SelectValue placeholder="Select Library" />
+                    <SelectValue placeholder="Select Library">
+                      {selectedLibId === 'all' ? 'All Libraries' : (libraries.find(l => l.id === selectedLibId)?.name || 'Select Library')}
+                    </SelectValue>
                   </SelectTrigger>
                   <SelectContent>
                     <SelectItem value="all">All Libraries</SelectItem>
@@ -2419,7 +2250,7 @@ export function SuperAdminDashboard({ user, activeView: propActiveView = 'dashbo
                 <TableHeader>
                   <TableRow className="hover:bg-transparent border-slate-100">
                     <TableHead>Library</TableHead>
-                    <TableHead>Students</TableHead>
+                    <TableHead>Library Admin</TableHead>
                     <TableHead>Final Amount</TableHead>
                     <TableHead>Status</TableHead>
                     <TableHead className="text-right">Actions</TableHead>
@@ -2431,7 +2262,10 @@ export function SuperAdminDashboard({ user, activeView: propActiveView = 'dashbo
                     return (
                       <TableRow key={inv.id} className="border-slate-100 hover:bg-slate-50/50">
                         <TableCell className="font-bold">{lib?.name || 'Unknown'}</TableCell>
-                        <TableCell>{Number(inv.activeStudentCount || 0).toFixed(2).replace(/\.00$/, '')}</TableCell>
+                        <TableCell>
+                          <div className="font-bold text-slate-900">{lib?.ownerName || 'N/A'}</div>
+                          <div className="text-xs text-slate-500">{lib?.ownerPhone || 'No Phone'}</div>
+                        </TableCell>
                         <TableCell className="font-black text-slate-900">₹{inv.finalAmount.toLocaleString()}</TableCell>
                         <TableCell>
                           <Badge className={cn(
@@ -2462,10 +2296,11 @@ export function SuperAdminDashboard({ user, activeView: propActiveView = 'dashbo
               {filteredInvoices.slice((invoicesPage - 1) * invoicesPageSize, invoicesPage * invoicesPageSize).map(inv => {
                 const lib = libraries.find(l => l.id === inv.libraryId);
                 return (
-                  <div key={inv.id} className="p-4 border border-slate-100 rounded-1xl space-y-3">
+                  <div key={inv.id} className="p-4 border border-slate-100 rounded-xl space-y-3">
                     <div className="flex justify-between items-start">
                       <div>
                         <p className="font-bold text-slate-900">{lib?.name || 'Unknown'}</p>
+                        <p className="text-xs text-slate-600 font-medium">Admin: {lib?.ownerName || 'N/A'} ({lib?.ownerPhone || 'No Phone'})</p>
                         <p className="text-[10px] text-slate-400 font-mono">INV: {inv.invoiceNumber || inv.id.substring(0, 8)}</p>
                       </div>
                       <Badge className={cn(
@@ -3318,6 +3153,27 @@ export function SuperAdminDashboard({ user, activeView: propActiveView = 'dashbo
                     defaultValue={platformConfig?.name}
                     className="rounded-xl"
                     required
+                  />
+                </div>
+                <div className="grid gap-2">
+                  <Label htmlFor="razorpayKeyId">Super Admin Razorpay Key ID</Label>
+                  <Input 
+                    id="razorpayKeyId" 
+                    name="razorpayKeyId" 
+                    placeholder="rzp_live_..." 
+                    defaultValue={platformConfig?.razorpayKeyId}
+                    className="rounded-xl font-mono text-xs"
+                  />
+                </div>
+                <div className="grid gap-2">
+                  <Label htmlFor="razorpayKeySecret">Super Admin Razorpay Key Secret</Label>
+                  <Input 
+                    id="razorpayKeySecret" 
+                    name="razorpayKeySecret" 
+                    type="password"
+                    placeholder="••••••••••••" 
+                    defaultValue={platformConfig?.razorpayKeySecret}
+                    className="rounded-xl font-mono text-xs"
                   />
                 </div>
                 <Button type="submit" className="rounded-xl font-bold flex items-center justify-center gap-2" disabled={isSavingConfig}>

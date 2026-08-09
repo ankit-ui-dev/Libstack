@@ -11,6 +11,7 @@ export interface LibraryMembership {
   transferredAt?: any;
   seatId?: string;
   seatNumber?: number;
+  permissions?: string[];
 }
 
 export interface UserProfile {
@@ -22,7 +23,7 @@ export interface UserProfile {
   phone?: string;
   approvalStatus?: 'pending' | 'approved' | 'rejected' | 'disabled'; // Legacy
   verificationStatus?: 'pending' | 'approved' | 'rejected';
-  accountStatus?: 'active' | 'inactive' | 'suspended' | 'released';
+  accountStatus?: 'active' | 'inactive' | 'suspended' | 'released' | 'left';
   rejectionReason?: string;
   registrationDetails?: any;
   memberships?: {
@@ -127,7 +128,7 @@ export interface Invoice {
   gstPercentage?: number;
   gstAmount?: number;
   finalAmount: number; // Grand Total
-  status: 'paid' | 'pending' | 'overdue' | 'verifying' | 'cancelled';
+  status: 'paid' | 'pending' | 'overdue' | 'verifying' | 'cancelled' | 'processing' | 'failed' | 'refunded' | 'partially_refunded';
   paymentMethod?: string;
   transactionId?: string;
   screenshotUrl?: string;
@@ -191,7 +192,7 @@ export interface PaymentRecord {
   libraryId: string;
   amount: number;
   method: 'manual' | 'automatic' | 'cash';
-  status: 'paid' | 'pending' | 'verifying' | 'rejected';
+  status: 'paid' | 'pending' | 'verifying' | 'rejected' | 'processing' | 'failed' | 'refunded' | 'partially_refunded';
   paidAt?: any;
   createdAt: any;
   razorpayPaymentId?: string;
@@ -209,7 +210,7 @@ export interface Bill {
   billNumber?: string;
   libraryId: string;
   amount: number;
-  status: 'pending' | 'paid' | 'verifying' | 'rejected';
+  status: 'pending' | 'paid' | 'verifying' | 'rejected' | 'processing' | 'failed' | 'refunded' | 'partially_refunded';
   transactionId?: string;
   screenshotUrl?: string;
   dueDate?: any;

@@ -28,6 +28,7 @@ interface AppSidebarProps {
   onViewChange: (view: string) => void;
   pendingAdminsCount?: number;
   onLogout: () => void;
+  onSwitchLibrary?: () => void;
   isMobileOpen?: boolean;
   onMobileClose?: () => void;
 }
@@ -55,6 +56,7 @@ export function AppSidebar({
   onViewChange,
   pendingAdminsCount = 0,
   onLogout,
+  onSwitchLibrary,
   isMobileOpen,
   onMobileClose,
 }: AppSidebarProps) {
@@ -507,12 +509,21 @@ export function AppSidebar({
         </nav>
 
         <div className="p-6 border-t border-slate-800 bg-slate-900/50 space-y-2">
+          {onSwitchLibrary && (
+            <div
+              className="group flex cursor-pointer items-center gap-3 rounded-xl px-4 py-2.5 transition-all duration-200 text-blue-400 hover:bg-blue-500/10 hover:text-blue-300"
+              onClick={onSwitchLibrary}
+            >
+              <LibraryIcon size={18} />
+              <span className="font-semibold text-xs">Switch Workspace</span>
+            </div>
+          )}
           <div
-            className="group flex cursor-pointer items-center gap-3 rounded-xl px-4 py-3 transition-all duration-200 text-slate-400 hover:bg-red-500/10 hover:text-red-300"
+            className="group flex cursor-pointer items-center gap-3 rounded-xl px-4 py-2.5 transition-all duration-200 text-slate-400 hover:bg-red-500/10 hover:text-red-300"
             onClick={onLogout}
           >
             <LogOut size={18} />
-            <span className="font-semibold text-sm">Sign Out</span>
+            <span className="font-semibold text-xs">Sign Out</span>
           </div>
         </div>
       </aside>

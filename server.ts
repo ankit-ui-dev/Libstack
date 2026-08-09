@@ -397,6 +397,61 @@ function getAdminAuth() {
   return getAuth();
 }
 
+async function getPlatformRazorpayKeys() {
+  try {
+    const database = getDb();
+    const configDoc = await database.collection("platform_config").doc("payment").get();
+    if (configDoc.exists) {
+      const data = configDoc.data();
+      if (data?.razorpayKeyId && data?.razorpayKeySecret) {
+        return { key_id: data.razorpayKeyId, key_secret: data.razorpayKeySecret, webhook_secret: data.razorpayWebhookSecret };
+      }
+    }
+    const mainDoc = await database.collection("platform_config").doc("main").get();
+    if (mainDoc.exists) {
+      const data = mainDoc.data();
+      if (data?.razorpayKeyId && data?.razorpayKeySecret) {
+        return { key_id: data.razorpayKeyId, key_secret: data.razorpayKeySecret, webhook_secret: data.razorpayWebhookSecret };
+      }
+    }
+  } catch (err) {
+    console.error("Error fetching platform razorpay keys:", err);
+  }
+  if (process.env.RAZORPAY_KEY_ID && process.env.RAZORPAY_KEY_SECRET) {
+    return { key_id: process.env.RAZORPAY_KEY_ID, key_secret: process.env.RAZORPAY_KEY_SECRET, webhook_secret: process.env.RAZORPAY_WEBHOOK_SECRET };
+  }
+  return null;
+}
+
+async function getLibraryRazorpayKeys(libraryId: string) {
+  try {
+    const database = getDb();
+    const libDoc = await database.collection("libraries").doc(libraryId).get();
+    if (!libDoc.exists) return null;
+    const data = libDoc.data();
+    
+    // Check library_secrets collection
+    const secretDoc = await database.collection("library_secrets").doc(libraryId).get();
+    if (secretDoc.exists) {
+      const secretData = secretDoc.data();
+      if (data?.razorpayKeyId && secretData?.razorpayKeySecret) {
+        return { 
+          key_id: data.razorpayKeyId, 
+          key_secret: secretData.razorpayKeySecret, 
+          webhook_secret: secretData.razorpayWebhookSecret 
+        };
+      }
+    }
+    // Fallback for unmigrated data
+    if (data?.razorpayKeyId && data?.razorpayKeySecret) {
+      return { key_id: data.razorpayKeyId, key_secret: data.razorpayKeySecret, webhook_secret: data.razorpayWebhookSecret };
+    }
+  } catch (err) {
+    console.error("Error fetching library razorpay keys:", err);
+  }
+  return null;
+}
+
 let razorpay: Razorpay | null = null;
 
 function getRazorpay() {
@@ -415,7 +470,11 @@ async function startServer() {
   const app = express();
   const PORT = 3000;
 
-  app.use(express.json());
+  app.use(express.json({
+    verify: (req, res, buf) => {
+      (req as any).rawBody = buf;
+    }
+  }));
 
   // Dynamic manifest route
   app.get("/manifest.json", async (req, res) => {
@@ -508,6 +567,23 @@ async function startServer() {
     } catch (error) {
       console.error("Auth Error:", error);
       res.status(401).json({ error: "Invalid token" });
+    }
+  };
+
+  // Middleware to verify any authenticated user
+  const verifyAuth = async (req: any, res: any, next: any) => {
+    const authHeader = req.headers.authorization;
+    if (!authHeader?.startsWith("Bearer ")) {
+      return res.status(401).json({ error: "Unauthorized" });
+    }
+    const idToken = authHeader.split("Bearer ")[1];
+    try {
+      const decodedToken = await getAdminAuth().verifyIdToken(idToken);
+      (req as any).user = decodedToken;
+      next();
+    } catch (error) {
+      console.error("Auth Error:", error);
+      return res.status(401).json({ error: "Invalid token" });
     }
   };
 
@@ -922,10 +998,13 @@ async function queryFirestoreRest(collectionName: string) {
   });
 
   // Single UID Architecture Endpoints
-  app.post("/api/auth/resolve-phone-user", async (req, res) => {
+  app.post("/api/auth/resolve-phone-user", verifyAuth, async (req: any, res: any) => {
     const { phone, firebaseUid, email } = req.body;
     if (!firebaseUid) {
       return res.status(400).json({ error: "Missing required parameters" });
+    }
+    if (req.user.uid !== firebaseUid) {
+      return res.status(403).json({ error: "Forbidden: UID mismatch" });
     }
 
     try {
@@ -1339,10 +1418,17 @@ async function queryFirestoreRest(collectionName: string) {
   });
 
   app.post("/api/create-order", async (req, res) => {
-    const { amount, currency } = req.body;
+    const { amount, currency, invoiceId, billId, libraryId } = req.body;
     
-    const rp = getRazorpay();
-    if (!rp) {
+    let keys = null;
+    if (libraryId) {
+      keys = await getLibraryRazorpayKeys(libraryId);
+    }
+    if (!keys) {
+      keys = await getPlatformRazorpayKeys();
+    }
+
+    if (!keys) {
       console.warn("Razorpay keys missing, returning mock order.");
       return res.json({
         id: "mock_order_" + Date.now(),
@@ -1353,16 +1439,370 @@ async function queryFirestoreRest(collectionName: string) {
     }
 
     try {
+      const rp = new Razorpay({
+        key_id: keys.key_id,
+        key_secret: keys.key_secret
+      });
+
       const options = {
-        amount: amount * 100,
+        amount: Math.round(amount * 100),
         currency: currency || "INR",
         receipt: `receipt_${Date.now()}`,
       };
       const order = await rp.orders.create(options);
+
+      const database = getDb();
+      if (invoiceId) {
+        await database.collection("invoices").doc(invoiceId).update({
+          razorpayOrderId: order.id,
+          status: "processing"
+        });
+      }
+      if (billId) {
+        await database.collection("bills").doc(billId).update({
+          razorpayOrderId: order.id,
+          status: "processing"
+        });
+        const spSnap = await database.collection("student_payments").where("billId", "==", billId).get();
+        if (!spSnap.empty) {
+          await spSnap.docs[0].ref.update({
+            status: "processing"
+          });
+        }
+      }
+
       res.json(order);
     } catch (error) {
-      console.error(error);
+      console.error("Failed to create order:", error);
       res.status(500).json({ error: "Failed to create order" });
+    }
+  });
+
+  app.post("/api/verify-payment", verifyAuth, async (req: any, res: any) => {
+    const { razorpay_order_id, razorpay_payment_id, razorpay_signature, invoiceId, billId, libraryId } = req.body;
+
+    if (!razorpay_order_id || !razorpay_payment_id || !razorpay_signature) {
+      return res.status(400).json({ error: "Missing required payment verification fields" });
+    }
+
+    try {
+      let keySecret = null;
+      if (libraryId) {
+        const libKeys = await getLibraryRazorpayKeys(libraryId);
+        if (libKeys) keySecret = libKeys.key_secret;
+      }
+      if (!keySecret) {
+        const platformKeys = await getPlatformRazorpayKeys();
+        if (platformKeys) keySecret = platformKeys.key_secret;
+      }
+
+      if (!keySecret) {
+        return res.status(400).json({ error: "Razorpay Key Secret not configured on backend" });
+      }
+
+      const generatedSignature = crypto
+        .createHmac("sha256", keySecret)
+        .update(`${razorpay_order_id}|${razorpay_payment_id}`)
+        .digest("hex");
+
+      if (generatedSignature !== razorpay_signature) {
+        return res.status(400).json({ error: "Invalid payment signature" });
+      }
+
+      const database = getDb();
+      const batch = database.batch();
+
+      if (invoiceId) {
+        const invRef = database.collection("invoices").doc(invoiceId);
+        const invDoc = await invRef.get();
+        if (!invDoc.exists || invDoc.data()?.razorpayOrderId !== razorpay_order_id) {
+           return res.status(400).json({ error: "Order ID mismatch or Invoice not found" });
+        }
+        batch.update(invRef, {
+          status: "paid",
+          paidAt: FieldValue.serverTimestamp(),
+          paymentId: razorpay_payment_id,
+          paymentMethod: "razorpay"
+        });
+      }
+
+      if (billId) {
+        const billRef = database.collection("bills").doc(billId);
+        const billDoc = await billRef.get();
+        if (!billDoc.exists || billDoc.data()?.razorpayOrderId !== razorpay_order_id) {
+           return res.status(400).json({ error: "Order ID mismatch or Bill not found" });
+        }
+        batch.update(billRef, {
+          status: "paid",
+          paidAt: FieldValue.serverTimestamp(),
+          paymentId: razorpay_payment_id,
+          paymentMethod: "razorpay"
+        });
+
+        const paymentsSnap = await database.collection("student_payments").where("billId", "==", billId).get();
+        if (!paymentsSnap.empty) {
+          batch.update(paymentsSnap.docs[0].ref, {
+            status: "paid",
+            paidAt: FieldValue.serverTimestamp(),
+            razorpayPaymentId: razorpay_payment_id,
+            method: "razorpay",
+            updatedAt: FieldValue.serverTimestamp()
+          });
+        }
+      }
+
+      const auditRef = database.collection("payment_audit_logs").doc();
+      batch.set(auditRef, {
+        entityId: invoiceId || billId,
+        entityType: invoiceId ? "invoice" : "bill",
+        orderId: razorpay_order_id,
+        paymentId: razorpay_payment_id,
+        newStatus: "paid",
+        source: "verification_endpoint",
+        timestamp: FieldValue.serverTimestamp()
+      });
+
+      await batch.commit();
+
+      res.json({ success: true, message: "Payment verified and recorded successfully" });
+    } catch (err: any) {
+      console.error("Verify payment error:", err);
+      res.status(500).json({ error: err.message || "Failed to verify payment" });
+    }
+  });
+
+  app.post("/api/razorpay-webhook", async (req, res) => {
+    const rawBody = (req as any).rawBody;
+    const signature = req.headers["x-razorpay-signature"];
+
+    if (!rawBody || !signature) {
+      return res.status(400).json({ error: "Missing body or signature" });
+    }
+
+    const event = req.body;
+    if (!event || !event.event) {
+      return res.status(400).json({ error: "Invalid webhook payload" });
+    }
+
+    try {
+      const database = getDb();
+      
+      // We don't have the exact libraryId up front without checking the order, but we can try to find the webhook_secret
+      // Alternatively, we can check all platform/library secrets. For simplicity, we'll assume the libraryId is part of the order notes 
+      // or we just fetch the order from DB first to get the libraryId to find the right secret.
+      // Let's first fetch the invoice/bill by orderId to find the libraryId
+      
+      const paymentEntity = event.payload?.payment?.entity || event.payload?.order?.entity;
+      const orderId = paymentEntity?.order_id || (event.event.startsWith('order') ? paymentEntity?.id : null);
+      
+      let libraryId = null;
+      let targetDoc: any = null;
+      let targetType: 'invoice' | 'bill' | null = null;
+      let targetSp: any = null;
+
+      if (orderId) {
+        const invoicesSnap = await database.collection("invoices").where("razorpayOrderId", "==", orderId).get();
+        if (!invoicesSnap.empty) {
+          targetDoc = invoicesSnap.docs[0];
+          targetType = 'invoice';
+          libraryId = targetDoc.data().libraryId;
+        } else {
+          const billsSnap = await database.collection("bills").where("razorpayOrderId", "==", orderId).get();
+          if (!billsSnap.empty) {
+            targetDoc = billsSnap.docs[0];
+            targetType = 'bill';
+            libraryId = targetDoc.data().libraryId;
+            const spSnap = await database.collection("student_payments").where("billId", "==", targetDoc.id).get();
+            if (!spSnap.empty) {
+              targetSp = spSnap.docs[0];
+            }
+          }
+        }
+      }
+
+      let secret = null;
+      if (libraryId) {
+        const libKeys = await getLibraryRazorpayKeys(libraryId);
+        if (libKeys) secret = libKeys.webhook_secret || libKeys.key_secret;
+      }
+      if (!secret) {
+        const platformKeys = await getPlatformRazorpayKeys();
+        if (platformKeys) secret = platformKeys.webhook_secret || platformKeys.key_secret;
+      }
+
+      if (!secret) {
+        console.warn("No webhook secret found, rejecting webhook.");
+        return res.status(400).json({ error: "Webhook secret missing" });
+      }
+
+      const expectedSignature = crypto.createHmac('sha256', secret).update(rawBody.toString()).digest('hex');
+      if (expectedSignature !== signature) {
+        console.warn("Webhook signature mismatch.");
+        return res.status(400).json({ error: "Invalid signature" });
+      }
+
+      // Idempotency check
+      const eventId = req.headers['x-razorpay-event-id'] || event.account_id + "_" + event.event;
+      let eventRef: any = null;
+      if (eventId) {
+        eventRef = database.collection("webhook_events").doc(eventId as string);
+        const eventSnap = await eventRef.get();
+        if (eventSnap.exists) {
+          console.log(`Webhook event ${eventId} already processed, skipping.`);
+          return res.json({ status: "ok" });
+        }
+      }
+
+      console.log(`Razorpay webhook event received: ${event.event}`);
+
+      const batch = database.batch();
+      if (eventRef) {
+        batch.set(eventRef, { processedAt: FieldValue.serverTimestamp(), event: event.event });
+      }
+
+      if (targetType && targetDoc) {
+        const paymentId = paymentEntity?.id;
+        const currentStatus = targetDoc.data().status;
+        let newStatus = currentStatus;
+
+        if (event.event === "payment.captured" || event.event === "order.paid") {
+          newStatus = "paid";
+        } else if (event.event === "payment.failed") {
+          newStatus = "failed";
+        } else if (event.event === "refund.processed") {
+          // Simplistic logic for refund
+          const refundEntity = event.payload?.refund?.entity;
+          if (refundEntity && refundEntity.status === 'processed') {
+             // check if partial or full
+             // if partial, set partially_refunded, else refunded. We'll set refunded for now.
+             newStatus = "refunded";
+          }
+        }
+
+        if (newStatus !== currentStatus) {
+           const updatePayload: any = {
+             status: newStatus,
+             paymentId: paymentId || targetDoc.data().paymentId,
+             paymentMethod: "razorpay"
+           };
+           
+           if (newStatus === "paid") {
+             updatePayload.paidAt = FieldValue.serverTimestamp();
+           } else {
+             updatePayload.updatedAt = FieldValue.serverTimestamp();
+           }
+
+           batch.update(targetDoc.ref, updatePayload);
+           
+           if (targetSp) {
+              const spPayload = { ...updatePayload };
+              spPayload.method = "razorpay";
+              spPayload.razorpayPaymentId = paymentId || targetSp.data().razorpayPaymentId;
+              delete spPayload.paymentId;
+              delete spPayload.paymentMethod;
+              batch.update(targetSp.ref, spPayload);
+           }
+
+           const auditRef = database.collection("payment_audit_logs").doc();
+           batch.set(auditRef, {
+             entityId: targetDoc.id,
+             entityType: targetType,
+             orderId: orderId,
+             paymentId: paymentId || null,
+             previousStatus: currentStatus,
+             newStatus: newStatus,
+             event: event.event,
+             source: "webhook",
+             timestamp: FieldValue.serverTimestamp(),
+             rawPayload: JSON.stringify(event)
+           });
+           
+           console.log(`Webhook successfully updated ${targetType} ${targetDoc.id} to ${newStatus}.`);
+        }
+      }
+
+      await batch.commit();
+
+      res.json({ status: "ok" });
+    } catch (err: any) {
+      console.error("Webhook error:", err);
+      res.status(500).json({ error: err.message });
+    }
+  });
+
+  app.post("/api/cron/reconcile-payments", async (req, res) => {
+    try {
+      const database = getDb();
+      const invoicesSnap = await database.collection("invoices").where("status", "==", "processing").get();
+      const billsSnap = await database.collection("bills").where("status", "==", "processing").get();
+
+      const checkOrder = async (docSnap: any, type: string) => {
+        const data = docSnap.data();
+        if (!data.razorpayOrderId) return;
+
+        let keys = null;
+        if (data.libraryId) {
+          keys = await getLibraryRazorpayKeys(data.libraryId);
+        }
+        if (!keys) {
+          keys = await getPlatformRazorpayKeys();
+        }
+        if (!keys) return;
+
+        const rzp = new Razorpay({ key_id: keys.key_id, key_secret: keys.key_secret });
+        try {
+          const payments = await rzp.orders.fetchPayments(data.razorpayOrderId);
+          const successfulPayment = payments.items.find(p => p.status === 'captured');
+          
+          if (successfulPayment) {
+            const batch = database.batch();
+            batch.update(docSnap.ref, {
+              status: 'paid',
+              paidAt: FieldValue.serverTimestamp(),
+              paymentId: successfulPayment.id,
+              paymentMethod: 'razorpay'
+            });
+            
+            if (type === 'bill') {
+              const spSnap = await database.collection("student_payments").where("billId", "==", docSnap.id).get();
+              if (!spSnap.empty) {
+                batch.update(spSnap.docs[0].ref, {
+                  status: 'paid',
+                  paidAt: FieldValue.serverTimestamp(),
+                  razorpayPaymentId: successfulPayment.id,
+                  method: 'razorpay',
+                  updatedAt: FieldValue.serverTimestamp()
+                });
+              }
+            }
+
+            const auditRef = database.collection("payment_audit_logs").doc();
+            batch.set(auditRef, {
+              entityId: docSnap.id,
+              entityType: type,
+              orderId: data.razorpayOrderId,
+              paymentId: successfulPayment.id,
+              previousStatus: "processing",
+              newStatus: "paid",
+              source: "reconciliation_cron",
+              timestamp: FieldValue.serverTimestamp()
+            });
+
+            await batch.commit();
+            console.log(`Reconciled ${type} ${docSnap.id} as paid.`);
+          }
+        } catch (err) {
+           console.error(`Failed to fetch payments for order ${data.razorpayOrderId}`, err);
+        }
+      };
+
+      for (const doc of invoicesSnap.docs) { await checkOrder(doc, 'invoice'); }
+      for (const doc of billsSnap.docs) { await checkOrder(doc, 'bill'); }
+
+      res.json({ success: true, message: "Reconciliation completed." });
+    } catch (err: any) {
+      console.error("Reconciliation error:", err);
+      res.status(500).json({ error: err.message });
     }
   });
 

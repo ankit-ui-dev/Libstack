@@ -9,7 +9,10 @@ import { auth, db } from './lib/firebase';
 import { onAuthStateChanged, signInWithPopup, GoogleAuthProvider, signOut, signInWithEmailAndPassword, createUserWithEmailAndPassword, sendPasswordResetEmail, RecaptchaVerifier, signInWithPhoneNumber, updatePassword, PhoneAuthProvider, linkWithCredential, EmailAuthProvider, signInWithCustomToken, signInWithCredential } from 'firebase/auth';
 import { doc, getDoc, setDoc, updateDoc, getDocs, query, where, orderBy, onSnapshot, collection, addDoc, serverTimestamp, deleteField, deleteDoc, increment, limit as firestoreLimit } from 'firebase/firestore';
 import { motion, AnimatePresence } from 'motion/react';
-import { UserProfile, UserRole, Library, AppNotification, OTPTracker } from './types';
+import { UserProfile, UserRole, Library, AppNotification, OTPTracker, LibraryMembership } from './types';
+import { resolveUserAndMemberships, createAuthSession } from './lib/auth/authService';
+import { LibrarySelectorModal } from './components/auth/LibrarySelectorModal';
+import { UnifiedLoginForm } from './components/auth/UnifiedLoginForm';
 import { themes } from './constants';
 import { cn, getFriendlyErrorMessage, getContrastColor } from './lib/utils';
 import { logAudit } from './lib/logger';
@@ -47,8 +50,7 @@ function ProtectedRoute({ user, role, children }: { user: UserProfile | null, ro
     const p = window.location.pathname;
     if (p.startsWith('/super-admin') || p.startsWith('/platform')) return <Navigate to="/platform/login" replace />;
     if (p.startsWith('/admin')) return <Navigate to="/admin/login" replace />;
-    if (p.startsWith('/s/')) return <Navigate to={p} replace />;
-    return <Navigate to="/admin/login" replace />;
+    return <Navigate to="/student/login" replace />;
   }
   
   if (role && role !== 'any' && user.role !== role && user.role !== 'super-admin') {
@@ -168,6 +170,24 @@ function LibraryLoginPage({ type }: { type: 'admin' | 'student' }) {
 }
 
 function LoginPage({ type, library }: { type: 'admin' | 'student' | 'platform', library?: any }) {
+  const navigate = useNavigate();
+
+  return (
+    <div className="flex min-h-screen flex-col items-center justify-center bg-slate-50 p-4 sm:p-6 relative">
+      <UnifiedLoginForm
+        type={type}
+        library={library}
+        onSuccess={(u) => {
+          if (u.role === 'super-admin') navigate('/super-admin');
+          else if (u.role === 'library-admin' || u.role === 'library-staff') navigate('/admin');
+          else navigate('/');
+        }}
+      />
+    </div>
+  );
+}
+
+function LegacyLoginPage({ type, library }: { type: 'admin' | 'student' | 'platform', library?: any }) {
   const [loginMethod, setLoginMethod] = useState<'email' | 'otp'>('otp');
   const [showQR, setShowQR] = useState(false);
   const isMobile = typeof window !== 'undefined' && window.innerWidth < 768;
@@ -1760,6 +1780,7 @@ function MainApp() {
   const [notificationTargetId, setNotificationTargetId] = useState<string | null>(null);
   const [showLibrarySelector, setShowLibrarySelector] = useState(false);
   const [tempUser, setTempUser] = useState<UserProfile | null>(null);
+  const [userMemberships, setUserMemberships] = useState<LibraryMembership[]>([]);
 
   const [showLogoutConfirm, setShowLogoutConfirm] = useState(false);
 
@@ -1986,6 +2007,42 @@ function MainApp() {
           // which would trigger redirection to Dashboard.
           setLoading(false);
           return;
+        }
+
+        try {
+          // Resolve profile & multi-library memberships using user-first auth architecture
+          const { userProfile, memberships } = await resolveUserAndMemberships(firebaseUser);
+          setUserMemberships(memberships);
+
+          // If user belongs to multiple active libraries, trigger modal selection
+          if (memberships.length > 1) {
+            setTempUser(userProfile);
+            setShowLibrarySelector(true);
+            const session = await createAuthSession(userProfile, memberships);
+            updateUserState(session.userProfile);
+            setLoading(false);
+            return;
+          }
+
+          // Single library membership or Super Admin
+          const session = await createAuthSession(userProfile, memberships);
+          updateUserState({
+            ...session.userProfile,
+            role: session.role,
+            libraryId: session.libraryId || undefined
+          });
+
+          logAudit('login_success', {
+            uid: firebaseUser.uid,
+            email: firebaseUser.email,
+            phone: firebaseUser.phoneNumber,
+            role: session.role,
+            libraryId: session.libraryId
+          });
+          setLoading(false);
+          return;
+        } catch (authErr) {
+          console.warn("User-first auth resolution fallback:", authErr);
         }
 
         try {
@@ -2408,9 +2465,7 @@ function MainApp() {
       if (role === 'library-admin' || role === 'library-staff') navigate('/admin/login');
       else if (role === 'super-admin') navigate('/platform/login');
       else {
-        const libSlug = (user as any)?.librarySlug || library?.slug || library?.code;
-        if (libSlug) navigate(`/s/${libSlug}`);
-        else navigate('/admin/login');
+        navigate('/student/login');
       }
     } catch (err) {
       console.error("Logout error:", err);
@@ -2422,52 +2477,54 @@ function MainApp() {
     setShowLogoutConfirm(true);
   };
 
-  if (showLibrarySelector && tempUser && tempUser.memberships) {
+  const handleSelectLibrary = async (selectedLibraryId: string) => {
+    if (!user && !tempUser) return;
+    const targetUser = tempUser || user;
+    if (!targetUser) return;
+
+    try {
+      const session = await createAuthSession(targetUser, userMemberships, selectedLibraryId);
+      updateUserState({
+        ...session.userProfile,
+        role: session.role,
+        libraryId: session.libraryId || undefined
+      });
+      setShowLibrarySelector(false);
+      setTempUser(null);
+      toast.success('Switched active library workspace');
+    } catch (err: any) {
+      toast.error(err.message || 'Failed to switch library workspace');
+    }
+  };
+
+  if (showLibrarySelector && (tempUser || user)) {
+    const targetUser = tempUser || user!;
+    const activeMems: LibraryMembership[] = userMemberships.length > 0 
+      ? userMemberships 
+      : (targetUser.memberships 
+          ? Object.entries(targetUser.memberships).map(([libId, mem]) => ({
+              id: `${targetUser.uid}_${libId}`,
+              userId: targetUser.uid,
+              libraryId: libId,
+              libraryName: mem.libraryName,
+              role: mem.role,
+              status: mem.status as any,
+              joinedAt: new Date().toISOString()
+            }))
+          : []);
+
     return (
-      <div className="flex min-h-screen flex-col items-center justify-center bg-slate-50 p-6">
-        <Card className="w-full max-w-md border-none shadow-2xl overflow-hidden bg-white">
-          <CardHeader className="text-center pb-4 border-b border-slate-100">
-            <div className="mx-auto mb-4 grid h-16 w-16 place-items-center rounded-[15px] bg-primary/10 text-primary">
-              <LibraryIcon className="w-8 h-8" />
-            </div>
-            <CardTitle className="text-2xl font-black text-slate-800">Select Library</CardTitle>
-            <CardDescription className="text-slate-500 font-medium mt-2">
-              You are a member of multiple libraries. Select one to continue.
-            </CardDescription>
-          </CardHeader>
-          <CardContent className="p-4 space-y-2">
-            {Object.entries(tempUser.memberships).map(([libId, mem]) => (
-              <Button
-                key={libId}
-                variant="outline"
-                className="w-full h-auto flex flex-col items-start gap-1 p-4 rounded-xl hover:border-primary hover:bg-primary/5 transition-all text-left"
-                onClick={() => {
-                  setUser({
-                    ...tempUser,
-                    libraryId: libId,
-                    role: mem.role,
-                    accountStatus: mem.status as any
-                  });
-                  setShowLibrarySelector(false);
-                  setTempUser(null);
-                }}
-              >
-                <span className="font-bold text-slate-800 text-base">{mem.libraryName}</span>
-                <span className="text-xs text-slate-500 font-semibold uppercase tracking-wider">{mem.role.replace('-', ' ')}</span>
-              </Button>
-            ))}
-          </CardContent>
-          <div className="p-4 bg-slate-50 border-t border-slate-100">
-            <Button onClick={async () => {
-              await signOut(auth);
-              setShowLibrarySelector(false);
-              setTempUser(null);
-            }} variant="ghost" className="w-full font-bold h-11 rounded-xl text-slate-500 hover:text-slate-900 hover:bg-slate-200">
-              Cancel & Sign Out
-            </Button>
-          </div>
-        </Card>
-      </div>
+      <LibrarySelectorModal
+        isOpen={showLibrarySelector}
+        onClose={() => {
+          setShowLibrarySelector(false);
+          setTempUser(null);
+        }}
+        memberships={activeMems}
+        activeLibraryId={user?.libraryId}
+        userName={targetUser.name || 'User'}
+        onSelectLibrary={handleSelectLibrary}
+      />
     );
   }
 
@@ -2477,14 +2534,11 @@ function MainApp() {
         <Routes>
           <Route path="/" element={<SaaSLandingPage />} />
           <Route path="/platform/login" element={<LoginPage type="platform" />} />
+          <Route path="/super-admin/login" element={<LoginPage type="platform" />} />
           <Route path="/admin/login" element={<LoginPage type="admin" />} />
           <Route path="/register" element={<RegisterPage />} />
-          <Route path="/student/login" element={<StudentPortalPage />} />
+          <Route path="/student/login" element={<LoginPage type="student" />} />
           
-          <Route path="/s/:identifier" element={<LibraryLoginPage type="student" />} />
-          <Route path="/a/:identifier" element={<LibraryLoginPage type="admin" />} />
-          
-          <Route path="/super-admin/login" element={<Navigate to="/platform/login" replace />} />
           <Route path="/admin/register" element={<Navigate to="/register" replace />} />
 
           <Route path="/inquiry/:libraryId" element={<PublicInquiryForm />} />

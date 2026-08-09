@@ -13,7 +13,9 @@ import { auth } from '../lib/firebase';
 import { Pagination } from './Pagination';
 import { Library, Student, UserProfile, AttendanceLog, PaymentRecord, Inquiry, Bill, Invoice, DiscountRequest, Expense } from '../types';
 import { InvoiceModernView } from './InvoiceModernView';
+import { downloadInvoicePDF as downloadInvoicePDFUtil } from '../utils/invoiceDownload';
 import { sendNotification, DEFAULT_SUBSCRIPTION_PLANS } from '../services/notificationService';
+import { createRazorpayOrder, verifyRazorpayPayment } from '../services/paymentService';
 import { motion, AnimatePresence } from 'motion/react';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from './ui/card';
 import { Button } from './ui/button';
@@ -145,7 +147,7 @@ const paginate = (array: any[], page: number, pageSize = 10) => {
   return array.slice((page - 1) * pageSize, page * pageSize);
 };
 
-const parseTimeToMinutes = (timeStr: string): number => {
+const parseTimeToMinutes = (timeStr?: string | null): number => {
   if (!timeStr) return 0;
   const match = timeStr.trim().match(/^(\d{1,2}):(\d{2})\s*(AM|PM)?$/i);
   if (!match) return 0;
@@ -171,10 +173,11 @@ const minutesToTimeString = (mins: number): string => {
   return `${String(hours).padStart(2, '0')}:${String(minutes).padStart(2, '0')} ${ampm}`;
 };
 
-const calculateEndTime = (startTimeStr: string, durationHours: number): string => {
+const calculateEndTime = (startTimeStr?: string | null, durationHours?: number): string => {
   if (!startTimeStr) return '';
+  const dur = durationHours || 0;
   const startMins = parseTimeToMinutes(startTimeStr);
-  const endMins = (startMins + durationHours * 60) % 1440;
+  const endMins = (startMins + dur * 60) % 1440;
   return minutesToTimeString(endMins);
 };
 
@@ -264,7 +267,7 @@ const checkSeatAvailability = (
   seatNumber: number,
   students: Student[],
   planDuration: number,
-  slotStartTime: string,
+  slotStartTime?: string | null,
   excludeStudentId?: string,
   operatingInfo?: ReturnType<typeof getLibraryOperatingHours>,
   seatOverrides?: Record<string, { status: string; customLabel?: string }>
@@ -1107,7 +1110,7 @@ export function LibraryAdminDashboard({
   const [facingMode, setFacingMode] = useState<'environment' | 'user'>('environment');
   const [showManualEntry, setShowManualEntry] = useState(false);
   const [hasTorch, setHasTorch] = useState(false);
-  const [platformConfig, setPlatformConfig] = useState<{ upiId: string, name: string } | null>(null);
+  const [platformConfig, setPlatformConfig] = useState<{ upiId: string, name: string, razorpayKeyId?: string } | null>(null);
   const [isProcessing, setIsProcessing] = useState(false);
   const [filterStatus, setFilterStatus] = useState<'all' | 'pending' | 'paid' | 'verifying'>('all');
   const [remindingStudentId, setRemindingStudentId] = useState<string | null>(null);
@@ -1938,197 +1941,7 @@ export function LibraryAdminDashboard({
       return;
     }
     try {
-      const doc = new jsPDF();
-      const pageWidth = doc.internal.pageSize.width;
-      
-      // Brand Colors
-      const primaryColor: [number, number, number] = [15, 23, 42]; // Slate 900
-      const accentColor: [number, number, number] = [59, 130, 246]; // Blue 500
-      const grayColor: [number, number, number] = [100, 116, 139]; // Slate 500
-      const lightGray: [number, number, number] = [248, 250, 252]; // Slate 50
-
-      const fC = (num: any) => {
-        const val = Number(num) || 0;
-        return `Rs. ${val.toLocaleString('en-IN', { minimumFractionDigits: 2 })}`;
-      };
-
-      // 1. Header with subtle accent
-      doc.setFillColor(lightGray[0], lightGray[1], lightGray[2]);
-      doc.rect(0, 0, pageWidth, 45, 'F');
-      doc.setDrawColor(accentColor[0], accentColor[1], accentColor[2]);
-      doc.setLineWidth(1.5);
-      doc.line(0, 0, pageWidth, 0);
-
-      // Brand Logo/Name
-      doc.setTextColor(primaryColor[0], primaryColor[1], primaryColor[2]);
-      doc.setFontSize(24);
-      doc.setFont('helvetica', 'bold');
-      doc.text('LibStack', 20, 25);
-      doc.setFontSize(8);
-      doc.setFont('helvetica', 'normal');
-      doc.setTextColor(grayColor[0], grayColor[1], grayColor[2]);
-      doc.text('PREMIUM LIBRARY SaaS PLATFORM', 20, 32);
-
-      // Invoice Title & Status
-      doc.setTextColor(primaryColor[0], primaryColor[1], primaryColor[2]);
-      doc.setFontSize(10);
-      doc.setFont('helvetica', 'bold');
-      doc.text('INVOICE', pageWidth - 20, 20, { align: 'right' });
-      
-      const status = (invoice.status || 'pending').toUpperCase();
-      if (status === 'PAID') doc.setTextColor(22, 163, 74);
-      else if (status === 'PENDING') doc.setTextColor(234, 179, 8);
-      else doc.setTextColor(220, 38, 38);
-      
-      doc.setFontSize(14);
-      doc.text(status, pageWidth - 20, 30, { align: 'right' });
-
-      // 2. Info Grid
-      doc.setDrawColor(226, 232, 240);
-      doc.setLineWidth(0.1);
-      doc.line(20, 55, pageWidth - 20, 55);
-      doc.line(20, 85, pageWidth - 20, 85);
-
-      doc.setTextColor(grayColor[0], grayColor[1], grayColor[2]);
-      doc.setFontSize(7);
-      doc.setFont('helvetica', 'bold');
-      
-      const gridY = 65;
-      const colW = (pageWidth - 40) / 4;
-
-      doc.text('INVOICE NUMBER', 25, gridY);
-      doc.text('BILLING PERIOD', 25 + colW, gridY);
-      doc.text('DATE ISSUED', 25 + colW * 2, gridY);
-      doc.text('GSTIN', 25 + colW * 3, gridY);
-
-      doc.setTextColor(primaryColor[0], primaryColor[1], primaryColor[2]);
-      doc.setFontSize(9);
-      doc.text(`#${invoice.invoiceNumber || invoice.id.slice(0, 8).toUpperCase()}`, 25, gridY + 6);
-      doc.text(`${invoice.billingMonth}`, 25 + colW, gridY + 6);
-      doc.text(`${format(new Date(), 'dd MMM yyyy')}`, 25 + colW * 2, gridY + 6);
-      doc.text(`${library.gstNumber || 'N/A'}`, 25 + colW * 3, gridY + 6);
-
-      // 3. Billing Parties
-      const partyY = 105;
-      doc.setTextColor(primaryColor[0], primaryColor[1], primaryColor[2]);
-      doc.setFontSize(10);
-      doc.setFont('helvetica', 'bold');
-      doc.text('BILLED TO', 20, partyY);
-      doc.text('PLATFORM PROVIDER', 120, partyY);
-
-      doc.setFontSize(9);
-      doc.setFont('helvetica', 'normal');
-      doc.setTextColor(grayColor[0], grayColor[1], grayColor[2]);
-      
-      // Client
-      doc.setFont('helvetica', 'bold');
-      doc.setTextColor(primaryColor[0], primaryColor[1], primaryColor[2]);
-      doc.text(library?.name, 20, partyY + 8);
-      doc.setFont('helvetica', 'normal');
-      doc.setTextColor(grayColor[0], grayColor[1], grayColor[2]);
-      doc.setFontSize(8);
-      doc.text(`Owner: ${library.ownerName || 'N/A'}`, 20, partyY + 14);
-      doc.text(library.address || 'Address not available', 20, partyY + 20, { maxWidth: 80 });
-
-      // Provider
-      doc.setFont('helvetica', 'bold');
-      doc.setTextColor(primaryColor[0], primaryColor[1], primaryColor[2]);
-      doc.text('LibStack Services Ltd.', 120, partyY + 8);
-      doc.setFont('helvetica', 'normal');
-      doc.setTextColor(grayColor[0], grayColor[1], grayColor[2]);
-      doc.setFontSize(8);
-      doc.text('Sector 5, Noida, UP, 201301', 120, partyY + 14);
-      doc.text('Email: support@libstack.in', 120, partyY + 20);
-
-      // 4. Charges Table
-      autoTable(doc, {
-        startY: 145,
-        head: [['SERVICE DESCRIPTION', 'QTY', 'UNIT PRICE', 'AMOUNT']],
-        body: [
-          [
-            { content: `Platform Access - ${invoice.billingMonth}\nFull dashboard access, student management, and cloud syncing for your library network.`, styles: { halign: 'left' } },
-            `${Number(invoice.activeStudentCount || 0).toFixed(2)}`,
-            fC(invoice.costPerStudent),
-            fC(invoice.totalAmount)
-          ],
-          [
-            'Premium Support & Maintenance',
-            '1',
-            'Included',
-            fC(0)
-          ]
-        ],
-        theme: 'plain',
-        headStyles: { 
-          fillColor: [248, 250, 252], 
-          textColor: grayColor, 
-          fontStyle: 'bold',
-          fontSize: 7,
-          cellPadding: 5
-        },
-        bodyStyles: {
-          fontSize: 8,
-          textColor: primaryColor,
-          cellPadding: 5
-        },
-        columnStyles: {
-          0: { cellWidth: 90 },
-          1: { halign: 'center' },
-          2: { halign: 'right' },
-          3: { halign: 'right', fontStyle: 'bold' }
-        },
-        margin: { left: 20, right: 20 }
-      });
-
-      let finalY = (doc as any).lastAutoTable.finalY + 10;
-
-      // 5. Totals with prominent highlight
-      const summaryX = pageWidth - 80;
-      doc.setDrawColor(241, 245, 249);
-      doc.line(summaryX, finalY, pageWidth - 20, finalY);
-      finalY += 8;
-
-      const addSummaryRow = (label: string, value: string, isTotal = false) => {
-        doc.setFontSize(isTotal ? 10 : 8);
-        doc.setFont('helvetica', isTotal ? 'bold' : 'normal');
-        doc.setTextColor(isTotal ? primaryColor[0] : grayColor[0], isTotal ? primaryColor[1] : grayColor[1], isTotal ? primaryColor[2] : grayColor[2]);
-        doc.text(label, summaryX, finalY);
-        doc.text(value, pageWidth - 20, finalY, { align: 'right' });
-        finalY += isTotal ? 12 : 7;
-      };
-
-      addSummaryRow('Subtotal', fC(invoice.totalAmount));
-      if (invoice.discountAmount > 0) {
-        doc.setTextColor(220, 38, 38);
-        addSummaryRow(`Discount (${library.discountType === 'percent' ? library.discountValue + '%' : 'Flat'})`, `- ${fC(invoice.discountAmount)}`);
-      }
-      if (invoice.gstAmount && invoice.gstAmount > 0) {
-        addSummaryRow(`GST (${invoice.gstPercentage || 18}%)`, fC(invoice.gstAmount));
-      }
-
-      // Grand Total Highlight
-      doc.setFillColor(primaryColor[0], primaryColor[1], primaryColor[2]);
-      doc.roundedRect(summaryX - 5, finalY - 7, 65, 14, 2, 2, 'F');
-      doc.setTextColor(255, 255, 255);
-      doc.setFontSize(10);
-      doc.setFont('helvetica', 'bold');
-      doc.text('TOTAL PAYABLE', summaryX, finalY + 2);
-      doc.text(fC(invoice.finalAmount), pageWidth - 25, finalY + 2, { align: 'right' });
-
-      // 6. Footer
-      const footerY = doc.internal.pageSize.height - 30;
-      doc.setDrawColor(241, 245, 249);
-      doc.line(20, footerY, pageWidth - 20, footerY);
-      
-      doc.setFontSize(7);
-      doc.setFont('helvetica', 'normal');
-      doc.setTextColor(grayColor[0], grayColor[1], grayColor[2]);
-      doc.text('This is a computer generated invoice and does not require a physical signature.', pageWidth / 2, footerY + 8, { align: 'center' });
-      doc.setFont('helvetica', 'bold');
-      doc.text('Thank you for your business!', pageWidth / 2, footerY + 14, { align: 'center' });
-
-      doc.save(`Invoice_${library?.name.replace(/\s+/g, '_')}_${invoice.billingMonth.replace(/\s+/g, '_')}.pdf`);
-      toast.success('Invoice downloaded!');
+      downloadInvoicePDFUtil(invoice, library);
     } catch (e: any) {
       console.error("PDF Download error:", e);
       toast.error('Failed to generate PDF: ' + e.message);
@@ -2267,9 +2080,15 @@ export function LibraryAdminDashboard({
       handleFirestoreError(err, OperationType.LIST, 'expenses', false);
     });
 
-    const unsubConfig = onSnapshot(doc(db, 'platform_config', 'main'), (docSnap) => {
+    const unsubConfig = onSnapshot(doc(db, 'public_settings', 'payment'), (docSnap) => {
       if (docSnap.exists()) {
-        setPlatformConfig(docSnap.data() as { upiId: string, name: string });
+        setPlatformConfig(docSnap.data() as any);
+      } else {
+        getDoc(doc(db, 'public_settings', 'main')).then(mSnap => {
+          if (mSnap.exists()) {
+            setPlatformConfig(mSnap.data() as any);
+          }
+        });
       }
     }, (err) => {
       console.error("Platform config listener error:", err);
@@ -4093,6 +3912,44 @@ export function LibraryAdminDashboard({
     }
   };
 
+  const handlePlatformRazorpayPayment = async () => {
+    if (!payingInvoice || !platformConfig?.razorpayKeyId) return;
+    try {
+      const order = await createRazorpayOrder(payingInvoice.finalAmount, "INR", payingInvoice.id, undefined, undefined);
+      const options = {
+        key: platformConfig.razorpayKeyId,
+        amount: order.amount,
+        currency: order.currency || "INR",
+        name: platformConfig.name || "LibStack Platform",
+        description: `Platform Invoice - ${payingInvoice.billingMonth}`,
+        order_id: order.id,
+        handler: async function (response: any) {
+          setIsPaymentSimulating(true);
+          try {
+            await verifyRazorpayPayment({
+              razorpay_order_id: response.razorpay_order_id,
+              razorpay_payment_id: response.razorpay_payment_id,
+              razorpay_signature: response.razorpay_signature,
+              invoiceId: payingInvoice.id
+            });
+            toast.success('Payment verified and invoice marked as paid!');
+            closePaymentDialog();
+          } catch (err: any) {
+            console.error(err);
+            toast.error(err.message || 'Payment verification failed');
+          } finally {
+            setIsPaymentSimulating(false);
+          }
+        }
+      };
+      const rzp = new (window as any).Razorpay(options);
+      rzp.open();
+    } catch (err: any) {
+      console.error(err);
+      toast.error(err.message || 'Failed to initialize Razorpay payment');
+    }
+  };
+
   const handleSimulatePlatformPayment = async () => {
     if (!payingInvoice) return;
     if (screenshotError) {
@@ -4473,7 +4330,7 @@ export function LibraryAdminDashboard({
                                 ...prev,
                                 studyDuration: durationVal,
                                 seatNumber: 0,
-                                slotEndTime: prev.slotStartTime ? calculateEndTime(prev.slotStartTime, durationVal) : ''
+                                slotEndTime: prev.slotStartTime ? calculateEndTime(prev.slotStartTime || '', durationVal) : ''
                               }));
                               if (formErrors.studyDuration) setFormErrors(prev => ({...prev, studyDuration: ''}));
                             }}
@@ -4809,127 +4666,271 @@ export function LibraryAdminDashboard({
           {/* Seat Picker Modal for New Member Registration */}
           <Dialog open={isSeatPickerOpen} onOpenChange={setIsSeatPickerOpen}>
             <DialogContent className="rounded-3xl max-w-4xl max-h-[90vh] overflow-y-auto p-6 z-[100]">
-              <DialogHeader>
-                <DialogTitle className="text-lg font-black text-slate-900 flex items-center gap-2">
-                  <Armchair className="w-5 h-5 text-emerald-600" /> Choose Available Seat
-                </DialogTitle>
-                <DialogDescription className="text-xs text-slate-500 font-medium">
-                  Select a vacant (green) seat from the layout. Occupied or reserved seats cannot be selected.
-                </DialogDescription>
-              </DialogHeader>
+              {(() => {
+                const rawDuration = editingStudent ? (editingStudent.studyDuration || editingStudent.planDuration || 0) : (newStudent.studyDuration || newStudent.planDuration || 0);
+                const currentDuration = typeof rawDuration === 'string' ? (parseInt(rawDuration, 10) || 0) : (Number(rawDuration) || 0);
+                const currentSlotStartTime = (editingStudent ? editingStudent.slotStartTime : newStudent.slotStartTime) || '';
+                const currentSlotEndTime = (editingStudent ? editingStudent.slotEndTime : newStudent.slotEndTime) || '';
+                const excludeStudentId = editingStudent ? editingStudent.id : undefined;
+                const operatingInfo = getLibraryOperatingHours(library);
 
-              <div className="py-4 space-y-4">
-                {/* Legend */}
-                <div className="flex flex-wrap items-center gap-3 text-xs font-bold bg-slate-50 p-3 rounded-1xl border border-slate-200/80">
-                  <span className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-emerald-50 text-emerald-700 border border-emerald-300">
-                    <span className="w-2.5 h-2.5 rounded-full bg-emerald-500" />
-                    Available (Click to Select)
-                  </span>
-                  <span className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-rose-50 text-rose-700 border border-rose-300">
-                    <span className="w-2.5 h-2.5 rounded-full bg-rose-500" />
-                    Occupied
-                  </span>
-                  <span className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-amber-50 text-amber-700 border border-amber-300">
-                    <span className="w-2.5 h-2.5 rounded-full bg-amber-500" />
-                    Reserved
-                  </span>
-                  <span className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-100 text-slate-500 border border-slate-300">
-                    <span className="w-2.5 h-2.5 rounded-full bg-slate-400" />
-                    Maintenance
-                  </span>
-                </div>
+                return (
+                  <>
+                    <DialogHeader>
+                      <DialogTitle className="text-lg font-black text-slate-900 flex items-center gap-2">
+                        <Armchair className="w-5 h-5 text-emerald-600" /> Choose Available Seat
+                      </DialogTitle>
+                      <DialogDescription className="text-xs text-slate-500 font-medium">
+                        Select an available seat for your onboarding timing. Partially occupied seats that are vacant during your chosen slot can be selected!
+                      </DialogDescription>
+                    </DialogHeader>
 
-                {/* Seat Floor Plan Grid */}
-                <div className="p-4 bg-slate-50/50 rounded-1xl border border-slate-200/60 overflow-x-auto">
-                  <div className="min-w-[500px]">
-                    {/* Header Columns Index */}
-                    <div className="flex items-center gap-2 mb-2 pl-8">
-                      {Array.from({ length: seatCols }).map((_, cIdx) => (
-                        <div key={cIdx} className="flex-1 text-center text-xs font-extrabold text-slate-400">
-                          {cIdx + 1}
-                        </div>
-                      ))}
-                    </div>
+                    <div className="py-4 space-y-4">
+                      {/* Slot Selection Summary & Quick Switch Controls */}
+                      <div className="bg-slate-50 p-3.5 rounded-2xl border border-slate-200/80 space-y-3">
+                        <div className="flex flex-wrap items-center justify-between gap-3">
+                          <div className="flex items-center gap-2">
+                            <Clock className="w-4 h-4 text-sky-600 shrink-0" />
+                            <span className="text-xs font-bold text-slate-700">Onboarding Slot:</span>
+                            <span className="px-2.5 py-1 rounded-xl bg-white text-slate-900 border border-slate-200 text-xs font-extrabold shadow-2xs">
+                              {currentDuration > 0 ? `${currentDuration} Hours` : 'Duration not selected'} 
+                              {currentSlotStartTime ? ` (${currentSlotStartTime}${currentSlotEndTime ? ` - ${currentSlotEndTime}` : ''})` : ''}
+                            </span>
+                          </div>
 
-                    {/* Rows */}
-                    <div className="space-y-2">
-                      {Array.from({ length: seatRows }).map((_, rIdx) => {
-                        const rowLetter = String.fromCharCode(65 + rIdx);
-                        return (
-                          <div key={rIdx} className="flex items-center gap-2">
-                            <div className="w-6 text-center text-xs font-black text-slate-700">
-                              {rowLetter}
+                          {/* Controls to adjust duration or time slot directly inside seat picker */}
+                          <div className="flex items-center gap-2">
+                            <div className="flex items-center gap-1">
+                              <span className="text-[10px] font-black uppercase text-slate-400">Duration:</span>
+                              <Select 
+                                value={String(currentDuration || '')} 
+                                onValueChange={(v: any) => {
+                                  const durationVal = parseInt(v, 10);
+                                  if (editingStudent) {
+                                    setEditingStudent(prev => {
+                                      if (!prev) return null;
+                                      const startStr = prev.slotStartTime || '';
+                                      return {
+                                        ...prev,
+                                        studyDuration: durationVal,
+                                        planDuration: `${durationVal}h`,
+                                        seatNumber: 0,
+                                        slotEndTime: startStr ? calculateEndTime(startStr, durationVal) : ''
+                                      };
+                                    });
+                                  } else {
+                                    setNewStudent(prev => {
+                                      const startStr = prev.slotStartTime || '';
+                                      return {
+                                        ...prev,
+                                        studyDuration: durationVal,
+                                        planDuration: `${durationVal}h`,
+                                        seatNumber: 0,
+                                        slotEndTime: startStr ? calculateEndTime(startStr, durationVal) : ''
+                                      };
+                                    });
+                                  }
+                                }}
+                              >
+                                <SelectTrigger className="h-8 text-xs font-bold rounded-xl border-slate-300 bg-white min-w-[100px]">
+                                  <SelectValue placeholder="Duration" />
+                                </SelectTrigger>
+                                <SelectContent className="rounded-xl">
+                                  {getAvailablePlanDurations(operatingInfo).map(plan => (
+                                    <SelectItem key={plan.hours} value={String(plan.hours)}>
+                                      {plan.hours === operatingInfo.totalHours ? `Full Day (${plan.hours}h)` : `${plan.hours} Hours`}
+                                    </SelectItem>
+                                  ))}
+                                </SelectContent>
+                              </Select>
                             </div>
-                            <div 
-                              className="flex-1 grid gap-2"
-                              style={{ gridTemplateColumns: `repeat(${seatCols}, minmax(0, 1fr))` }}
-                            >
-                              {Array.from({ length: seatCols }).map((_, cIdx) => {
-                                const cellKey = `${rIdx}-${cIdx}`;
-                                const seatNum = seatMatrixMap[cellKey];
 
-                                if (seatNum !== undefined) {
-                                  const isStudentOccupied = students.some(s => s.seatNumber === seatNum && isStudentTrulyActive(s) && (!editingStudent || s.id !== editingStudent.id));
-                                  const override = seatOverrides[seatNum];
-                                  const isReserved = override?.status === 'reserved';
-                                  const isMaintenance = override?.status === 'maintenance';
-                                  const isAvailable = !isStudentOccupied && !isReserved && !isMaintenance;
-                                  const displayNum = override?.customLabel || seatNum.toString();
-                                  const isSelected = editingStudent ? editingStudent.seatNumber === seatNum : newStudent.seatNumber === seatNum;
-
-                                  return (
-                                    <button
-                                      key={cellKey}
-                                      type="button"
-                                      disabled={!isAvailable}
-                                      onClick={() => {
-                                        if (isAvailable) {
-                                          if (editingStudent) {
-                                            setEditingStudent({ ...editingStudent, seatNumber: seatNum });
-                                          } else {
-                                            setNewStudent({ ...newStudent, seatNumber: seatNum });
-                                          }
-                                          setIsSeatPickerOpen(false);
-                                          toast.success(`Seat #${displayNum} selected!`);
-                                        }
-                                      }}
-                                      className={cn(
-                                        "h-12 rounded-xl border-2 flex flex-col items-center justify-center font-extrabold text-xs transition-all select-none",
-                                        isSelected && "ring-2 ring-primary ring-offset-2 border-primary bg-primary/10 text-primary shadow-md scale-105",
-                                        !isSelected && isAvailable && "bg-emerald-50 border-emerald-300 text-emerald-700 hover:bg-emerald-100 hover:scale-105 cursor-pointer shadow-2xs",
-                                        isStudentOccupied && "bg-rose-50 border-rose-300 text-rose-400 cursor-not-allowed opacity-60",
-                                        isReserved && "bg-amber-50 border-amber-300 text-amber-500 cursor-not-allowed opacity-60",
-                                        isMaintenance && "bg-slate-100 border-slate-300 text-slate-400 cursor-not-allowed opacity-50"
-                                      )}
-                                    >
-                                      <Armchair className="w-3.5 h-3.5" />
-                                      <span>{displayNum}</span>
-                                    </button>
-                                  );
-                                }
-
-                                return (
-                                  <div key={cellKey} className="h-12 rounded-xl border-2 border-dashed border-slate-200/50 bg-slate-50/10" />
-                                );
-                              })}
+                            <div className="flex items-center gap-1">
+                              <span className="text-[10px] font-black uppercase text-slate-400">Time Slot:</span>
+                              <Select 
+                                value={currentSlotStartTime || ''} 
+                                onValueChange={(v: any) => {
+                                  const valStr = v || '';
+                                  if (editingStudent) {
+                                    setEditingStudent(prev => {
+                                      if (!prev) return null;
+                                      const dur = Number(prev.studyDuration || prev.planDuration || 0);
+                                      return {
+                                        ...prev,
+                                        slotStartTime: valStr,
+                                        seatNumber: 0,
+                                        slotEndTime: dur > 0 ? calculateEndTime(valStr, dur) : ''
+                                      };
+                                    });
+                                  } else {
+                                    setNewStudent(prev => {
+                                      const dur = Number(prev.studyDuration || prev.planDuration || 0);
+                                      return {
+                                        ...prev,
+                                        slotStartTime: valStr,
+                                        seatNumber: 0,
+                                        slotEndTime: dur > 0 ? calculateEndTime(valStr, dur) : ''
+                                      };
+                                    });
+                                  }
+                                }}
+                              >
+                                <SelectTrigger className="h-8 text-xs font-bold rounded-xl border-slate-300 bg-white min-w-[120px]">
+                                  <SelectValue placeholder="Select Slot" />
+                                </SelectTrigger>
+                                <SelectContent className="rounded-xl max-h-60">
+                                  {getValidStartTimeOptions(currentDuration, operatingInfo).map(time => (
+                                    <SelectItem key={time} value={time}>{time}</SelectItem>
+                                  ))}
+                                </SelectContent>
+                              </Select>
                             </div>
                           </div>
-                        );
-                      })}
-                    </div>
-                  </div>
-                </div>
-              </div>
+                        </div>
 
-              <DialogFooter>
-                <Button
-                  variant="outline"
-                  onClick={() => setIsSeatPickerOpen(false)}
-                  className="rounded-xl font-bold text-xs"
-                >
-                  Close
-                </Button>
-              </DialogFooter>
+                        {/* Updated Legend */}
+                        <div className="flex flex-wrap items-center gap-2 text-xs font-bold pt-1.5 border-t border-slate-200/80">
+                          <span className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-emerald-50 text-emerald-800 border border-emerald-300">
+                            <span className="w-2.5 h-2.5 rounded-full bg-emerald-500" />
+                            Vacant (Free All Day)
+                          </span>
+                          <span className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-amber-50 text-amber-900 border border-amber-300">
+                            <span className="w-2.5 h-2.5 rounded-full bg-amber-500" />
+                            Partially Occupied (Available for Slot - Click to Select)
+                          </span>
+                          <span className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-rose-50 text-rose-800 border border-rose-300">
+                            <span className="w-2.5 h-2.5 rounded-full bg-rose-500" />
+                            Occupied / Slot Conflict
+                          </span>
+                          <span className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-purple-50 text-purple-800 border border-purple-300">
+                            <span className="w-2.5 h-2.5 rounded-full bg-purple-500" />
+                            Reserved
+                          </span>
+                          <span className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-100 text-slate-600 border border-slate-300">
+                            <span className="w-2.5 h-2.5 rounded-full bg-slate-400" />
+                            Maintenance
+                          </span>
+                        </div>
+                      </div>
+
+                      {/* Seat Floor Plan Grid */}
+                      <div className="p-4 bg-slate-50/50 rounded-1xl border border-slate-200/60 overflow-x-auto">
+                        <div className="min-w-[500px]">
+                          {/* Header Columns Index */}
+                          <div className="flex items-center gap-2 mb-2 pl-8">
+                            {Array.from({ length: seatCols }).map((_, cIdx) => (
+                              <div key={cIdx} className="flex-1 text-center text-xs font-extrabold text-slate-400">
+                                {cIdx + 1}
+                              </div>
+                            ))}
+                          </div>
+
+                          {/* Rows */}
+                          <div className="space-y-2">
+                            {Array.from({ length: seatRows }).map((_, rIdx) => {
+                              const rowLetter = String.fromCharCode(65 + rIdx);
+                              return (
+                                <div key={rIdx} className="flex items-center gap-2">
+                                  <div className="w-6 text-center text-xs font-black text-slate-700">
+                                    {rowLetter}
+                                  </div>
+                                  <div 
+                                    className="flex-1 grid gap-2"
+                                    style={{ gridTemplateColumns: `repeat(${seatCols}, minmax(0, 1fr))` }}
+                                  >
+                                    {Array.from({ length: seatCols }).map((_, cIdx) => {
+                                      const cellKey = `${rIdx}-${cIdx}`;
+                                      const seatNum = seatMatrixMap[cellKey];
+
+                                      if (seatNum !== undefined) {
+                                        const activeSeatStudents = students.filter(s => s.seatNumber === seatNum && isStudentTrulyActive(s) && (!excludeStudentId || s.id !== excludeStudentId));
+                                        const override = seatOverrides[seatNum];
+                                        const isReserved = override?.status === 'reserved';
+                                        const isMaintenance = override?.status === 'maintenance';
+
+                                        const isAvailableForSelectedSlot = checkSeatAvailability(
+                                          seatNum,
+                                          students,
+                                          currentDuration,
+                                          currentSlotStartTime,
+                                          excludeStudentId,
+                                          operatingInfo,
+                                          seatOverrides
+                                        );
+
+                                        const isAvailable = isAvailableForSelectedSlot && !isReserved && !isMaintenance;
+                                        const isPartiallyOccupiedAvailable = isAvailable && activeSeatStudents.length > 0;
+
+                                        const displayNum = override?.customLabel || seatNum.toString();
+                                        const isSelected = editingStudent ? editingStudent.seatNumber === seatNum : newStudent.seatNumber === seatNum;
+
+                                        return (
+                                          <button
+                                            key={cellKey}
+                                            type="button"
+                                            disabled={!isAvailable}
+                                            onClick={() => {
+                                              if (isAvailable) {
+                                                if (editingStudent) {
+                                                  setEditingStudent({ ...editingStudent, seatNumber: seatNum });
+                                                } else {
+                                                  setNewStudent({ ...newStudent, seatNumber: seatNum });
+                                                }
+                                                setIsSeatPickerOpen(false);
+                                                toast.success(`Seat #${displayNum} selected!`);
+                                              }
+                                            }}
+                                            className={cn(
+                                              "h-12 rounded-xl border-2 flex flex-col items-center justify-center font-extrabold text-xs transition-all select-none relative group",
+                                              isSelected && "ring-2 ring-primary ring-offset-2 border-primary bg-primary/10 text-primary shadow-md scale-105 z-10",
+                                              !isSelected && isAvailable && !isPartiallyOccupiedAvailable && "bg-emerald-50 border-emerald-300 text-emerald-700 hover:bg-emerald-100 hover:scale-105 cursor-pointer shadow-2xs",
+                                              !isSelected && isAvailable && isPartiallyOccupiedAvailable && "bg-amber-100/90 border-amber-400 text-amber-900 hover:bg-amber-200 hover:scale-105 cursor-pointer shadow-2xs font-black",
+                                              !isAvailable && activeSeatStudents.length > 0 && "bg-rose-50 border-rose-300 text-rose-400 cursor-not-allowed opacity-60",
+                                              isReserved && "bg-purple-50 border-purple-300 text-purple-500 cursor-not-allowed opacity-60",
+                                              isMaintenance && "bg-slate-100 border-slate-300 text-slate-400 cursor-not-allowed opacity-50"
+                                            )}
+                                            title={
+                                              isReserved ? "Reserved seat" :
+                                              isMaintenance ? "Maintenance" :
+                                              isPartiallyOccupiedAvailable ? `Seat #${displayNum} is partially occupied, but FREE for your chosen slot (${currentSlotStartTime || 'selected slot'})!` :
+                                              !isAvailable && activeSeatStudents.length > 0 ? `Seat #${displayNum} is occupied during your chosen slot.` :
+                                              `Seat #${displayNum} is vacant.`
+                                            }
+                                          >
+                                            <Armchair className="w-3.5 h-3.5" />
+                                            <span>{displayNum}</span>
+                                            {isPartiallyOccupiedAvailable && (
+                                              <span className="absolute -top-1 -right-1 w-2.5 h-2.5 rounded-full bg-amber-500 ring-2 ring-white" />
+                                            )}
+                                          </button>
+                                        );
+                                      }
+
+                                      return (
+                                        <div key={cellKey} className="h-12 rounded-xl border-2 border-dashed border-slate-200/50 bg-slate-50/10" />
+                                      );
+                                    })}
+                                  </div>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+
+                    <DialogFooter>
+                      <Button
+                        variant="outline"
+                        onClick={() => setIsSeatPickerOpen(false)}
+                        className="rounded-xl font-bold text-xs"
+                      >
+                        Close
+                      </Button>
+                    </DialogFooter>
+                  </>
+                );
+              })()}
             </DialogContent>
           </Dialog>
         </div>
@@ -5724,7 +5725,7 @@ export function LibraryAdminDashboard({
                                               ...prev,
                                               studyDuration: durationVal,
                                               seatNumber: 0,
-                                              slotEndTime: prev.slotStartTime ? calculateEndTime(prev.slotStartTime, durationVal) : ''
+                                              slotEndTime: prev.slotStartTime ? calculateEndTime(prev.slotStartTime || '', durationVal) : ''
                                             }) : null);
                                           }}
                                         >
@@ -6082,7 +6083,7 @@ export function LibraryAdminDashboard({
                                                 ...prev,
                                                 studyDuration: durationVal,
                                                 seatNumber: 0,
-                                                slotEndTime: prev.slotStartTime ? calculateEndTime(prev.slotStartTime, durationVal) : ''
+                                                slotEndTime: prev.slotStartTime ? calculateEndTime(prev.slotStartTime || '', durationVal) : ''
                                               }) : null);
                                             }}
                                           >
@@ -10468,6 +10469,22 @@ export function LibraryAdminDashboard({
                   setSaving(true);
                   try {
                     const { id, ...data } = library;
+                    const secretData: any = {};
+                    let hasSecrets = false;
+                    if (data.razorpayKeySecret !== undefined && data.razorpayKeySecret !== '') {
+                      secretData.razorpayKeySecret = data.razorpayKeySecret;
+                      hasSecrets = true;
+                    }
+                    if (data.razorpayWebhookSecret !== undefined && data.razorpayWebhookSecret !== '') {
+                      secretData.razorpayWebhookSecret = data.razorpayWebhookSecret;
+                      hasSecrets = true;
+                    }
+                    if (hasSecrets) {
+                      await setDoc(doc(db, 'library_secrets', id), secretData, { merge: true });
+                    }
+                    delete data.razorpayKeySecret;
+                    delete data.razorpayWebhookSecret;
+                    
                     await updateDoc(doc(db, 'libraries', id), data);
                     setFormErrors({});
                     if (logoChanged) {
@@ -11134,7 +11151,18 @@ export function LibraryAdminDashboard({
               {platformConfig?.upiId ? (
                 <>
                   <div className="flex flex-col items-center justify-center p-4 space-y-6">
-                    <div className="w-full space-y-4">
+                    <div className="w-full space-y-3">
+                      {platformConfig?.razorpayKeyId && (
+                        <Button 
+                          onClick={handlePlatformRazorpayPayment}
+                          disabled={isPaymentSimulating}
+                          className="w-full flex items-center justify-center gap-3 p-4 bg-blue-600 hover:bg-blue-700 text-white rounded-xl font-bold transition-all shadow-lg shadow-blue-500/20 text-sm h-auto py-3.5"
+                        >
+                          <CreditCard className="w-4 h-4" />
+                          Pay Online via Razorpay ₹{payingInvoice.finalAmount}
+                        </Button>
+                      )}
+
                       <Button 
                         onClick={() => {
                           const cleanName = platformConfig.name.replace(/[^a-zA-Z0-9 ]/g, '').trim();
@@ -11145,7 +11173,7 @@ export function LibraryAdminDashboard({
                         className="w-full flex items-center justify-center gap-3 p-4 bg-primary hover:bg-primary/90 text-white rounded-1xl font-bold transition-all shadow-lg shadow-primary/20 group text-sm h-auto py-3"
                       >
                         <ExternalLink className="w-4 h-4 group-hover:scale-110 transition-transform" />
-                        Pay Now ₹{payingInvoice.finalAmount}
+                        Pay via UPI ₹{payingInvoice.finalAmount}
                       </Button>
 
                       <div className="relative py-1">

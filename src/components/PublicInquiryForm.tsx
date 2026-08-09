@@ -3,20 +3,33 @@ import { useParams } from 'react-router-dom';
 import { db } from '../lib/firebase';
 import { doc, getDoc, collection, addDoc, serverTimestamp } from 'firebase/firestore';
 import { Library } from '../types';
-import { Card, CardContent, CardHeader, CardTitle, CardDescription } from './ui/card';
 import { Button } from './ui/button';
+import { Input } from './ui/input';
+import { Label } from './ui/label';
 import { toast } from './ui/sonner';
-import { Building2, Send, CheckCircle2, Phone, Loader2 } from 'lucide-react';
+import { 
+  Building2, 
+  Send, 
+  CheckCircle2, 
+  Phone, 
+  Mail, 
+  User, 
+  MapPin, 
+  Loader2, 
+  Check, 
+  ArrowLeft 
+} from 'lucide-react';
 import { validatePhone, validateEmail, getContrastColor } from '../lib/utils';
-import { FormSelectInput, FormTextInput, FormEmailInput, FormPhoneInput } from './forms';
 
 export function PublicInquiryForm() {
   const { libraryId } = useParams();
   const [library, setLibrary] = useState<Library | null>(null);
   const [loadingLibrary, setLoadingLibrary] = useState(true);
-  const [formData, setFormData] = useState({ name: '', phone: '', email: '', source: 'online' });
+  const [fullName, setFullName] = useState('');
+  const [mobileNumber, setMobileNumber] = useState('');
+  const [email, setEmail] = useState('');
   const [submitted, setSubmitted] = useState(false);
-  const [loading, setLoading] = useState(false);
+  const [isSubmitting, setIsSubmitting] = useState(false);
   const [errors, setErrors] = useState<Record<string, string>>({});
 
   useEffect(() => {
@@ -60,12 +73,17 @@ export function PublicInquiryForm() {
 
   const validate = () => {
     const newErrors: Record<string, string> = {};
-    if (!formData.name.trim()) newErrors.name = 'Full name is required';
-    if (!formData.phone.trim()) newErrors.phone = 'Phone number is required';
-    else if (!validatePhone(formData.phone)) newErrors.phone = 'Enter a valid 10-digit phone number';
+    if (!fullName.trim()) newErrors.fullName = 'Full Name is required';
     
-    if (formData.email.trim() && !validateEmail(formData.email)) {
-      newErrors.email = 'Enter a valid email address';
+    const cleanPhone = mobileNumber.replace(/\D/g, '');
+    if (!mobileNumber.trim()) {
+      newErrors.mobileNumber = 'Mobile Number is required';
+    } else if (cleanPhone.length < 10) {
+      newErrors.mobileNumber = 'Please enter a valid 10-digit mobile number';
+    }
+    
+    if (email.trim() && !validateEmail(email)) {
+      newErrors.email = 'Please enter a valid email address';
     }
     
     setErrors(newErrors);
@@ -78,35 +96,55 @@ export function PublicInquiryForm() {
       toast.error('Please fix the errors in the form');
       return;
     }
-    if (!libraryId) {
-        toast.error('Invalid library');
-        return;
+    if (!libraryId || !library) {
+      toast.error('Invalid library');
+      return;
     }
 
-    setLoading(true);
+    setIsSubmitting(true);
     try {
-      const inquiryRef = await addDoc(collection(db, 'inquiries'), {
-        ...formData,
-        libraryId: library?.id || libraryId,
+      const inquiryPayload = {
+        libraryId: library.id || libraryId,
+        libraryName: library.name,
+        name: fullName.trim(),
+        fullName: fullName.trim(),
+        phone: mobileNumber.trim(),
+        mobileNumber: mobileNumber.trim(),
+        email: email.trim() || '',
+        status: 'pending',
+        source: 'shared_link',
         createdAt: serverTimestamp(),
-        status: 'pending'
-      });
+        updatedAt: serverTimestamp()
+      };
 
-      // Notify the library owner/admin
+      // 1. Create document in primary 'inquiries' collection
+      const inquiryRef = await addDoc(collection(db, 'inquiries'), inquiryPayload);
+
+      // 2. Mirror into 'library_inquiries' collection for schema compatibility
       try {
-        if (library?.ownerUid) {
+        await addDoc(collection(db, 'library_inquiries'), {
+          inquiryId: inquiryRef.id,
+          ...inquiryPayload
+        });
+      } catch (mirrorErr) {
+        console.warn("Mirror write error:", mirrorErr);
+      }
+
+      // 3. Notify the library owner/admin
+      if (library.ownerUid) {
+        try {
           await addDoc(collection(db, 'notifications'), {
             user_uid: library.ownerUid,
-            title: 'New Inquiry Received',
-            message: `${formData.name} submitted a new inquiry for ${library.name}.`,
+            title: 'New Student Inquiry Received',
+            message: `${fullName.trim()} submitted a new admission inquiry for ${library.name}.`,
             type: 'inquiry',
             targetId: inquiryRef.id,
             read: false,
             created_at: serverTimestamp()
           });
+        } catch (notifyError) {
+          console.error("Failed to create notification:", notifyError);
         }
-      } catch (notifyError) {
-        console.error("Failed to create notification:", notifyError);
       }
 
       setSubmitted(true);
@@ -116,17 +154,25 @@ export function PublicInquiryForm() {
       console.error("Inquiry submission error:", error);
       toast.error('Failed to submit inquiry');
     } finally {
-      setLoading(false);
+      setIsSubmitting(false);
     }
+  };
+
+  const handleReset = () => {
+    setFullName('');
+    setMobileNumber('');
+    setEmail('');
+    setSubmitted(false);
+    setErrors({});
   };
 
   // Loading Splash Screen while fetching library branding
   if (loadingLibrary) {
     return (
-      <div className="min-h-screen bg-slate-50 flex flex-col items-center justify-center p-4">
+      <div className="min-h-screen bg-slate-100 flex flex-col items-center justify-center p-4">
         <div className="flex flex-col items-center gap-3">
-          <Loader2 className="h-10 w-10 animate-spin text-slate-400" />
-          <p className="text-sm font-semibold text-slate-500">Loading inquiry form...</p>
+          <Loader2 className="h-10 w-10 animate-spin text-sky-500" />
+          <p className="text-xs font-bold text-slate-500 uppercase tracking-wider">Loading inquiry form...</p>
         </div>
       </div>
     );
@@ -135,139 +181,219 @@ export function PublicInquiryForm() {
   // Not Found Screen if library invalid
   if (!library) {
     return (
-      <div className="min-h-screen bg-slate-50 flex items-center justify-center p-4">
-        <Card className="w-full max-w-md border-none shadow-2xl text-center p-8">
-          <div className="mx-auto w-16 h-16 bg-amber-100 text-amber-600 rounded-full flex items-center justify-center mb-4">
+      <div className="min-h-screen bg-slate-100 flex items-center justify-center p-4">
+        <div className="w-full max-w-md bg-white border border-slate-200 rounded-3xl shadow-2xl text-center p-8 space-y-4">
+          <div className="mx-auto w-16 h-16 bg-amber-100 text-amber-600 rounded-full flex items-center justify-center">
             <Building2 className="h-8 w-8" />
           </div>
-          <CardTitle className="text-xl font-bold text-slate-800 mb-2">Library Not Found</CardTitle>
-          <CardDescription className="text-sm text-slate-600">
+          <h2 className="text-xl font-black text-slate-900">Library Not Found</h2>
+          <p className="text-xs font-semibold text-slate-500 leading-relaxed">
             We could not locate the requested library. Please verify the inquiry link provided by your library.
-          </CardDescription>
-        </Card>
+          </p>
+        </div>
       </div>
     );
   }
 
-  const primaryColor = library.branding?.primaryColor || '#2563eb';
-
-  if (submitted) {
-    return (
-      <div className="min-h-screen bg-slate-50 flex items-center justify-center p-4">
-        <Card className="w-full max-w-md border-none shadow-2xl text-center p-8">
-          <div className="mx-auto w-16 h-16 bg-emerald-100 text-emerald-600 rounded-full flex items-center justify-center mb-6">
-            <CheckCircle2 className="h-10 w-10" />
-          </div>
-          <CardTitle className="text-2xl font-bold mb-2">Thank You!</CardTitle>
-          <CardDescription className="text-base">
-            Your inquiry for {library.name} has been received. Our team will contact you shortly.
-          </CardDescription>
-          <Button 
-            className="mt-8 w-full rounded-xl font-bold" 
-            variant="outline"
-            onClick={() => setSubmitted(false)}
-          >
-            Submit Another Inquiry
-          </Button>
-        </Card>
-      </div>
-    );
-  }
+  const primaryColor = library.branding?.primaryColor || '#00a6f4';
+  const contactPhone = library.phone || library.ownerPhone;
 
   return (
-    <div className="min-h-screen bg-slate-50 flex items-center justify-center p-4">
-      <Card className="w-full max-w-md border-none shadow-2xl overflow-hidden">
-        <div className="h-2" style={{ backgroundColor: primaryColor }} />
-        <CardHeader className="space-y-1 pb-6 text-center">
-          {library.branding?.logoUrl ? (
-            <div className="flex justify-center mb-4">
-              <img src={library.branding.logoUrl} alt={library.name} className="h-16 w-16 object-contain" />
+    <div className="min-h-screen bg-slate-100 flex items-center justify-center p-4 sm:p-6">
+      <div className="w-full max-w-lg bg-white rounded-3xl border border-slate-200 shadow-2xl overflow-hidden">
+        {/* Top Header Banner */}
+        <div className="bg-gradient-to-r from-sky-600 via-blue-600 to-indigo-700 p-6 text-white space-y-1.5 relative">
+          <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-white/15 backdrop-blur-md text-white text-[11px] font-black w-fit mb-1">
+            <Building2 className="w-3.5 h-3.5" />
+            <span>Library Inquiry Portal</span>
+          </div>
+          <h1 className="text-2xl font-black tracking-tight text-white">
+            Library Inquiry
+          </h1>
+          <p className="text-xs text-sky-100 font-medium leading-relaxed">
+            Submit an inquiry to <span className="font-bold text-white">{library.name}</span>. The library team will review seat availability and contact you directly.
+          </p>
+        </div>
+
+        {/* Content Body */}
+        <div className="p-6">
+          {submitted ? (
+            /* SUCCESS MESSAGE SCREEN */
+            <div className="text-center py-4 space-y-6">
+              <div className="mx-auto w-16 h-16 bg-emerald-100 text-emerald-600 rounded-full flex items-center justify-center ring-8 ring-emerald-50">
+                <CheckCircle2 className="w-10 h-10" />
+              </div>
+
+              <div className="space-y-2">
+                <h3 className="text-xl font-black text-slate-900">
+                  Inquiry Submitted Successfully!
+                </h3>
+                <div className="p-4 rounded-2xl bg-slate-50 border border-slate-100 space-y-2 text-xs font-semibold text-slate-600 max-w-sm mx-auto text-center">
+                  <p>Your inquiry has been submitted successfully.</p>
+                  <p className="text-sky-700 font-bold">
+                    {library.name} has been notified.
+                  </p>
+                  <p>You will be contacted once the library reviews your request.</p>
+                </div>
+              </div>
+
+              <div className="pt-2">
+                <Button
+                  type="button"
+                  onClick={handleReset}
+                  className="w-full h-12 rounded-2xl bg-[#00a6f4] hover:bg-[#0284c7] text-white font-bold text-xs shadow-md shadow-sky-500/20"
+                >
+                  Submit Another Inquiry
+                </Button>
+              </div>
             </div>
           ) : (
-            <div className="mx-auto w-16 h-16 rounded-2xl flex items-center justify-center mb-4" style={{ backgroundColor: `${primaryColor}15` }}>
-              <Building2 className="h-8 w-8" style={{ color: primaryColor }} />
-            </div>
+            /* INQUIRY FORM */
+            <form onSubmit={handleSubmit} className="space-y-4">
+              {/* Selected Library Card Badge */}
+              <div className="p-3 bg-sky-50/80 border border-sky-200 rounded-2xl flex items-center gap-3">
+                <div className="w-10 h-10 rounded-xl bg-sky-500 text-white flex items-center justify-center shrink-0 shadow-sm font-bold">
+                  {library.branding?.logoUrl ? (
+                    <img src={library.branding.logoUrl} alt={library.name} className="w-7 h-7 object-contain" />
+                  ) : (
+                    <Building2 className="w-5 h-5" />
+                  )}
+                </div>
+                <div className="min-w-0 text-left flex-1">
+                  <div className="flex items-center gap-2">
+                    <p className="text-xs font-black text-slate-900 truncate">
+                      {library.name}
+                    </p>
+                    {library.code && (
+                      <span className="text-[10px] font-black uppercase px-2 py-0.5 rounded-full bg-sky-100 text-sky-800 shrink-0">
+                        {library.code}
+                      </span>
+                    )}
+                  </div>
+                  {library.address && (
+                    <p className="text-[11px] font-medium text-slate-500 truncate flex items-center gap-1 pt-0.5">
+                      <MapPin className="w-3 h-3 text-sky-600 shrink-0" />
+                      <span>{library.address}</span>
+                    </p>
+                  )}
+                  {contactPhone && (
+                    <p className="text-[10px] font-semibold text-sky-600 flex items-center gap-1 pt-0.5">
+                      <Phone className="w-2.5 h-2.5 shrink-0" />
+                      <span>{contactPhone}</span>
+                    </p>
+                  )}
+                </div>
+              </div>
+
+              {/* 1. Full Name */}
+              <div className="space-y-1 text-left">
+                <Label className="text-[10px] font-black uppercase tracking-wider text-slate-500">
+                  Full Name <span className="text-red-500">*</span>
+                </Label>
+                <div className="relative">
+                  <User className="absolute left-3.5 top-3.5 w-4 h-4 text-slate-400" />
+                  <Input
+                    type="text"
+                    required
+                    placeholder="e.g. Rahul Sharma"
+                    value={fullName}
+                    onChange={e => {
+                      setFullName(e.target.value);
+                      if (errors.fullName) setErrors(prev => ({ ...prev, fullName: '' }));
+                    }}
+                    className={`pl-10 h-11 rounded-2xl text-xs font-bold border-slate-200 ${
+                      errors.fullName ? 'border-red-500 focus:border-red-500' : ''
+                    }`}
+                  />
+                </div>
+                {errors.fullName && (
+                  <p className="text-[11px] font-bold text-red-500 pl-1">{errors.fullName}</p>
+                )}
+              </div>
+
+              {/* 2. Mobile Number */}
+              <div className="space-y-1 text-left">
+                <Label className="text-[10px] font-black uppercase tracking-wider text-slate-500">
+                  Mobile Number <span className="text-red-500">*</span>
+                </Label>
+                <div className="relative">
+                  <Phone className="absolute left-3.5 top-3.5 w-4 h-4 text-slate-400" />
+                  <Input
+                    type="tel"
+                    required
+                    maxLength={10}
+                    placeholder="10-digit mobile number"
+                    value={mobileNumber}
+                    onChange={e => {
+                      setMobileNumber(e.target.value);
+                      if (errors.mobileNumber) setErrors(prev => ({ ...prev, mobileNumber: '' }));
+                    }}
+                    className={`pl-10 h-11 rounded-2xl text-xs font-bold border-slate-200 ${
+                      errors.mobileNumber ? 'border-red-500 focus:border-red-500' : ''
+                    }`}
+                  />
+                </div>
+                {errors.mobileNumber && (
+                  <p className="text-[11px] font-bold text-red-500 pl-1">{errors.mobileNumber}</p>
+                )}
+              </div>
+
+              {/* 3. Email Address (Optional) */}
+              <div className="space-y-1 text-left">
+                <Label className="text-[10px] font-black uppercase tracking-wider text-slate-500">
+                  Email Address <span className="text-slate-400 font-normal">(Optional)</span>
+                </Label>
+                <div className="relative">
+                  <Mail className="absolute left-3.5 top-3.5 w-4 h-4 text-slate-400" />
+                  <Input
+                    type="email"
+                    placeholder="your.email@example.com"
+                    value={email}
+                    onChange={e => {
+                      setEmail(e.target.value);
+                      if (errors.email) setErrors(prev => ({ ...prev, email: '' }));
+                    }}
+                    className={`pl-10 h-11 rounded-2xl text-xs font-bold border-slate-200 ${
+                      errors.email ? 'border-red-500 focus:border-red-500' : ''
+                    }`}
+                  />
+                </div>
+                {errors.email && (
+                  <p className="text-[11px] font-bold text-red-500 pl-1">{errors.email}</p>
+                )}
+              </div>
+
+              {/* Submit Button */}
+              <div className="pt-2">
+                <Button
+                  type="submit"
+                  disabled={isSubmitting}
+                  className="w-full h-12 rounded-2xl bg-[#00a6f4] hover:bg-[#0284c7] text-white font-black text-xs shadow-md shadow-sky-500/20 flex items-center justify-center gap-1.5"
+                >
+                  {isSubmitting ? (
+                    <>
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                      <span>Submitting...</span>
+                    </>
+                  ) : (
+                    <>
+                      <Send className="w-4 h-4" />
+                      <span>Submit Inquiry</span>
+                    </>
+                  )}
+                </Button>
+              </div>
+            </form>
           )}
-          <CardTitle className="text-2xl font-extrabold tracking-tight">
-            {library.name}
-          </CardTitle>
-          <CardDescription className="text-sm pt-1">
-            Fill out the form below and we'll get back to you with seat availability and plans.
-          </CardDescription>
-          {library.ownerPhone && (
-            <div className="mt-4 inline-flex items-center gap-2 bg-slate-100 px-4 py-1.5 rounded-full text-xs font-bold text-slate-600">
-              <Phone className="h-3 w-3" style={{ color: primaryColor }} /> Call us: {library.ownerPhone}
-            </div>
-          )}
-        </CardHeader>
-        <CardContent>
-          <form onSubmit={handleSubmit} className="space-y-4">
-            <FormSelectInput
-              id="source"
-              label="How did you hear about us?"
-              required
-              value={formData.source}
-              onValueChange={(v) => setFormData({...formData, source: v})}
-              options={[
-                { value: 'online', label: 'Online Search / Google' },
-                { value: 'social', label: 'Social Media (Instagram/Facebook)' },
-                { value: 'friend', label: 'Friend / Referral' },
-                { value: 'banner', label: 'Banner / Poster / Newspaper' },
-                { value: 'other', label: 'Other' }
-              ]}
-            />
+        </div>
 
-            <FormTextInput
-              id="name"
-              label="Full Name"
-              required
-              placeholder="Enter your name"
-              value={formData.name}
-              onChange={e => setFormData({...formData, name: e.target.value})}
-              error={errors.name}
-            />
-
-            <FormEmailInput
-              id="email"
-              label="Email Address"
-              placeholder="Enter your email address"
-              value={formData.email}
-              onChange={e => setFormData({...formData, email: e.target.value})}
-              error={errors.email}
-            />
-
-            <FormPhoneInput
-              id="phone"
-              label="Phone Number"
-              required
-              placeholder="Enter your phone number"
-              value={formData.phone}
-              onChange={e => setFormData({...formData, phone: e.target.value})}
-              error={errors.phone}
-            />
-
-            <Button 
-              type="submit" 
-              className="w-full rounded-xl h-11 font-bold mt-2 shadow-lg"
-              style={{ 
-                backgroundColor: primaryColor,
-                color: getContrastColor(primaryColor)
-              }}
-              disabled={loading}
-            >
-              {loading ? 'Submitting...' : (
-                <>
-                  <Send className="mr-2 h-4 w-4" /> Submit Inquiry
-                </>
-              )}
-            </Button>
-          </form>
-        </CardContent>
+        {/* Footer */}
         <div className="p-4 text-center text-xs text-slate-400 border-t border-slate-100 bg-slate-50 font-medium">
           Powered by LibStack
         </div>
-      </Card>
+      </div>
     </div>
   );
 }
+
 

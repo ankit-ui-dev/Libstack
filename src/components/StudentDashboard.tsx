@@ -18,6 +18,7 @@ import {
   limit
 } from 'firebase/firestore';
 import { Student, UserProfile, AttendanceLog, Library, Bill, PaymentRecord, Inquiry } from '../types';
+import { createRazorpayOrder, verifyRazorpayPayment } from '../services/paymentService';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from './ui/card';
 import { Badge } from './ui/badge';
 import { Button } from './ui/button';
@@ -430,83 +431,62 @@ export function StudentDashboard({ user, activeView = 'dashboard', onViewChange 
       return;
     }
 
-    const options = {
-      key: razorpayKey,
-      amount: payingBill.amount * 100,
-      currency: "INR",
-      name: library.name,
-      description: `Library Fee - ${format(new Date(), 'MMM yyyy')}`,
-      handler: async function (response: any) {
-        setIsPaymentSimulating(true);
-        try {
-          await updateDoc(doc(db, 'bills', payingBill.id), {
-            status: 'paid',
-            paidAt: serverTimestamp(),
-            paymentId: response.razorpay_payment_id,
-            paymentMethod: 'automatic'
-          });
-
-          const qP = query(
-            collection(db, 'student_payments'), 
-            where('billId', '==', payingBill.id),
-            where('studentUid', '==', student.id)
-          );
-          const pSnap = await getDocs(qP);
-          if (!pSnap.empty) {
-            await updateDoc(doc(db, 'student_payments', pSnap.docs[0].id), {
-              status: 'paid',
-              paidAt: serverTimestamp(),
-              razorpayPaymentId: response.razorpay_payment_id || null,
-              method: 'automatic',
-              updatedAt: serverTimestamp()
-            });
-          } else {
-            await addDoc(collection(db, 'student_payments'), {
-              studentUid: student.id,
-              libraryId: library.id,
-              amount: payingBill.amount,
-              method: 'automatic',
-              status: 'paid',
-              paidAt: serverTimestamp(),
-              razorpayPaymentId: response.razorpay_payment_id,
+    try {
+      const order = await createRazorpayOrder(payingBill.amount, "INR", undefined, payingBill.id, library.id);
+      const options = {
+        key: razorpayKey,
+        amount: order.amount,
+        currency: order.currency || "INR",
+        name: library.name,
+        description: `Library Fee - ${format(new Date(), 'MMM yyyy')}`,
+        order_id: order.id,
+        handler: async function (response: any) {
+          setIsPaymentSimulating(true);
+          try {
+            await verifyRazorpayPayment({
+              razorpay_order_id: response.razorpay_order_id,
+              razorpay_payment_id: response.razorpay_payment_id,
+              razorpay_signature: response.razorpay_signature,
               billId: payingBill.id,
-              createdAt: serverTimestamp()
+              libraryId: library.id
             });
+            
+            // Re-allot seat if needed on payment success
+            const updateObj: any = {
+              lastPayment: serverTimestamp(),
+              paymentStatus: 'paid',
+              status: 'active'
+            };
+
+            if (!student.seatNumber && student.lastSeatNumber) {
+              updateObj.seatNumber = student.lastSeatNumber;
+            }
+
+            await updateDoc(doc(db, 'students', student.id), updateObj);
+
+            toast.success('Automatic Payment Verified Successfully!');
+            setPayingBill(null);
+            setPaymentMethod(null);
+          } catch (error: any) {
+            console.error(error);
+            toast.error(error.message || 'Payment verification failed.');
+          } finally {
+            setIsPaymentSimulating(false);
           }
-          
-          // Re-allot seat if needed on payment success
-          const updateObj: any = {
-            lastPayment: serverTimestamp(),
-            paymentStatus: 'paid',
-            status: 'active'
-          };
-
-          // Re-allot previous seat if currently unassigned
-          if (!student.seatNumber && student.lastSeatNumber) {
-            updateObj.seatNumber = student.lastSeatNumber;
-          }
-
-          await updateDoc(doc(db, 'students', student.id), updateObj);
-
-          toast.success('Automatic Payment Successful!');
-          setPayingBill(null);
-          setPaymentMethod(null);
-        } catch (error) {
-          toast.error('Error updating payment status.');
-        } finally {
-          setIsPaymentSimulating(false);
-        }
-      },
-      prefill: {
-        name: student.name,
-        email: student.email || '',
-        contact: student.phone
-      },
-      theme: { color: "#0f172a" }
-    };
-
-    const rzp = new (window as any).Razorpay(options);
-    rzp.open();
+        },
+        prefill: {
+          name: student.name,
+          email: student.email || '',
+          contact: student.phone
+        },
+        theme: { color: "#0f172a" }
+      };
+      const rzp = new (window as any).Razorpay(options);
+      rzp.open();
+    } catch (err: any) {
+      console.error(err);
+      toast.error(err.message || 'Failed to initialize Razorpay payment');
+    }
   };
 
   // Submit Inquiry handler

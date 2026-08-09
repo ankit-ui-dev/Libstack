@@ -23,20 +23,28 @@ export function InvoiceModernView({ invoice, library, onDownload, onClose }: Inv
     });
   };
 
-  const statusColors = {
+  const statusColors: Record<string, string> = {
     paid: "bg-green-100 text-green-700 border-green-200",
     pending: "bg-orange-100 text-orange-700 border-orange-200",
     overdue: "bg-red-100 text-red-700 border-red-200",
     verifying: "bg-blue-100 text-blue-700 border-blue-200",
     cancelled: "bg-slate-100 text-slate-700 border-slate-200",
+    processing: "bg-indigo-100 text-indigo-700 border-indigo-200",
+    failed: "bg-red-100 text-red-700 border-red-200",
+    refunded: "bg-purple-100 text-purple-700 border-purple-200",
+    partially_refunded: "bg-fuchsia-100 text-fuchsia-700 border-fuchsia-200",
   };
 
-  const statusIcons = {
+  const statusIcons: Record<string, any> = {
     paid: <CheckCircle2 className="w-3 h-3" />,
     pending: <Clock className="w-3 h-3" />,
     overdue: <XCircle className="w-3 h-3" />,
     verifying: <Clock className="w-3 h-3" />,
     cancelled: <XCircle className="w-3 h-3" />,
+    processing: <Clock className="w-3 h-3" />,
+    failed: <XCircle className="w-3 h-3" />,
+    refunded: <CheckCircle2 className="w-3 h-3" />,
+    partially_refunded: <CheckCircle2 className="w-3 h-3" />,
   };
 
   return (
