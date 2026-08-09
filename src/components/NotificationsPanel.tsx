@@ -87,7 +87,7 @@ export function NotificationsPanel({
       return <Users className="h-4 w-4 text-blue-500" />;
     }
     if (notifType === 'inquiry' || notifType === 'follow_up' || notifType === 'followup') {
-      return <Info className="h-4 w-4 text-blue-500" />;
+      return <Mail className="h-4 w-4 text-indigo-600" />;
     }
     if (notifType === 'reminder') {
       return <Clock className="h-4 w-4 text-amber-500" />;
@@ -97,28 +97,28 @@ export function NotificationsPanel({
 
   return (
     <div className="fixed inset-0 z-50 flex items-start justify-end bg-black/20 p-4 sm:p-6" onClick={onClose}>
-      <div className="w-full max-w-sm rounded-1xl bg-white shadow-2xl overflow-hidden flex flex-col max-h-[90vh]" onClick={(e) => e.stopPropagation()}>
-        <div className="flex items-center justify-between p-4 border-b">
-          <h3 className="font-bold text-lg flex items-center gap-2">
+      <div className="w-full max-w-sm rounded-2xl bg-white shadow-2xl overflow-hidden flex flex-col max-h-[90vh]" onClick={(e) => e.stopPropagation()}>
+        <div className="flex items-center justify-between p-4 border-b border-slate-100 bg-slate-50/50">
+          <h3 className="font-bold text-lg flex items-center gap-2 text-slate-800">
             <Bell className="h-5 w-5 text-primary" /> Notifications
           </h3>
           <div className="flex items-center gap-2">
             {notifications.some((n) => !n.read) && (
-              <Button variant="ghost" size="sm" onClick={onMarkAllRead} className="text-xs h-8 text-primary">
+              <Button variant="ghost" size="sm" onClick={onMarkAllRead} className="text-xs h-8 text-primary font-bold hover:bg-primary/10">
                 Mark all read
               </Button>
             )}
-            <Button variant="ghost" size="icon" className="h-8 w-8" onClick={onClose}>
-              <X className="h-4 w-4" />
+            <Button variant="ghost" size="icon" className="h-8 w-8 rounded-xl" onClick={onClose}>
+              <X className="h-4 w-4 text-slate-500" />
             </Button>
           </div>
         </div>
 
         <div className="overflow-y-auto p-4 space-y-3">
           {notifications.length === 0 ? (
-            <div className="text-center py-8 text-slate-500">
-              <Bell className="h-8 w-8 mx-auto mb-2 opacity-20" />
-              <p>No notifications yet</p>
+            <div className="text-center py-10 text-slate-400">
+              <Bell className="h-10 w-10 mx-auto mb-2 opacity-20" />
+              <p className="text-sm font-medium">No notifications yet</p>
             </div>
           ) : (
             notifications.map((n) => {
@@ -129,35 +129,53 @@ export function NotificationsPanel({
               return (
                 <div
                   key={n.id}
-                  className={`p-4 rounded-xl border cursor-pointer transition shadow-xs ${
+                  className={`p-4 rounded-2xl border cursor-pointer transition-all duration-200 relative overflow-hidden ${
                     isInquiry
-                      ? (n.read ? 'bg-blue-50/20 border-blue-100 hover:bg-blue-50/40 text-blue-900' : 'bg-blue-50/70 border-blue-200/80 hover:bg-blue-100/40 text-blue-950')
-                      : (n.read ? 'bg-slate-50 border-slate-100 hover:bg-slate-100/50' : 'bg-primary/5 border-primary/20 hover:bg-primary/10')
+                      ? (n.read 
+                          ? 'bg-slate-50/80 border-indigo-100 hover:bg-indigo-50/40 text-slate-800' 
+                          : 'bg-gradient-to-br from-indigo-50/90 via-blue-50/60 to-purple-50/40 border-indigo-200/90 shadow-sm hover:shadow-md text-slate-900')
+                      : (n.read 
+                          ? 'bg-slate-50 border-slate-100 hover:bg-slate-100/60' 
+                          : 'bg-primary/5 border-primary/20 hover:bg-primary/10')
                   }`}
                   onClick={() => handleNotificationClick(n)}
                 >
-                  <div className="flex items-start gap-2.5 mb-1.5">
-                    <div className={`p-1.5 rounded-lg border shadow-xs flex-shrink-0 mt-0.5 ${
-                      isInquiry ? 'bg-blue-50 border-blue-200' : 'bg-white border-slate-200/80'
+                  {/* Left Highlight Accent Bar for Inquiry */}
+                  {isInquiry && !n.read && (
+                    <div className="absolute left-0 top-0 bottom-0 w-1.5 bg-gradient-to-b from-indigo-500 to-purple-600 rounded-l-2xl" />
+                  )}
+
+                  <div className="flex items-start gap-3 mb-1.5">
+                    <div className={`p-2 rounded-xl border shadow-xs flex-shrink-0 mt-0.5 ${
+                      isInquiry 
+                        ? 'bg-indigo-100/80 border-indigo-200 text-indigo-700' 
+                        : 'bg-white border-slate-200/80'
                     }`}>
                       {getIcon(n.type)}
                     </div>
                     <div className="flex-1 min-w-0">
-                      <div className="flex items-start justify-between gap-2">
-                        <h4 className={`text-sm font-bold truncate ${
-                          isInquiry 
-                            ? (n.read ? 'text-blue-800/80' : 'text-blue-900') 
-                            : (n.read ? 'text-slate-600' : 'text-slate-900')
-                        }`}>{n.title}</h4>
+                      <div className="flex items-center justify-between gap-2 mb-0.5">
+                        <div className="flex items-center gap-1.5 truncate">
+                          {isInquiry && (
+                            <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-black tracking-wider uppercase bg-indigo-600 text-white shadow-xs">
+                              Inquiry
+                            </span>
+                          )}
+                          <h4 className={`text-xs font-extrabold truncate ${
+                            isInquiry 
+                              ? (n.read ? 'text-indigo-900/80' : 'text-indigo-950') 
+                              : (n.read ? 'text-slate-600' : 'text-slate-900')
+                          }`}>{(n.title || '').replace(/^[\s📞\u{1F4DE}]+/u, '').trim()}</h4>
+                        </div>
                         {!n.read && (
-                          <span className={`h-2 w-2 rounded-full flex-shrink-0 mt-1 shadow-xs ${
-                            isInquiry ? 'bg-blue-500' : 'bg-primary'
+                          <span className={`h-2.5 w-2.5 rounded-full flex-shrink-0 shadow-xs ${
+                            isInquiry ? 'bg-indigo-600 animate-pulse' : 'bg-primary'
                           }`}></span>
                         )}
                       </div>
-                      <p className={`text-xs mt-0.5 leading-relaxed ${
+                      <p className={`text-xs mt-1 leading-relaxed ${
                         isInquiry
-                          ? (n.read ? 'text-blue-600 font-medium' : 'text-blue-800/90 font-semibold')
+                          ? (n.read ? 'text-slate-600 font-medium' : 'text-slate-800 font-semibold')
                           : (n.read ? 'text-slate-500 font-medium' : 'text-slate-800 font-semibold')
                       }`}>{n.message}</p>
                     </div>
@@ -186,22 +204,24 @@ export function NotificationsPanel({
                     </div>
                   )}
 
-                  <div className="flex items-center justify-between mt-2.5 pt-1.5 border-t border-slate-100">
+                  <div className="flex items-center justify-between mt-3 pt-2 border-t border-slate-100/80">
                     <p className={`text-[10px] font-semibold uppercase tracking-wider ${
-                      isInquiry ? 'text-blue-400' : 'text-slate-400'
+                      isInquiry ? 'text-indigo-500' : 'text-slate-400'
                     }`}>
                       {n.created_at?.toDate ? n.created_at.toDate().toLocaleString() : 'Just now'}
                     </p>
-                    <Button
-                      variant="ghost"
-                      size="icon"
-                      className={`h-6 w-6 hover:text-red-500 hover:bg-red-50 ${
-                        isInquiry ? 'text-blue-400' : 'text-slate-400'
-                      }`}
-                      onClick={(e) => handleDeleteNotification(e, n.id)}
-                    >
-                      <Trash2 className="h-3.5 w-3.5" />
-                    </Button>
+                    <div className="flex items-center gap-1">
+                      <Button
+                        variant="ghost"
+                        size="icon"
+                        className={`h-6 w-6 rounded-lg hover:text-red-500 hover:bg-red-50 ${
+                          isInquiry ? 'text-indigo-400' : 'text-slate-400'
+                        }`}
+                        onClick={(e) => handleDeleteNotification(e, n.id)}
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </Button>
+                    </div>
                   </div>
                 </div>
               );

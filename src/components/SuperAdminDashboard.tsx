@@ -36,7 +36,7 @@ import { Input } from './ui/input';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger, DialogFooter } from './ui/dialog';
 import { Label } from './ui/label';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from './ui/select';
-import { toast } from 'sonner';
+import { toast } from './ui/sonner';
 import { ConfirmationModal } from './ui/ConfirmationModal';
 import { Users, Building2, IndianRupee, TrendingUp, Plus, Search, Trash2, Edit2, FileText, Download, CheckCircle2, Clock, AlertTriangle, CreditCard, ShieldCheck, ChevronUp, ChevronDown, Loader2, ExternalLink, Terminal, History, Filter, Copy, FileJson, RefreshCcw, X, User, Globe, Cpu, Laptop, Smartphone, Phone, Check, Eye as EyeIcon, UserPlus, ArrowRight, Wallet, TrendingDown, Calendar, Settings } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
@@ -1965,11 +1965,16 @@ export function SuperAdminDashboard({ user, activeView: propActiveView = 'dashbo
   const handleSavePlan = async (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
     if (!editingPlanItem) return;
+    if (!editingPlanItem.name || !editingPlanItem.name.trim()) {
+      toast.error("Plan Name is required");
+      return;
+    }
     setSavingPlan(true);
     try {
       await saveSubscriptionPlan(editingPlanItem);
       toast.success("Subscription Plan saved successfully!");
       setIsPlanModalOpen(false);
+      setEditingPlanItem(null);
       await loadDynamicSubscriptionData();
     } catch (err: any) {
       toast.error("Failed to save plan: " + err.message);
@@ -1978,25 +1983,47 @@ export function SuperAdminDashboard({ user, activeView: propActiveView = 'dashbo
     }
   };
 
-  const handleDeletePlan = async (planId: string) => {
-    if (!confirm("Are you sure you want to delete this subscription plan? Libraries on this plan will not be deleted but won't be able to re-select it.")) return;
-    try {
-      await deleteSubscriptionPlan(planId);
-      toast.success("Subscription Plan deleted successfully!");
-      await loadDynamicSubscriptionData();
-    } catch (err: any) {
-      toast.error("Failed to delete plan: " + err.message);
-    }
+  const handleDeletePlan = (planId: string) => {
+    const planToDelete = plans.find(p => p.id === planId);
+    setConfirmationModal({
+      isOpen: true,
+      title: 'Delete Subscription Plan',
+      description: `Are you sure you want to delete the subscription plan "${planToDelete?.name || planId}"? Existing libraries on this plan will retain their current status.`,
+      confirmText: 'Delete Plan',
+      cancelText: 'Cancel',
+      variant: 'destructive',
+      onConfirm: async () => {
+        setConfirmationModal(prev => ({ ...prev, isLoading: true }));
+        try {
+          await deleteSubscriptionPlan(planId);
+          toast.success("Subscription Plan deleted successfully!");
+          await loadDynamicSubscriptionData();
+        } catch (err: any) {
+          toast.error("Failed to delete plan: " + err.message);
+        } finally {
+          setConfirmationModal(prev => ({ ...prev, isOpen: false, isLoading: false }));
+        }
+      }
+    });
   };
 
   const handleSaveDuration = async (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
     if (!editingDurationItem) return;
+    if (!editingDurationItem.name || !editingDurationItem.name.trim()) {
+      toast.error("Duration Name is required");
+      return;
+    }
+    if (typeof editingDurationItem.months !== 'number' || editingDurationItem.months < 1) {
+      toast.error("Months must be at least 1");
+      return;
+    }
     setSavingDuration(true);
     try {
       await saveBillingDuration(editingDurationItem);
       toast.success("Billing Duration saved successfully!");
       setIsDurationModalOpen(false);
+      setEditingDurationItem(null);
       await loadDynamicSubscriptionData();
     } catch (err: any) {
       toast.error("Failed to save duration: " + err.message);
@@ -2005,15 +2032,28 @@ export function SuperAdminDashboard({ user, activeView: propActiveView = 'dashbo
     }
   };
 
-  const handleDeleteDuration = async (durationId: string) => {
-    if (!confirm("Are you sure you want to delete this billing duration/discount?")) return;
-    try {
-      await deleteBillingDuration(durationId);
-      toast.success("Billing Duration deleted!");
-      await loadDynamicSubscriptionData();
-    } catch (err: any) {
-      toast.error("Failed to delete duration: " + err.message);
-    }
+  const handleDeleteDuration = (durationId: string) => {
+    const durToDelete = durations.find(d => d.id === durationId);
+    setConfirmationModal({
+      isOpen: true,
+      title: 'Delete Billing Duration',
+      description: `Are you sure you want to delete the billing duration "${durToDelete?.name || durationId}"?`,
+      confirmText: 'Delete Duration',
+      cancelText: 'Cancel',
+      variant: 'destructive',
+      onConfirm: async () => {
+        setConfirmationModal(prev => ({ ...prev, isLoading: true }));
+        try {
+          await deleteBillingDuration(durationId);
+          toast.success("Billing Duration deleted!");
+          await loadDynamicSubscriptionData();
+        } catch (err: any) {
+          toast.error("Failed to delete duration: " + err.message);
+        } finally {
+          setConfirmationModal(prev => ({ ...prev, isOpen: false, isLoading: false }));
+        }
+      }
+    });
   };
 
   const handleUpdateBillingSettings = async (e: React.FormEvent<HTMLFormElement>) => {

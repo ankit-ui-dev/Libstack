@@ -119,17 +119,40 @@ export const getSubscriptionPlans = async (forceRefresh = false): Promise<Subscr
 /**
  * Saves a subscription plan (Create or Update)
  */
-export const saveSubscriptionPlan = async (plan: SubscriptionPlan): Promise<void> => {
-  const docRef = doc(db, 'subscription_plans', plan.id);
-  await setDoc(docRef, { ...plan, updatedAt: serverTimestamp() }, { merge: true });
+export const saveSubscriptionPlan = async (plan: SubscriptionPlan): Promise<string> => {
+  if (!plan.name || !plan.name.trim()) {
+    throw new Error('Plan name is required.');
+  }
+
+  const collectionRef = collection(db, 'subscription_plans');
+  let planId = plan.id ? plan.id.trim() : '';
+
+  if (planId) {
+    // Update existing record
+    const docRef = doc(db, 'subscription_plans', planId);
+    await setDoc(docRef, { ...plan, id: planId, updatedAt: serverTimestamp() }, { merge: true });
+  } else {
+    // Create new record with auto-generated ID from Firestore
+    const newDocRef = doc(collectionRef);
+    planId = newDocRef.id;
+    await setDoc(newDocRef, {
+      ...plan,
+      id: planId,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp()
+    });
+  }
+
   cachedPlans = null; // Invalidate cache
+  return planId;
 };
 
 /**
  * Deletes a subscription plan
  */
 export const deleteSubscriptionPlan = async (id: string): Promise<void> => {
-  const docRef = doc(db, 'subscription_plans', id);
+  if (!id || !id.trim()) return;
+  const docRef = doc(db, 'subscription_plans', id.trim());
   await deleteDoc(docRef);
   cachedPlans = null; // Invalidate cache
 };
@@ -169,17 +192,43 @@ export const getBillingDurations = async (forceRefresh = false): Promise<Billing
 /**
  * Saves a billing duration (Create or Update)
  */
-export const saveBillingDuration = async (duration: BillingDuration): Promise<void> => {
-  const docRef = doc(db, 'billing_durations', duration.id);
-  await setDoc(docRef, { ...duration, updatedAt: serverTimestamp() }, { merge: true });
+export const saveBillingDuration = async (duration: BillingDuration): Promise<string> => {
+  if (!duration.name || !duration.name.trim()) {
+    throw new Error('Duration name is required.');
+  }
+  if (typeof duration.months !== 'number' || duration.months < 1) {
+    throw new Error('Valid months duration (at least 1) is required.');
+  }
+
+  const collectionRef = collection(db, 'billing_durations');
+  let durationId = duration.id ? duration.id.trim() : '';
+
+  if (durationId) {
+    // Update existing record
+    const docRef = doc(db, 'billing_durations', durationId);
+    await setDoc(docRef, { ...duration, id: durationId, updatedAt: serverTimestamp() }, { merge: true });
+  } else {
+    // Create new record with auto-generated ID from Firestore
+    const newDocRef = doc(collectionRef);
+    durationId = newDocRef.id;
+    await setDoc(newDocRef, {
+      ...duration,
+      id: durationId,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp()
+    });
+  }
+
   cachedDurations = null; // Invalidate cache
+  return durationId;
 };
 
 /**
  * Deletes a billing duration
  */
 export const deleteBillingDuration = async (id: string): Promise<void> => {
-  const docRef = doc(db, 'billing_durations', id);
+  if (!id || !id.trim()) return;
+  const docRef = doc(db, 'billing_durations', id.trim());
   await deleteDoc(docRef);
   cachedDurations = null; // Invalidate cache
 };

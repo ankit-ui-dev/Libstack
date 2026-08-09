@@ -1,5 +1,6 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
+import { getSubscriptionPlans } from '../services/subscriptionService';
 import { 
   Building2, 
   QrCode, 
@@ -41,24 +42,28 @@ export const SaaSLandingPage: React.FC<SaaSLandingPageProps> = ({ notice }) => {
 
   const faqs = [
     {
-      q: "Can I request a demo before buying?",
-      a: "We do not offer live demos, but we provide something even better: a full 7-day risk-free trial. Test all premium features in your own library. If you are not satisfied within the first week, let us know for a hassle-free, 100% refund."
+      q: "Why is LibStack ranked #1 for Digital Library Management Software in India?",
+      a: "LibStack is India's leading Digital Library Management System built specifically for reading rooms, study centers, and self-study libraries. It provides complete automation including visual seat layout floorplans, multi-shift booking (4H, 6H, 8H, 12H, 20H), contactless QR student attendance, automated WhatsApp payment reminders, and real-time revenue analytics."
     },
     {
-      q: "How do my students log in to their account?",
-      a: "Each library gets a unique branded public link in the format /s/{your-library-slug} (for example /s/coding or /s/studynest). Students simply open your unique link or scan your front-desk QR code to log in via Mobile OTP or Password."
+      q: "How does Digital Library seat allocation and shift timing work?",
+      a: "LibStack features an interactive Seat Allocation Floorplan and Seat Inspector matrix. You can define custom operating hours (e.g. 02:00 AM to 10:00 PM or 24 Hours) and allocate seats across multiple study shifts without double-booking. The system automatically calculates vacancy windows and recommends optimal available slots."
     },
     {
-      q: "Can I manage multiple library branches from one account?",
-      a: "Yes! LibStack is designed for multi-branch scaling. You can add multiple branches, assign specific staff members or managers to individual locations, and view consolidated revenue analytics across all branches in real-time."
+      q: "How do students log in and scan QR codes for contactless attendance?",
+      a: "Every library gets a dedicated branded public portal (e.g. /s/your-library-slug). Students can open your custom URL or scan a front-desk QR code on their mobile phones to mark entry/exit check-ins, view their allocated seat, check membership expiry dates, and download GST payment receipts."
     },
     {
-      q: "Does LibStack support QR code attendance?",
-      a: "Absolutely. Students scan the entry QR code on their smartphone upon entering. LibStack instantly records check-in times, calculates duration, checks seat validity, and updates your live dashboard attendance feed."
+      q: "Can I manage multiple library branches and staff members?",
+      a: "Yes! LibStack's multi-tenant architecture lets you seamlessly connect multiple library locations under one centralized account. Assign granular staff permissions, track branch-wise student attendance registers, and monitor consolidated financial revenue reports in real-time."
     },
     {
-      q: "What happens after the 7-day free trial?",
-      a: "You can choose a plan that fits your library size starting at just ₹799/month. If you decide LibStack isn't the right fit for your library during your first 7 days, cancel with a single click and receive a 100% refund with no questions asked."
+      q: "Does LibStack support automated WhatsApp fee reminders and receipts?",
+      a: "Yes, LibStack includes an automated payment dues engine. Send single-click WhatsApp and SMS reminders to students with upcoming or overdue fees, generate digital GST invoices, and track pending membership balances effortlessly."
+    },
+    {
+      q: "Can I try LibStack for free before purchasing?",
+      a: "Yes, we offer a 100% risk-free 7-day trial. Test all premium library ERP features in your own study hall. If you're not completely satisfied within your first week, cancel with a single click for a 100% full refund with no questions asked."
     }
   ];
 
@@ -106,12 +111,12 @@ export const SaaSLandingPage: React.FC<SaaSLandingPageProps> = ({ notice }) => {
     { feature: "Cloud Data Backup & 99.9% Uptime", libstack: true, manual: false, legacy: false },
   ];
 
-  const pricingPlans = [
+  const defaultFilteredPlans = [
     {
+      id: "micro",
       name: "50 Seats",
       badge: "Micro Library",
       desc: "Perfect for boutique reading rooms and small study centers.",
-      seats: "Up to 50 Seats",
       yearlyPrice: "799",
       monthlyPrice: "999",
       isPopular: false,
@@ -124,10 +129,10 @@ export const SaaSLandingPage: React.FC<SaaSLandingPageProps> = ({ notice }) => {
       ]
     },
     {
+      id: "standard",
       name: "100 Seats",
       badge: "Standard",
       desc: "Ideal for growing independent libraries and study halls.",
-      seats: "Up to 100 Seats",
       yearlyPrice: "999",
       monthlyPrice: "1,249",
       isPopular: false,
@@ -140,10 +145,10 @@ export const SaaSLandingPage: React.FC<SaaSLandingPageProps> = ({ notice }) => {
       ]
     },
     {
+      id: "growth",
       name: "200 Seats",
       badge: "Growth Pro",
       desc: "Designed for high-capacity study libraries and multi-shift centers.",
-      seats: "Up to 200 Seats",
       yearlyPrice: "1,599",
       monthlyPrice: "1,799",
       isPopular: true,
@@ -157,10 +162,10 @@ export const SaaSLandingPage: React.FC<SaaSLandingPageProps> = ({ notice }) => {
       ]
     },
     {
+      id: "enterprise",
       name: "Unlimited Seats",
       badge: "Enterprise",
       desc: "For library chains, coaching centers, and large-scale institutions.",
-      seats: "Unlimited Seats & Branches",
       yearlyPrice: "2,999",
       monthlyPrice: "3,599",
       isPopular: false,
@@ -174,6 +179,101 @@ export const SaaSLandingPage: React.FC<SaaSLandingPageProps> = ({ notice }) => {
       ]
     }
   ];
+
+  const [plans, setPlans] = useState<any[]>(defaultFilteredPlans);
+
+  useEffect(() => {
+    let active = true;
+    const loadPlans = async () => {
+      try {
+        const fetched = await getSubscriptionPlans();
+        if (active && fetched && fetched.length > 0) {
+          const filtered = fetched.filter(p => !p.isCustom && p.id !== 'custom' && p.isActive !== false);
+          
+          const mapped = filtered.map(p => {
+            const seatLimit = p.seatLimit;
+            let badge = "Micro Library";
+            let desc = p.description || "Perfect for boutique reading rooms and small study centers.";
+            let featuresList = p.features && p.features.length > 0 ? p.features : [
+              `Up to ${seatLimit} Active Students`,
+              "Branded Public Login URL (/s/slug)",
+              "QR Code Entry & Exit System",
+              "Automated Payment Reminders",
+              "Basic Attendance Reports"
+            ];
+            let isPopular = false;
+
+            if (seatLimit > 50 && seatLimit <= 100) {
+              badge = "Standard";
+              desc = p.description || "Ideal for growing independent libraries and study halls.";
+              featuresList = p.features && p.features.length > 0 ? p.features : [
+                `Up to ${seatLimit} Active Students`,
+                "Branded Public Login URL (/s/slug)",
+                "QR Code Entry & Exit System",
+                "WhatsApp & SMS Payment Reminders",
+                "Interactive Seat Layout Grid",
+                "Attendance & Overtime Alerts"
+              ];
+            } else if (seatLimit > 100 && seatLimit <= 200) {
+              badge = "Growth Pro";
+              desc = p.description || "Designed for high-capacity study libraries and multi-shift centers.";
+              featuresList = p.features && p.features.length > 0 ? p.features : [
+                `Up to ${seatLimit} Active Students`,
+                "Priority Customer Support",
+                "Advanced Revenue Analytics",
+                "WhatsApp Automated Reminders",
+                "Staff Access & Permission Control",
+                "Full Feature Access"
+              ];
+              isPopular = true;
+            } else if (seatLimit > 200) {
+              badge = "Enterprise";
+              desc = p.description || "For library chains, coaching centers, and large-scale institutions.";
+              featuresList = p.features && p.features.length > 0 ? p.features : [
+                `Up to ${seatLimit} Active Students`,
+                "All Growth Pro Features Included",
+                "Multi-Branch Central Dashboard",
+                "Dedicated Account Manager",
+                "Custom Branding & SLA Guarantee",
+                "Priority Customer Support"
+              ];
+            }
+
+            const monthlyVal = p.price;
+            const yearlyVal = Math.round(p.price * 0.8);
+
+            return {
+              id: p.id,
+              name: p.name || `${seatLimit} Seats`,
+              badge,
+              desc,
+              yearlyPrice: yearlyVal.toLocaleString('en-IN'),
+              monthlyPrice: monthlyVal.toLocaleString('en-IN'),
+              isPopular,
+              features: featuresList
+            };
+          });
+
+          // Sort plans by price
+          mapped.sort((a, b) => {
+            const priceA = parseFloat(a.monthlyPrice.replace(/,/g, ''));
+            const priceB = parseFloat(b.monthlyPrice.replace(/,/g, ''));
+            return priceA - priceB;
+          });
+
+          if (mapped.length > 0) {
+            setPlans(mapped);
+          }
+        }
+      } catch (err) {
+        console.error("Failed to load subscription plans from Firestore", err);
+      }
+    };
+    loadPlans();
+    return () => {
+      active = false;
+    };
+  }, []);
 
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900 font-sans antialiased selection:bg-blue-600 selection:text-white">
@@ -213,7 +313,21 @@ export const SaaSLandingPage: React.FC<SaaSLandingPageProps> = ({ notice }) => {
             <a href="#faq" className="hover:text-blue-600 transition-colors">FAQ</a>
           </nav>
 
-          <div className="flex items-center gap-3">
+          <div className="flex items-center gap-2 sm:gap-3">
+            <Button 
+              variant="ghost"
+              onClick={() => navigate('/student/login')}
+              className="text-xs font-bold h-9 px-3 text-slate-700 hover:text-blue-600 hover:bg-blue-50/80 rounded-xl"
+            >
+              Student Portal
+            </Button>
+            <Button 
+              variant="outline"
+              onClick={() => navigate('/admin/login')}
+              className="text-xs font-bold h-9 px-3.5 border-slate-300 text-slate-800 hover:bg-slate-100 rounded-xl"
+            >
+              Admin Login
+            </Button>
             <Button 
               onClick={() => navigate('/register', { state: { from: 'landing' } })}
               className="bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold h-9 px-4 rounded-xl shadow-md shadow-blue-600/20"
@@ -228,17 +342,17 @@ export const SaaSLandingPage: React.FC<SaaSLandingPageProps> = ({ notice }) => {
       <main className="relative z-10">
         {/* Hero Section */}
         <section className="pt-16 pb-20 md:pt-24 md:pb-28 px-4 sm:px-6 lg:px-8 max-w-7xl mx-auto text-center">
-          <div className="inline-flex items-center gap-2 px-4 py-1.5 rounded-full bg-blue-50 border border-blue-200 text-[10px] sm:text-xs font-bold text-blue-700 mb-8 shadow-xs">
-            <Sparkles className="w-3.5 h-3.5 text-blue-600 shrink-0" />
-            <span>Next-Gen Multi-Tenant Platform • 7-Day Risk-Free Trial</span>
+          <div className="inline-flex items-center gap-2 px-4.5 py-2 rounded-full bg-blue-50 border border-blue-200 text-xs sm:text-sm font-black text-blue-700 mb-8 shadow-xs">
+            <Sparkles className="w-4 h-4 text-blue-600 shrink-0" />
+            <span>🏆 #1 Digital Library Management Software & Study Centre Automation in India</span>
           </div>
 
           <h1 className="text-4xl sm:text-6xl lg:text-7xl font-black text-slate-900 tracking-tight leading-[1.1] max-w-5xl mx-auto">
-            Transform Your Library Operations into a <span className="bg-gradient-to-r from-blue-600 via-sky-600 to-indigo-600 bg-clip-text text-transparent">Seamless Digital OS</span>
+            India's #1 Digital Library Management Software & <span className="bg-gradient-to-r from-blue-600 via-sky-600 to-indigo-600 bg-clip-text text-transparent">Reading Room ERP</span>
           </h1>
 
-          <p className="mt-6 text-lg sm:text-xl text-slate-600 max-w-3xl mx-auto font-medium leading-relaxed">
-            Effortlessly manage seats, student attendance via QR code, subscription billing, multi-branch analytics, and custom library login links in one unified platform.
+          <p className="mt-6 text-lg sm:text-xl text-slate-600 max-w-4xl mx-auto font-medium leading-relaxed">
+            All-in-one <strong className="text-slate-800">Digital Library Software</strong> for study centres, reading rooms, and self-study libraries in India. Automate visual seat booking, contactless QR student attendance, shift timings (4H, 6H, 8H, 12H, 20H), WhatsApp monthly fee reminders, digital GST receipts, and multi-branch revenue reports effortlessly.
           </p>
 
           <div className="mt-10 flex flex-col sm:flex-row items-center justify-center gap-4 max-w-md mx-auto">
@@ -271,93 +385,416 @@ export const SaaSLandingPage: React.FC<SaaSLandingPageProps> = ({ notice }) => {
             </span>
           </div>
 
-          {/* Hero Vector Dashboard Illustration */}
-          <div className="mt-16 relative mx-auto max-w-5xl rounded-1xl border border-slate-200/90 bg-white p-3 sm:p-4 shadow-2xl shadow-blue-900/10 overflow-hidden">
-            <div className="rounded-xl border border-slate-200 bg-slate-50 p-6 text-left">
-              <div className="flex items-center justify-between gap-2 border-b border-slate-200 pb-4 mb-6 flex-wrap sm:flex-nowrap">
-                <div className="flex items-center gap-1.5 sm:gap-3 min-w-0">
-                  <div className="flex gap-1 shrink-0">
-                    <div className="w-2 sm:w-3 h-2 sm:h-3 rounded-full bg-red-400" />
-                    <div className="w-2 sm:w-3 h-2 sm:h-3 rounded-full bg-yellow-400" />
-                    <div className="w-2 sm:w-3 h-2 sm:h-3 rounded-full bg-green-400" />
+          {/* Hero High-Fidelity Interactive Dashboard Mockup */}
+          <div className="mt-16 mx-auto max-w-7xl px-4 text-left">
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
+              
+              {/* Left Side: Premium Feature Highlights */}
+              <div className="lg:col-span-3 space-y-4">
+                <div className="text-xs font-bold text-blue-600 uppercase tracking-widest mb-4">Core Capabilities</div>
+                
+                <div className="p-4 rounded-xl bg-white/60 border border-slate-200/50 hover:bg-white hover:shadow-md transition-all cursor-pointer group">
+                  <div className="flex items-start gap-3">
+                    <span className="flex h-2.5 w-2.5 rounded-full bg-emerald-500 mt-1.5 shadow-[0_0_10px_#10b981]"></span>
+                    <div>
+                      <h4 className="text-sm font-bold text-slate-900 group-hover:text-blue-600 transition-colors">Live Seat Availability</h4>
+                      <p className="text-xs text-slate-500 mt-0.5">Real-time occupancy tracking for every seat layout.</p>
+                    </div>
                   </div>
-                  <span className="text-[10px] sm:text-xs font-mono font-bold text-slate-500 truncate">libstack.app/s/coding</span>
                 </div>
-                <span className="px-1.5 sm:px-2.5 py-0.5 sm:py-1 rounded-md bg-emerald-100 text-emerald-800 text-[10px] sm:text-xs font-mono font-bold whitespace-nowrap shrink-0">
-                  ● System Operational
-                </span>
+
+                <div className="p-4 rounded-xl bg-white/60 border border-slate-200/50 hover:bg-white hover:shadow-md transition-all cursor-pointer group">
+                  <div className="flex items-start gap-3">
+                    <span className="flex h-2.5 w-2.5 rounded-full bg-violet-500 mt-1.5 shadow-[0_0_10px_#8b5cf6]"></span>
+                    <div>
+                      <h4 className="text-sm font-bold text-slate-900 group-hover:text-blue-600 transition-colors">Multi-Shift Allocation</h4>
+                      <p className="text-xs text-slate-500 mt-0.5">Seamlessly schedule seats across multiple shifts.</p>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="p-4 rounded-xl bg-white/60 border border-slate-200/50 hover:bg-white hover:shadow-md transition-all cursor-pointer group">
+                  <div className="flex items-start gap-3">
+                    <span className="flex h-2.5 w-2.5 rounded-full bg-blue-500 mt-1.5 shadow-[0_0_10px_#3b82f6]"></span>
+                    <div>
+                      <h4 className="text-sm font-bold text-slate-900 group-hover:text-blue-600 transition-colors">Dynamic Shift Timing</h4>
+                      <p className="text-xs text-slate-500 mt-0.5">Flexible slot mapping (Morning, Afternoon, Evening).</p>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="p-4 rounded-xl bg-white/60 border border-slate-200/50 hover:bg-white hover:shadow-md transition-all cursor-pointer group">
+                  <div className="flex items-start gap-3">
+                    <span className="flex h-2.5 w-2.5 rounded-full bg-sky-400 mt-1.5 shadow-[0_0_10px_#38bdf8]"></span>
+                    <div>
+                      <h4 className="text-sm font-bold text-slate-900 group-hover:text-blue-600 transition-colors">Full-Day Seat Control</h4>
+                      <p className="text-xs text-slate-500 mt-0.5">Manage full-day, partial, and custom duration slots.</p>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="p-4 rounded-xl bg-white/60 border border-slate-200/50 hover:bg-white hover:shadow-md transition-all cursor-pointer group">
+                  <div className="flex items-start gap-3">
+                    <span className="flex h-2.5 w-2.5 rounded-full bg-indigo-500 mt-1.5 shadow-[0_0_10px_#6366f1]"></span>
+                    <div>
+                      <h4 className="text-sm font-bold text-slate-900 group-hover:text-blue-600 transition-colors">One-Click Assignment</h4>
+                      <p className="text-xs text-slate-500 mt-0.5">Instantly allocate seats to students with a single click.</p>
+                    </div>
+                  </div>
+                </div>
               </div>
 
-              {/* Vector Mock Grid */}
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-                {/* Visual 1: QR Scan */}
-                <div className="p-4 rounded-xl bg-white border border-slate-200 shadow-xs">
-                  <div className="flex items-center gap-3 mb-3">
-                    <div className="p-2 rounded-lg bg-blue-50 text-blue-600">
-                      <QrCode className="w-5 h-5" />
-                    </div>
-                    <div>
-                      <h4 className="text-sm font-bold text-slate-900">Live Attendance</h4>
-                      <p className="text-xs text-slate-500">QR Check-in Activity</p>
-                    </div>
-                  </div>
-                  <div className="space-y-2 mt-4">
-                    <div className="flex items-center justify-between text-xs p-2 rounded-lg bg-slate-50 border border-slate-200">
-                      <span className="font-semibold text-slate-800">Rahul Sharma (Seat A-12)</span>
-                      <span className="text-blue-600 font-mono text-[11px] font-bold">09:15 AM</span>
-                    </div>
-                    <div className="flex items-center justify-between text-xs p-2 rounded-lg bg-slate-50 border border-slate-200">
-                      <span className="font-semibold text-slate-800">Priya Patel (Seat B-04)</span>
-                      <span className="text-blue-600 font-mono text-[11px] font-bold">09:18 AM</span>
-                    </div>
-                  </div>
-                </div>
-
-                {/* Visual 2: Seat Plan */}
-                <div className="p-4 rounded-xl bg-white border border-slate-200 shadow-xs">
-                  <div className="flex items-center gap-3 mb-3">
-                    <div className="p-2 rounded-lg bg-indigo-50 text-indigo-600">
-                      <Armchair className="w-5 h-5" />
-                    </div>
-                    <div>
-                      <h4 className="text-sm font-bold text-slate-900">Seat Matrix</h4>
-                      <p className="text-xs text-slate-500">88% Occupied Today</p>
-                    </div>
-                  </div>
-                  <div className="grid grid-cols-5 gap-1.5 mt-4">
-                    {Array.from({ length: 15 }).map((_, i) => (
-                      <div 
-                        key={i} 
-                        className={`h-7 rounded-md flex items-center justify-center text-[10px] font-bold border ${
-                          i % 4 === 0 
-                            ? 'bg-slate-100 border-slate-200 text-slate-400' 
-                            : 'bg-blue-50 border-blue-200 text-blue-700 font-mono'
-                        }`}
-                      >
-                        S{i + 1}
+              {/* Center & Right Combined: Interactive App Frame */}
+              <div className="lg:col-span-9 space-y-6">
+                
+                {/* Simulated Web Application Wrapper */}
+                <div className="relative rounded-2xl border border-slate-200 bg-slate-50 p-3 sm:p-5 shadow-2xl shadow-slate-900/10 overflow-hidden bg-gradient-to-b from-slate-50 to-slate-100">
+                  
+                  {/* Browser Window Header */}
+                  <div className="flex items-center justify-between gap-4 border-b border-slate-200/80 pb-3 mb-4">
+                    <div className="flex items-center gap-2">
+                      <div className="flex gap-1.5">
+                        <div className="w-3 h-3 rounded-full bg-red-400/90" />
+                        <div className="w-3 h-3 rounded-full bg-yellow-400/90" />
+                        <div className="w-3 h-3 rounded-full bg-green-400/90" />
                       </div>
-                    ))}
+                      <div className="h-6 px-3 bg-white border border-slate-200 rounded-md text-[10px] font-mono text-slate-400 flex items-center min-w-[120px] sm:min-w-[180px] truncate shadow-xs">
+                        libstack.app/admin/dashboard
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-1.5">
+                      <span className="h-2 w-2 rounded-full bg-emerald-500 animate-pulse" />
+                      <span className="text-[10px] font-bold text-slate-500 uppercase tracking-wider">Live Library OS Demo</span>
+                    </div>
+                  </div>
+
+                  {/* App Layout */}
+                  <div className="grid grid-cols-1 md:grid-cols-12 gap-4">
+                    
+                    {/* Mock Sidebar */}
+                    <div className="md:col-span-3 bg-white rounded-xl border border-slate-200/80 p-3 space-y-1.5 hidden md:block">
+                      <div className="flex items-center gap-2 px-2.5 py-1.5 rounded-lg bg-blue-50 text-blue-600 font-bold text-xs">
+                        <Building2 className="w-4 h-4 shrink-0" />
+                        <span>Overview</span>
+                      </div>
+                      <div className="flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-slate-600 hover:bg-slate-50 font-semibold text-xs cursor-pointer transition-all">
+                        <Users className="w-4 h-4 shrink-0" />
+                        <span>Students</span>
+                      </div>
+                      <div className="flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-slate-600 hover:bg-slate-50 font-semibold text-xs cursor-pointer transition-all">
+                        <Armchair className="w-4 h-4 shrink-0" />
+                        <span>Seats & Layout</span>
+                      </div>
+                      <div className="flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-slate-600 hover:bg-slate-50 font-semibold text-xs cursor-pointer transition-all">
+                        <Clock className="w-4 h-4 shrink-0" />
+                        <span>Attendance</span>
+                      </div>
+                      <div className="flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-slate-600 hover:bg-slate-50 font-semibold text-xs cursor-pointer transition-all">
+                        <Receipt className="w-4 h-4 shrink-0" />
+                        <span>Payments</span>
+                      </div>
+                    </div>
+
+                    {/* Mock Main Dashboard Content */}
+                    <div className="md:col-span-9 space-y-4">
+                      
+                      {/* Dashboard Top Header */}
+                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-white p-3.5 rounded-xl border border-slate-200/80 shadow-xs">
+                        <div>
+                          <h3 className="text-base font-black text-slate-900">Seats Plan Layout</h3>
+                          <p className="text-[11px] text-slate-500">Manage real-time study slots, seat categories, and occupancy rates.</p>
+                        </div>
+                        <div className="flex items-center gap-2">
+                          <span className="text-[10px] bg-slate-100 border border-slate-200 font-bold px-2 py-1 rounded text-slate-600">All Floors</span>
+                          <span className="text-[10px] bg-blue-50 border border-blue-100 font-bold px-2 py-1 rounded text-blue-600">All Shifts</span>
+                        </div>
+                      </div>
+
+                      {/* Mock Core Metrics */}
+                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                        <div className="bg-white p-2.5 rounded-xl border border-slate-200/80 shadow-xs">
+                          <span className="block text-[9px] font-bold text-slate-400 uppercase">Total Seats</span>
+                          <span className="text-lg font-black text-slate-800">80</span>
+                        </div>
+                        <div className="bg-white p-2.5 rounded-xl border border-slate-200/80 shadow-xs">
+                          <span className="block text-[9px] font-bold text-slate-400 uppercase">Occupied Slots</span>
+                          <span className="text-lg font-black text-blue-600">31</span>
+                        </div>
+                        <div className="bg-white p-2.5 rounded-xl border border-slate-200/80 shadow-xs">
+                          <span className="block text-[9px] font-bold text-slate-400 uppercase">Available</span>
+                          <span className="text-lg font-black text-emerald-600">49</span>
+                        </div>
+                        <div className="bg-white p-2.5 rounded-xl border border-slate-200/80 shadow-xs">
+                          <span className="block text-[9px] font-bold text-slate-400 uppercase">Deactivated</span>
+                          <span className="text-lg font-black text-slate-400">0</span>
+                        </div>
+                      </div>
+
+                      {/* Interactive Section: Seats Grid + Detail Overlay */}
+                      <div className="grid grid-cols-1 md:grid-cols-12 gap-4">
+                        
+                        {/* Interactive Grid (Left in Inner layout) */}
+                        <div className="md:col-span-7 bg-white p-3 rounded-xl border border-slate-200/80 shadow-xs space-y-3">
+                          <div className="flex items-center justify-between text-[10px] font-bold border-b border-slate-100 pb-2">
+                            <span className="text-slate-600">Live Seat Matrix (Floor 1)</span>
+                            <div className="flex gap-2">
+                              <span className="flex items-center gap-1"><span className="w-1.5 h-1.5 rounded-full bg-emerald-500" /> Avail</span>
+                              <span className="flex items-center gap-1"><span className="w-1.5 h-1.5 rounded-full bg-blue-500" /> Occu</span>
+                              <span className="flex items-center gap-1"><span className="w-1.5 h-1.5 rounded-full bg-amber-500" /> Expire</span>
+                            </div>
+                          </div>
+
+                          <div className="grid grid-cols-4 sm:grid-cols-6 gap-1.5">
+                            {[
+                              { id: "F-1", type: "Regular", status: "avail" },
+                              { id: "F-10", type: "Premium", status: "occu" },
+                              { id: "F-11", type: "Regular", status: "avail" },
+                              { id: "F-12", type: "Regular", status: "occu" },
+                              { id: "F-13", type: "Regular", status: "avail" },
+                              { id: "F-14", type: "Regular", status: "avail" },
+                              { id: "F-15", type: "Premium", status: "expire" },
+                              { id: "F-16", type: "Regular", status: "active-detail" },
+                              { id: "F-17", type: "Regular", status: "occu" },
+                              { id: "F-18", type: "Regular", status: "avail" },
+                              { id: "G-1", type: "Regular", status: "avail" },
+                              { id: "G-15", type: "Premium", status: "occu" },
+                            ].map((seat, sIdx) => {
+                              let bgClass = "bg-emerald-50 border-emerald-100 text-emerald-700 hover:bg-emerald-100";
+                              if (seat.status === "occu") {
+                                bgClass = "bg-blue-50 border-blue-100 text-blue-700 hover:bg-blue-100";
+                              } else if (seat.status === "expire") {
+                                bgClass = "bg-amber-50 border-amber-100 text-amber-700 hover:bg-amber-100 animate-pulse";
+                              } else if (seat.status === "active-detail") {
+                                bgClass = "bg-blue-600 border-blue-600 text-white shadow-md shadow-blue-500/20 scale-105 ring-2 ring-blue-600/10";
+                              }
+
+                              return (
+                                <div 
+                                  key={sIdx} 
+                                  className={`p-2 rounded-lg border text-center transition-all cursor-pointer ${bgClass}`}
+                                >
+                                  <div className="text-[10px] font-black">{seat.id}</div>
+                                  <div className="text-[7px] uppercase tracking-wide opacity-80 mt-0.5">{seat.type}</div>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        </div>
+
+                        {/* Seat Details Popover Panel (Right in Inner layout) */}
+                        <div className="md:col-span-5 bg-white p-3.5 rounded-xl border-2 border-blue-500 shadow-lg relative flex flex-col justify-between">
+                          <div>
+                            <div className="flex items-center justify-between border-b border-slate-100 pb-2 mb-3">
+                              <h4 className="text-xs font-black text-slate-900 flex items-center gap-1.5">
+                                <span className="h-1.5 w-1.5 rounded-full bg-blue-600 shadow-sm" /> Seat #F-16
+                              </h4>
+                              <span className="text-[8px] uppercase tracking-widest font-bold px-2 py-0.5 rounded bg-blue-100 text-blue-700">active</span>
+                            </div>
+
+                            <div className="space-y-2 text-[11px] text-slate-600">
+                              <div>
+                                <span className="text-slate-400 block text-[9px] uppercase font-bold">Assigned Student</span>
+                                <span className="font-bold text-slate-800 text-xs">Priya Sharma</span>
+                              </div>
+                              <div>
+                                <span className="text-slate-400 block text-[9px] uppercase font-bold">Phone Number</span>
+                                <span className="font-semibold text-slate-800">+91 98765 43217</span>
+                              </div>
+                              <div>
+                                <span className="text-slate-400 block text-[9px] uppercase font-bold">Shift Timings</span>
+                                <div className="flex items-center gap-1 mt-1">
+                                  <span className="px-1.5 py-0.5 bg-emerald-50 text-emerald-700 border border-emerald-100 text-[8px] font-bold rounded">Morning</span>
+                                  <span className="text-slate-300">|</span>
+                                  <span className="text-[9px] font-mono text-slate-500">06:00 - 14:00</span>
+                                </div>
+                              </div>
+                            </div>
+                          </div>
+
+                          <div className="grid grid-cols-2 gap-2 mt-4 pt-3 border-t border-slate-100">
+                            <Button size="sm" className="h-7 text-[10px] font-bold bg-emerald-600 hover:bg-emerald-700 text-white rounded-md flex items-center justify-center gap-1 shadow-sm">
+                              WhatsApp
+                            </Button>
+                            <Button size="sm" variant="outline" className="h-7 text-[10px] font-bold border-red-200 hover:bg-red-50 hover:text-red-700 text-red-600 rounded-md">
+                              Vacate
+                            </Button>
+                          </div>
+                        </div>
+
+                      </div>
+
+                    </div>
+                  </div>
+
+                  {/* Mock Stats Cards Row with elegant mini Sparklines */}
+                  <div className="grid grid-cols-1 sm:grid-cols-4 gap-4 mt-4">
+                    
+                    <div className="bg-white p-3.5 rounded-xl border border-slate-200/80 shadow-xs flex items-center justify-between gap-2">
+                      <div>
+                        <span className="text-[9px] font-bold text-slate-400 block uppercase">Seats Available</span>
+                        <div className="flex items-baseline gap-1 mt-0.5">
+                          <span className="text-base font-black text-slate-800">49</span>
+                          <span className="text-[9px] font-semibold text-emerald-600">61.25%</span>
+                        </div>
+                      </div>
+                      <div className="w-12 h-6 flex items-end">
+                        <svg className="w-full h-full text-emerald-500 opacity-60" viewBox="0 0 50 20" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
+                          <path d="M0,15 L10,12 L20,16 L30,10 L40,12 L50,5" />
+                        </svg>
+                      </div>
+                    </div>
+
+                    <div className="bg-white p-3.5 rounded-xl border border-slate-200/80 shadow-xs flex items-center justify-between gap-2">
+                      <div>
+                        <span className="text-[9px] font-bold text-slate-400 block uppercase">Occupied Seats</span>
+                        <div className="flex items-baseline gap-1 mt-0.5">
+                          <span className="text-base font-black text-slate-800">31</span>
+                          <span className="text-[9px] font-semibold text-blue-600">38.75%</span>
+                        </div>
+                      </div>
+                      <div className="w-12 h-6 flex items-end">
+                        <svg className="w-full h-full text-blue-500 opacity-60" viewBox="0 0 50 20" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
+                          <path d="M0,18 L10,14 L20,10 L30,12 L40,8 L50,2" />
+                        </svg>
+                      </div>
+                    </div>
+
+                    <div className="bg-white p-3.5 rounded-xl border border-slate-200/80 shadow-xs flex items-center justify-between gap-2">
+                      <div>
+                        <span className="text-[9px] font-bold text-slate-400 block uppercase">Expiring Soon</span>
+                        <div className="flex items-baseline gap-1 mt-0.5">
+                          <span className="text-base font-black text-amber-600">4</span>
+                          <span className="text-[9px] font-semibold text-amber-500">Next 7 days</span>
+                        </div>
+                      </div>
+                      <div className="w-12 h-6 flex items-end">
+                        <svg className="w-full h-full text-amber-500 opacity-60" viewBox="0 0 50 20" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
+                          <path d="M0,15 L10,14 L20,12 L30,15 L40,10 L50,11" />
+                        </svg>
+                      </div>
+                    </div>
+
+                    <div className="bg-gradient-to-tr from-violet-600 to-indigo-700 p-3.5 rounded-xl text-white shadow-md flex items-center justify-between gap-2">
+                      <div>
+                        <span className="text-[9px] font-bold text-white/75 block uppercase">Optimization</span>
+                        <span className="text-[11px] font-bold block mt-0.5">6 Reallocations</span>
+                        <span className="text-[8px] bg-white/20 text-white px-1 py-0.5 rounded font-bold block mt-1 w-max">AI Smart Suggest</span>
+                      </div>
+                      <Button size="sm" className="h-6 text-[8px] font-bold bg-white text-indigo-700 hover:bg-slate-100 rounded shadow-xs px-2 py-0">
+                        Optimize
+                      </Button>
+                    </div>
+
+                  </div>
+
+                </div>
+
+                {/* Right Bottom Features: Secondary Cards Row */}
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                  <div className="p-4 bg-white/75 border border-slate-200/50 rounded-xl hover:bg-white transition-all shadow-xs">
+                    <h5 className="text-xs font-black text-slate-900 flex items-center gap-1.5">
+                      <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" /> WhatsApp Reminders
+                    </h5>
+                    <p className="text-[11px] text-slate-500 mt-1 leading-relaxed">
+                      Instant single-click messages for pending fee collections, renewals, and slot allocations directly from student listings.
+                    </p>
+                  </div>
+                  <div className="p-4 bg-white/75 border border-slate-200/50 rounded-xl hover:bg-white transition-all shadow-xs">
+                    <h5 className="text-xs font-black text-slate-900 flex items-center gap-1.5">
+                      <span className="h-1.5 w-1.5 rounded-full bg-amber-500" /> Expiry Notification Engine
+                    </h5>
+                    <p className="text-[11px] text-slate-500 mt-1 leading-relaxed">
+                      Automatic visual indicator highlights whenever a student's active plan subscription is near its expiry date.
+                    </p>
+                  </div>
+                  <div className="p-4 bg-white/75 border border-slate-200/50 rounded-xl hover:bg-white transition-all shadow-xs">
+                    <h5 className="text-xs font-black text-slate-900 flex items-center gap-1.5">
+                      <span className="h-1.5 w-1.5 rounded-full bg-blue-500" /> Dynamic Seating Sorter
+                    </h5>
+                    <p className="text-[11px] text-slate-500 mt-1 leading-relaxed">
+                      Sort and filter layout views based on student login states, seat status codes, floors, and customized category configurations.
+                    </p>
                   </div>
                 </div>
 
-                {/* Visual 3: Revenue */}
-                <div className="p-4 rounded-xl bg-white border border-slate-200 shadow-xs">
-                  <div className="flex items-center gap-3 mb-3">
-                    <div className="p-2 rounded-lg bg-emerald-50 text-emerald-600">
-                      <TrendingUp className="w-5 h-5" />
-                    </div>
-                    <div>
-                      <h4 className="text-sm font-bold text-slate-900">Revenue Growth</h4>
-                      <p className="text-xs text-slate-500">Monthly Performance</p>
-                    </div>
-                  </div>
-                  <div className="mt-4 text-2xl font-black text-slate-900">
-                    ₹1,48,500 <span className="text-xs font-bold text-emerald-600 ml-1">+24.8%</span>
-                  </div>
-                  <div className="w-full bg-slate-100 h-2 rounded-full mt-3 overflow-hidden">
-                    <div className="bg-gradient-to-r from-blue-600 to-emerald-500 h-full w-[82%]" />
-                  </div>
+              </div>
+
+            </div>
+          </div>
+        </section>
+
+        {/* Organic SEO Passive Content Section */}
+        <section className="py-20 bg-slate-900 text-white border-y border-slate-800 relative overflow-hidden">
+          <div className="absolute top-0 right-0 w-96 h-96 bg-blue-600/10 rounded-full blur-3xl pointer-events-none" />
+          <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 relative z-10">
+            <div className="text-center max-w-3xl mx-auto mb-16">
+              <span className="text-xs font-black text-blue-400 uppercase tracking-widest bg-blue-950/80 border border-blue-800/80 px-3.5 py-1.5 rounded-full inline-block mb-3">
+                Organic SEO & Digital Library ERP
+              </span>
+              <h2 className="text-3xl sm:text-5xl font-black text-white tracking-tight">
+                India's #1 Digital Library Management Software & Study Centre Automation
+              </h2>
+              <p className="text-slate-300 mt-4 text-base leading-relaxed">
+                Empowering 1000+ modern study centers, reading halls, and self-study libraries with end-to-end cloud ERP automation.
+              </p>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-8">
+              <div className="bg-slate-800/80 border border-slate-700/80 p-6 rounded-2xl space-y-3">
+                <div className="w-10 h-10 rounded-xl bg-blue-500/20 text-blue-400 flex items-center justify-center font-bold">
+                  01
                 </div>
+                <h3 className="text-lg font-black text-white">Smart Visual Seat Allocation Software</h3>
+                <p className="text-slate-300 text-sm leading-relaxed">
+                  Eliminate double-booking with interactive floorplan seat matrixes. Assign students to 4H, 6H, 8H, 12H, and 20H shifts with live vacancy tracking and automated inspector tools.
+                </p>
+                <div className="pt-2 flex flex-wrap gap-1.5">
+                  <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-slate-700 text-blue-300">Seat Booking ERP</span>
+                  <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-slate-700 text-blue-300">Shift Matrix</span>
+                </div>
+              </div>
+
+              <div className="bg-slate-800/80 border border-slate-700/80 p-6 rounded-2xl space-y-3">
+                <div className="w-10 h-10 rounded-xl bg-emerald-500/20 text-emerald-400 flex items-center justify-center font-bold">
+                  02
+                </div>
+                <h3 className="text-lg font-black text-white">Contactless QR Student Attendance</h3>
+                <p className="text-slate-300 text-sm leading-relaxed">
+                  Students scan a dedicated front-desk QR code upon entering. Instantly record check-in/check-out timestamps, log study hours, and monitor live attendance logs on admin screens.
+                </p>
+                <div className="pt-2 flex flex-wrap gap-1.5">
+                  <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-slate-700 text-emerald-300">QR Check-in</span>
+                  <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-slate-700 text-emerald-300">Attendance Log</span>
+                </div>
+              </div>
+
+              <div className="bg-slate-800/80 border border-slate-700/80 p-6 rounded-2xl space-y-3">
+                <div className="w-10 h-10 rounded-xl bg-purple-500/20 text-purple-400 flex items-center justify-center font-bold">
+                  03
+                </div>
+                <h3 className="text-lg font-black text-white">Automated WhatsApp Fee Reminders & GST Receipts</h3>
+                <p className="text-slate-300 text-sm leading-relaxed">
+                  Send automated WhatsApp alerts for upcoming membership renewals and overdue balances. Generate professional digital GST receipts with single-click PDF downloads.
+                </p>
+                <div className="pt-2 flex flex-wrap gap-1.5">
+                  <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-slate-700 text-purple-300">WhatsApp Dues</span>
+                  <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-slate-700 text-purple-300">Digital Billing</span>
+                </div>
+              </div>
+            </div>
+
+            {/* Keyword Banner Footer for Organic SEO */}
+            <div className="mt-12 bg-slate-800/50 border border-slate-700/60 p-6 rounded-2xl text-center space-y-3">
+              <h4 className="text-xs font-black uppercase tracking-wider text-slate-400">Pan-India Study Centre Software Coverage</h4>
+              <p className="text-xs text-slate-300 font-medium max-w-4xl mx-auto leading-relaxed">
+                Trusted digital library software used in Delhi NCR, Kota (Rajasthan), Patna (Bihar), Jaipur, Lucknow, Kanpur, Indore, Pune, Hyderabad, Varanasi, Ranchi, Ahmedabad, Chandigarh, Bhopal, and across libraries in India.
+              </p>
+              <div className="flex flex-wrap items-center justify-center gap-2 pt-2 text-[11px] font-bold text-blue-400">
+                <span>#1 Digital Library Software</span> • 
+                <span>Reading Room Management Software</span> • 
+                <span>Library ERP India</span> • 
+                <span>Study Hall Seat Booking</span> • 
+                <span>Library Attendance App</span>
               </div>
             </div>
           </div>
@@ -484,7 +921,7 @@ export const SaaSLandingPage: React.FC<SaaSLandingPageProps> = ({ notice }) => {
 
             {/* 4 Pricing Tiers */}
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6 max-w-7xl mx-auto">
-              {pricingPlans.map((plan, idx) => (
+              {plans.map((plan, idx) => (
                 <Card 
                   key={idx} 
                   className={`p-6 flex flex-col justify-between transition-all duration-200 relative !overflow-visible ${
@@ -518,7 +955,7 @@ export const SaaSLandingPage: React.FC<SaaSLandingPageProps> = ({ notice }) => {
                     </div>
 
                     <ul className="space-y-2.5 text-xs text-slate-700 mb-6">
-                      {plan.features.map((feat, fIdx) => (
+                      {plan.features.map((feat: string, fIdx: number) => (
                         <li key={fIdx} className="flex items-center gap-2">
                           <Check className="w-4 h-4 text-blue-600 shrink-0" />
                           <span>{feat}</span>

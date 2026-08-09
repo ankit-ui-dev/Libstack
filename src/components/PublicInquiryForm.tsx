@@ -5,14 +5,15 @@ import { doc, getDoc, collection, addDoc, serverTimestamp } from 'firebase/fires
 import { Library } from '../types';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from './ui/card';
 import { Button } from './ui/button';
-import { toast } from 'sonner';
-import { Building2, Send, CheckCircle2, Phone } from 'lucide-react';
+import { toast } from './ui/sonner';
+import { Building2, Send, CheckCircle2, Phone, Loader2 } from 'lucide-react';
 import { validatePhone, validateEmail, getContrastColor } from '../lib/utils';
 import { FormSelectInput, FormTextInput, FormEmailInput, FormPhoneInput } from './forms';
 
 export function PublicInquiryForm() {
   const { libraryId } = useParams();
   const [library, setLibrary] = useState<Library | null>(null);
+  const [loadingLibrary, setLoadingLibrary] = useState(true);
   const [formData, setFormData] = useState({ name: '', phone: '', email: '', source: 'online' });
   const [submitted, setSubmitted] = useState(false);
   const [loading, setLoading] = useState(false);
@@ -20,14 +21,38 @@ export function PublicInquiryForm() {
 
   useEffect(() => {
     const fetchLibrary = async () => {
+      if (!libraryId) {
+        setLoadingLibrary(false);
+        return;
+      }
+      setLoadingLibrary(true);
       try {
-        if (!libraryId) return;
+        let libData: Library | null = null;
+        
+        // 1. Try fetching via Firestore doc ID directly
         const snap = await getDoc(doc(db, 'libraries', libraryId));
         if (snap.exists()) {
-          setLibrary({ id: snap.id, ...snap.data() } as Library);
+          libData = { id: snap.id, ...snap.data() } as Library;
+        } else {
+          // 2. Fallback to API resolver by slug/code
+          try {
+            const resp = await fetch(`/api/libraries/resolve/${libraryId}`);
+            if (resp.ok) {
+              libData = await resp.json();
+            }
+          } catch (e) {
+            console.warn("Resolve fetch failed:", e);
+          }
+        }
+
+        if (libData) {
+          setLibrary(libData);
+          document.title = `${libData.name} - Inquiry Form`;
         }
       } catch (err) {
         console.error("fetchLibrary error:", err);
+      } finally {
+        setLoadingLibrary(false);
       }
     };
     fetchLibrary();
@@ -62,7 +87,7 @@ export function PublicInquiryForm() {
     try {
       const inquiryRef = await addDoc(collection(db, 'inquiries'), {
         ...formData,
-        libraryId: libraryId,
+        libraryId: library?.id || libraryId,
         createdAt: serverTimestamp(),
         status: 'pending'
       });
@@ -72,7 +97,7 @@ export function PublicInquiryForm() {
         if (library?.ownerUid) {
           await addDoc(collection(db, 'notifications'), {
             user_uid: library.ownerUid,
-            title: '📞 New Inquiry Received',
+            title: 'New Inquiry Received',
             message: `${formData.name} submitted a new inquiry for ${library.name}.`,
             type: 'inquiry',
             targetId: inquiryRef.id,
@@ -95,6 +120,37 @@ export function PublicInquiryForm() {
     }
   };
 
+  // Loading Splash Screen while fetching library branding
+  if (loadingLibrary) {
+    return (
+      <div className="min-h-screen bg-slate-50 flex flex-col items-center justify-center p-4">
+        <div className="flex flex-col items-center gap-3">
+          <Loader2 className="h-10 w-10 animate-spin text-slate-400" />
+          <p className="text-sm font-semibold text-slate-500">Loading inquiry form...</p>
+        </div>
+      </div>
+    );
+  }
+
+  // Not Found Screen if library invalid
+  if (!library) {
+    return (
+      <div className="min-h-screen bg-slate-50 flex items-center justify-center p-4">
+        <Card className="w-full max-w-md border-none shadow-2xl text-center p-8">
+          <div className="mx-auto w-16 h-16 bg-amber-100 text-amber-600 rounded-full flex items-center justify-center mb-4">
+            <Building2 className="h-8 w-8" />
+          </div>
+          <CardTitle className="text-xl font-bold text-slate-800 mb-2">Library Not Found</CardTitle>
+          <CardDescription className="text-sm text-slate-600">
+            We could not locate the requested library. Please verify the inquiry link provided by your library.
+          </CardDescription>
+        </Card>
+      </div>
+    );
+  }
+
+  const primaryColor = library.branding?.primaryColor || '#2563eb';
+
   if (submitted) {
     return (
       <div className="min-h-screen bg-slate-50 flex items-center justify-center p-4">
@@ -104,7 +160,7 @@ export function PublicInquiryForm() {
           </div>
           <CardTitle className="text-2xl font-bold mb-2">Thank You!</CardTitle>
           <CardDescription className="text-base">
-            Your inquiry has been received. Our team will contact you shortly.
+            Your inquiry for {library.name} has been received. Our team will contact you shortly.
           </CardDescription>
           <Button 
             className="mt-8 w-full rounded-xl font-bold" 
@@ -121,26 +177,26 @@ export function PublicInquiryForm() {
   return (
     <div className="min-h-screen bg-slate-50 flex items-center justify-center p-4">
       <Card className="w-full max-w-md border-none shadow-2xl overflow-hidden">
-        <div className="h-2 bg-primary" style={{ backgroundColor: library?.branding?.enableCustomTheme ? library.branding.primaryColor : undefined }} />
+        <div className="h-2" style={{ backgroundColor: primaryColor }} />
         <CardHeader className="space-y-1 pb-6 text-center">
-          {library?.branding?.logoUrl ? (
+          {library.branding?.logoUrl ? (
             <div className="flex justify-center mb-4">
               <img src={library.branding.logoUrl} alt={library.name} className="h-16 w-16 object-contain" />
             </div>
           ) : (
-            <div className="mx-auto w-16 h-16 bg-primary/10 rounded-2xl flex items-center justify-center mb-4">
-              <Building2 className="h-8 w-8 text-primary" style={{ color: library?.branding?.enableCustomTheme ? library.branding.primaryColor : undefined }} />
+            <div className="mx-auto w-16 h-16 rounded-2xl flex items-center justify-center mb-4" style={{ backgroundColor: `${primaryColor}15` }}>
+              <Building2 className="h-8 w-8" style={{ color: primaryColor }} />
             </div>
           )}
           <CardTitle className="text-2xl font-extrabold tracking-tight">
-            {library?.name || 'Join Our Library'}
+            {library.name}
           </CardTitle>
           <CardDescription className="text-sm pt-1">
             Fill out the form below and we'll get back to you with seat availability and plans.
           </CardDescription>
-          {library?.ownerPhone && (
+          {library.ownerPhone && (
             <div className="mt-4 inline-flex items-center gap-2 bg-slate-100 px-4 py-1.5 rounded-full text-xs font-bold text-slate-600">
-              <Phone className="h-3 w-3 text-primary" /> Call us: {library.ownerPhone}
+              <Phone className="h-3 w-3" style={{ color: primaryColor }} /> Call us: {library.ownerPhone}
             </div>
           )}
         </CardHeader>
@@ -194,8 +250,8 @@ export function PublicInquiryForm() {
               type="submit" 
               className="w-full rounded-xl h-11 font-bold mt-2 shadow-lg"
               style={{ 
-                backgroundColor: library?.branding?.enableCustomTheme ? library.branding.primaryColor : undefined,
-                color: library?.branding?.enableCustomTheme ? getContrastColor(library.branding.primaryColor) : undefined
+                backgroundColor: primaryColor,
+                color: getContrastColor(primaryColor)
               }}
               disabled={loading}
             >

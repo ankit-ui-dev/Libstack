@@ -6,8 +6,6 @@
 import React, { useState, useEffect, useContext, useMemo } from 'react';
 import { BrowserRouter, Routes, Route, Navigate, useNavigate, useLocation, useParams } from 'react-router-dom';
 import { auth, db } from './lib/firebase';
-import { PWAInstallPrompt } from './components/PWAInstallPrompt';
-import { applyPWABranding, LIBSTACK_BRANDING, PWABrandingConfig, recordPWAPageView, checkIsPWAInstalled } from './services/pwaService';
 import { onAuthStateChanged, signInWithPopup, GoogleAuthProvider, signOut, signInWithEmailAndPassword, createUserWithEmailAndPassword, sendPasswordResetEmail, RecaptchaVerifier, signInWithPhoneNumber, updatePassword, PhoneAuthProvider, linkWithCredential, EmailAuthProvider, signInWithCustomToken, signInWithCredential } from 'firebase/auth';
 import { doc, getDoc, setDoc, updateDoc, getDocs, query, where, orderBy, onSnapshot, collection, addDoc, serverTimestamp, deleteField, deleteDoc, increment, limit as firestoreLimit } from 'firebase/firestore';
 import { motion, AnimatePresence } from 'motion/react';
@@ -21,15 +19,14 @@ import { Input } from './components/ui/input';
 import { Label } from './components/ui/label';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from './components/ui/select';
 import { Badge } from './components/ui/badge';
-import { Toaster } from './components/ui/sonner';
-import { toast } from 'sonner';
+import { Toaster, toast } from './components/ui/sonner';
 import { LibraryAdminDashboard } from './components/LibraryAdminDashboard';
 import { SuperAdminDashboard } from './components/SuperAdminDashboard';
-import InvitationPage from './components/InvitationPage';
 import { StudentDashboard } from './components/StudentDashboard';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { PublicInquiryForm } from './components/PublicInquiryForm';
 import { SaaSLandingPage } from './components/SaaSLandingPage';
+import { StudentPortalPage } from './components/StudentPortalPage';
 import { MobileTopBar } from './components/layout/MobileTopBar';
 import { BottomNav } from './components/layout/BottomNav';
 import { AppSidebar } from './components/AppSidebar';
@@ -42,7 +39,7 @@ import { OfflineDetector } from './components/OfflineDetector';
 import { SkeletonDashboard } from './components/ui/skeletons';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from './components/ui/dialog';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from './components/ui/tabs';
-import { Loader2, LogOut, Library as LibraryIcon, LayoutDashboard, Users, Armchair, CreditCard, CalendarCheck, Settings, Mail, Lock, User, HelpCircle, CheckCircle2, XCircle, Clock, Menu, Bell, X, Shield, Crown, Terminal, Check, Trash2, Phone, ShieldCheck, QrCode, AlertCircle, Eye as EyeIcon, Download, Smartphone, Share, Plus } from 'lucide-react';
+import { Loader2, LogOut, Library as LibraryIcon, LayoutDashboard, Users, Armchair, CreditCard, CalendarCheck, Settings, Mail, Lock, User, HelpCircle, CheckCircle2, XCircle, Clock, Menu, Bell, X, Shield, Crown, Terminal, Check, Trash2, Phone, ShieldCheck, QrCode, AlertCircle, Eye as EyeIcon, Download, Smartphone, Share, Plus, Sparkles } from 'lucide-react';
 import { QRCodeSVG } from 'qrcode.react';
 
 function ProtectedRoute({ user, role, children }: { user: UserProfile | null, role?: UserRole | 'any', children: React.ReactNode }) {
@@ -116,17 +113,8 @@ function LibraryLoginPage({ type }: { type: 'admin' | 'student' }) {
         console.log(`[DEBUG] Resolve data:`, data);
         if (data) {
           setLibrary(data);
-          if (data.branding) {
-            applyPWABranding({
-              appName: data.name,
-              shortName: data.code || data.name.substring(0, 10),
-              logoUrl: data.branding.logoUrl,
-              primaryColor: data.branding.primaryColor || '#2563eb',
-              backgroundColor: data.branding.backgroundColor || '#f8fafc',
-              themeColor: data.branding.themeColor || data.branding.primaryColor || '#2563eb',
-              description: data.description,
-              isStudent: true
-            });
+          if (data.name) {
+            document.title = `${data.name} - Library Portal`;
           }
         } else {
              setError("Library data not found in cache.");
@@ -143,11 +131,8 @@ function LibraryLoginPage({ type }: { type: 'admin' | 'student' }) {
   }, [identifier]);
 
   useEffect(() => {
-    if (!library && type !== 'student') {
-        applyPWABranding(LIBSTACK_BRANDING);
-    }
     resolve();
-  }, [resolve, type]);
+  }, [resolve]);
 
   if (loading) {
     return (
@@ -274,7 +259,6 @@ function LoginPage({ type, library }: { type: 'admin' | 'student' | 'platform', 
     if (!phoneNumber || phoneNumber.length < 10) {
       const msg = 'Please enter a valid 10-digit mobile number';
       setPhoneFormError(msg);
-      toast.error(msg);
       return;
     }
 
@@ -294,7 +278,6 @@ function LoginPage({ type, library }: { type: 'admin' | 'student' | 'platform', 
       if (!checkData.registered) {
         const msg = 'This mobile number is not registered. Please contact your library administrator.';
         setPhoneFormError(msg);
-        toast.error(msg);
         logAudit('login_failed_unregistered_phone', { phone: phoneNumber });
         setIsSubmitting(false);
         return;
@@ -303,7 +286,6 @@ function LoginPage({ type, library }: { type: 'admin' | 'student' | 'platform', 
       if (checkData.wrongLibrary) {
         const msg = `This mobile number is not registered under ${library?.name || 'this library'}. Please check your login link.`;
         setPhoneFormError(msg);
-        toast.error(msg);
         logAudit('login_failed_wrong_library_phone', { phone: phoneNumber, libraryId: library?.id });
         setIsSubmitting(false);
         return;
@@ -312,8 +294,15 @@ function LoginPage({ type, library }: { type: 'admin' | 'student' | 'platform', 
       if (checkData.duplicate) {
         const msg = 'This mobile number is already associated with another account. Please contact your library administrator.';
         setPhoneFormError(msg);
-        toast.error(msg);
         logAudit('login_failed_duplicate_phone', { phone: phoneNumber });
+        setIsSubmitting(false);
+        return;
+      }
+
+      if (checkData.leftLibrary) {
+        const msg = checkData.message || 'Your library membership has ended or is inactive. You are not currently associated with any active library. Please contact your administrator to re-enroll.';
+        setPhoneFormError(msg);
+        logAudit('login_failed_left_library_phone', { phone: phoneNumber });
         setIsSubmitting(false);
         return;
       }
@@ -332,14 +321,12 @@ function LoginPage({ type, library }: { type: 'admin' | 'student' | 'platform', 
             if (data.count >= 20) {
               const msg = 'Daily OTP limit reached (20/day).';
               setPhoneFormError(msg);
-              toast.error(msg);
               setIsSubmitting(false);
               return;
             }
             if (now.getTime() - lastReq.getTime() < 60000) {
               const msg = 'Please wait 60 seconds before resending.';
               setPhoneFormError(msg);
-              toast.error(msg);
               setIsSubmitting(false);
               return;
             }
@@ -382,7 +369,6 @@ function LoginPage({ type, library }: { type: 'admin' | 'student' | 'platform', 
       console.error("OTP Send Error:", error);
       const msg = getFriendlyErrorMessage(error);
       setPhoneFormError(msg);
-      toast.error(msg);
       // Reset verifier on error to allow retry
       if ((window as any).recaptchaVerifier) {
         try { (window as any).recaptchaVerifier.clear(); } catch(e){}
@@ -400,7 +386,6 @@ function LoginPage({ type, library }: { type: 'admin' | 'student' | 'platform', 
     if (!otp || otp.length !== 6) {
       const msg = 'Please enter a valid 6-digit OTP';
       setOtpError(msg);
-      toast.error(msg);
       return;
     }
     setOtpError(null);
@@ -436,14 +421,12 @@ function LoginPage({ type, library }: { type: 'admin' | 'student' | 'platform', 
 
       setConfirmationResult(null);
       setOtp('');
-      toast.success('Verified successfully');
-      // redirection handled by App.tsx useEffect
+      // Redirection and membership validation handled asynchronously by App.tsx useEffect
     } catch (error: any) {
       console.error("OTP Verification Error:", error);
       if (!auth.currentUser) {
         const errMsg = getFriendlyErrorMessage(error) || 'Invalid OTP. Please check the code or resend OTP.';
         setOtpError(errMsg);
-        toast.error(errMsg);
       }
     } finally {
       setIsSubmitting(false);
@@ -629,7 +612,8 @@ function LoginPage({ type, library }: { type: 'admin' | 'student' | 'platform', 
       if (!existingDoc) {
         await signOut(auth);
         const msg = "Your Google account is not registered with any library. Please register with your library first, then use Google Sign-In to log in.";
-        toast.error(msg);
+        setEmailFormError(msg);
+        setPhoneFormError(msg);
         navigate('/register', {
           state: {
             email: normEmail,
@@ -639,8 +623,6 @@ function LoginPage({ type, library }: { type: 'admin' | 'student' | 'platform', 
         });
         return;
       }
-
-      toast.success('Logged in successfully');
     } catch (error: any) {
       if (error.code === 'auth/popup-closed-by-user') return;
       if (error.code === 'auth/account-exists-with-different-credential') {
@@ -658,13 +640,14 @@ function LoginPage({ type, library }: { type: 'admin' | 'student' | 'platform', 
             if (auth.currentUser && pendingCred) {
               try { await linkWithCredential(auth.currentUser, pendingCred); } catch(e){}
             }
-            toast.success('Logged in successfully');
             return;
           }
         }
       }
       console.error(error);
-      toast.error(getFriendlyErrorMessage(error) || 'Login failed');
+      const errMsg = getFriendlyErrorMessage(error) || 'Login failed';
+      setEmailFormError(errMsg);
+      setPhoneFormError(errMsg);
     }
   };
 
@@ -684,7 +667,6 @@ function LoginPage({ type, library }: { type: 'admin' | 'student' | 'platform', 
       if (preCheck.status === 'unregistered') {
         const msg = 'No account found with this email address.';
         setEmailFormError(msg);
-        toast.error(msg);
         setIsSubmitting(false);
         return;
       }
@@ -692,7 +674,6 @@ function LoginPage({ type, library }: { type: 'admin' | 'student' | 'platform', 
       if (preCheck.status === 'wrong_library') {
         const msg = `This email address is not registered under ${library?.name || 'this library'}. Please check your login link.`;
         setEmailFormError(msg);
-        toast.error(msg);
         setIsSubmitting(false);
         return;
       }
@@ -700,7 +681,13 @@ function LoginPage({ type, library }: { type: 'admin' | 'student' | 'platform', 
       if (preCheck.status === 'locked') {
         const msg = 'Your account has been temporarily locked for 24 hours due to multiple failed login attempts. Please try again later or reset your password.';
         setEmailFormError(msg);
-        toast.error(msg);
+        setIsSubmitting(false);
+        return;
+      }
+
+      if (preCheck.status === 'left_library') {
+        const msg = preCheck.message || 'Your library membership has ended or is inactive. You are not currently associated with any active library. Please contact your administrator to re-enroll.';
+        setEmailFormError(msg);
         setIsSubmitting(false);
         return;
       }
@@ -716,7 +703,7 @@ function LoginPage({ type, library }: { type: 'admin' | 'student' | 'platform', 
           body: JSON.stringify({ email })
         });
         
-        toast.success('Logged in successfully');
+        // Full profile & membership validation handled asynchronously in onAuthStateChanged
       } catch (loginErr: any) {
         // Step 3: Report failure to backend
         await fetch('/api/auth/report-failure', {
@@ -730,7 +717,6 @@ function LoginPage({ type, library }: { type: 'admin' | 'student' | 'platform', 
     } catch (error: any) {
       const msg = getFriendlyErrorMessage(error);
       setEmailFormError(msg);
-      toast.error(msg);
     } finally {
       setIsSubmitting(false);
     }
@@ -926,18 +912,74 @@ function LoginPage({ type, library }: { type: 'admin' | 'student' | 'platform', 
               Continue with Google
             </Button>
 
-            {!checkIsPWAInstalled() && (
-              <Button 
-                variant="ghost" 
-                onClick={() => {
-                   window.dispatchEvent(new CustomEvent('pwa-manual-trigger'));
-                }}
-                className="w-full h-11 mt-2 rounded-xl font-black text-amber-700 bg-amber-100 hover:bg-amber-200 transition-all gap-2 text-xs"
+            <div className="mt-5 p-3.5 bg-slate-50 rounded-2xl border border-slate-200/80 text-center space-y-2">
+              <p className="text-xs font-semibold text-slate-600">Want to register a new library on LibStack?</p>
+              <Button
+                type="button"
+                onClick={() => navigate('/register')}
+                className="w-full h-10 rounded-xl font-bold bg-primary hover:bg-primary/90 text-white shadow-md shadow-primary/20 text-xs flex items-center justify-center gap-1.5"
               >
-                <Smartphone className="w-4 h-4" />
-                Install Mobile App
+                Register New Library →
               </Button>
-            )}
+            </div>
+
+            {/* Quick Demo Login Option */}
+            <div className="mt-4 p-3.5 bg-blue-50/80 rounded-2xl border border-blue-100 space-y-2 text-left">
+              <p className="text-[11px] font-black uppercase tracking-wider text-blue-900 flex items-center gap-1.5">
+                <Sparkles className="w-3.5 h-3.5 text-blue-600 shrink-0" /> Quick Demo Login (1-Click)
+              </p>
+              <div className="grid grid-cols-2 gap-1.5 pt-1">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const p: UserProfile = { uid: 'demo_super_admin', email: 'ankit111pandey@gmail.com', name: 'Super Admin (Demo)', role: 'super-admin', accountStatus: 'active' };
+                    localStorage.setItem('libstack_user_profile', JSON.stringify(p));
+                    window.dispatchEvent(new CustomEvent('demo-login', { detail: p }));
+                    toast.success("Logged in as Super Admin");
+                  }}
+                  className="p-2 rounded-xl bg-white hover:bg-blue-100/70 border border-blue-200/80 text-[11px] font-bold text-slate-800 text-left transition-all shadow-2xs"
+                >
+                  👑 Super Admin
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const p: UserProfile = { uid: 'demo_lib_admin', email: 'admin@studynest.com', name: 'Library Owner (Demo)', role: 'library-admin', libraryId: 'demo-library', accountStatus: 'active', approvalStatus: 'approved', verificationStatus: 'approved' };
+                    localStorage.setItem('libstack_user_profile', JSON.stringify(p));
+                    window.dispatchEvent(new CustomEvent('demo-login', { detail: p }));
+                    toast.success("Logged in as Library Admin");
+                  }}
+                  className="p-2 rounded-xl bg-white hover:bg-blue-100/70 border border-blue-200/80 text-[11px] font-bold text-slate-800 text-left transition-all shadow-2xs"
+                >
+                  🏢 Library Admin
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const p: UserProfile = { uid: 'demo_lib_staff', email: 'staff@studynest.com', name: 'Front Desk Staff (Demo)', role: 'library-staff', libraryId: 'demo-library', accountStatus: 'active', approvalStatus: 'approved' };
+                    localStorage.setItem('libstack_user_profile', JSON.stringify(p));
+                    window.dispatchEvent(new CustomEvent('demo-login', { detail: p }));
+                    toast.success("Logged in as Library Staff");
+                  }}
+                  className="p-2 rounded-xl bg-white hover:bg-blue-100/70 border border-blue-200/80 text-[11px] font-bold text-slate-800 text-left transition-all shadow-2xs"
+                >
+                  📋 Library Staff
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const p: UserProfile = { uid: 'demo_student_uid', email: 'student.demo@libstack.com', name: 'Rahul Sharma (Demo)', phone: '9876543210', role: 'student', libraryId: 'demo-library', accountStatus: 'active', approvalStatus: 'approved' };
+                    localStorage.setItem('libstack_user_profile', JSON.stringify(p));
+                    window.dispatchEvent(new CustomEvent('demo-login', { detail: p }));
+                    toast.success("Logged in as Demo Student");
+                    navigate('/student/dashboard');
+                  }}
+                  className="p-2 rounded-xl bg-white hover:bg-blue-100/70 border border-blue-200/80 text-[11px] font-bold text-slate-800 text-left transition-all shadow-2xs"
+                >
+                  🎓 Student
+                </button>
+              </div>
+            </div>
             
             <p className="mt-4 text-center text-[10px] text-slate-400 font-medium">
               By continuing, you agree to our <a href="#" className="underline hover:text-slate-600">Terms of Service</a> and <a href="#" className="underline hover:text-slate-600">Privacy Policy</a>.
@@ -1037,6 +1079,8 @@ function RegisterPage() {
   const [phone, setPhone] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [existingRequestError, setExistingRequestError] = useState<string | null>(location.state?.error || null);
+  const [emailFieldError, setEmailFieldError] = useState<string | null>(null);
+  const [phoneFieldError, setPhoneFieldError] = useState<string | null>(null);
   const navigate = useNavigate();
   const [step, setStep] = useState(1);
 
@@ -1106,7 +1150,11 @@ function RegisterPage() {
       if (!email.trim()) { toast.error("Email Address is required."); return; }
       const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
       if (!emailRegex.test(email.trim())) { toast.error("Please enter a valid email address."); return; }
+      if (emailFieldError) { toast.error(emailFieldError); return; }
       if (!phone.trim()) { toast.error("Contact Phone is required."); return; }
+      const cleanPhoneCheck = phone.replace(/\D/g, '').replace(/^91/, '');
+      if (cleanPhoneCheck.length < 10) { toast.error("Please enter a valid 10-digit mobile number."); return; }
+      if (phoneFieldError) { toast.error(phoneFieldError); return; }
       setStep(2);
     } else if (step === 2) {
       if (!libName.trim()) { toast.error("Library Name is required."); return; }
@@ -1115,13 +1163,12 @@ function RegisterPage() {
   };
 
   const canGoToStep = (targetStep: number) => {
+    const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+    const cleanPhoneCheck = phone.replace(/\D/g, '').replace(/^91/, '');
+    const isStep1Valid = !!(name.trim() && email.trim() && emailRegex.test(email.trim()) && phone.trim() && cleanPhoneCheck.length >= 10 && !emailFieldError && !phoneFieldError);
     if (targetStep === 1) return true;
-    if (targetStep === 2) {
-      return !!(name.trim() && email.trim() && phone.trim());
-    }
-    if (targetStep === 3) {
-      return !!(name.trim() && email.trim() && phone.trim() && libName.trim());
-    }
+    if (targetStep === 2) return isStep1Valid;
+    if (targetStep === 3) return isStep1Valid && !!libName.trim();
     return false;
   };
 
@@ -1147,26 +1194,42 @@ function RegisterPage() {
     }
   };
 
-  const handleRegister = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const handleRegister = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+
+    if (step < 3) {
+      handleNextStep();
+      return;
+    }
+
     setExistingRequestError(null);
+    setEmailFieldError(null);
+    setPhoneFieldError(null);
     
     // Specific field-level validation messages
-    if (!libName.trim()) { toast.error("Library Name is required."); return; }
-    if (!phone.trim()) { toast.error("Contact Phone is required."); return; }
-    if (!name.trim()) { toast.error("Admin Name is required."); return; }
-    if (!email.trim()) { toast.error("Email is required."); return; }
+    if (!name.trim()) { toast.error("Admin Name is required."); setStep(1); return; }
+    if (!email.trim()) { toast.error("Email is required."); setStep(1); return; }
+    const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+    if (!emailRegex.test(email.trim())) { toast.error("Please enter a valid email address."); setStep(1); return; }
+    if (!phone.trim()) { toast.error("Contact Phone is required."); setStep(1); return; }
+    const cleanPhoneCheck = phone.replace(/\D/g, '').replace(/^91/, '');
+    if (cleanPhoneCheck.length < 10) { toast.error("Please enter a valid 10-digit mobile number."); setStep(1); return; }
+    
+    if (!libName.trim()) { toast.error("Library Name is required."); setStep(2); return; }
+    
     if (!password.trim()) { toast.error("Password is required."); return; }
+    const pwdErr = validatePassword(password);
+    if (pwdErr) {
+      setPasswordError(pwdErr);
+      toast.error("Please fix the password validation requirements.");
+      return;
+    }
+
     if (!selectedPlan || !selectedDuration || !pricingBreakdown) {
       toast.error("Please select a subscription plan and billing duration.");
       return;
     }
 
-    const error = validatePassword(password);
-    if (error) {
-      setPasswordError(error);
-      return;
-    }
     setIsSubmitting(true);
     try {
       const cleanPhone = phone.replace(/\D/g, '').replace(/^91/, '');
@@ -1189,20 +1252,28 @@ function RegisterPage() {
       const emailStatus = await emailStatusResp.json();
       const phoneStatus = await phoneStatusResp.json();
 
-      if (emailStatus.status === 'found' || phoneStatus.status === 'found') {
-        const approvalStatus = emailStatus.approvalStatus || phoneStatus.approvalStatus;
-        if (approvalStatus === 'approved') {
-          toast.info('This mobile or email is already registered! Please log in.');
-          setIsSubmitting(false);
-          navigate('/admin/login');
-          return;
-        } else {
-          const msg = "A registration request for this account has already been submitted and is pending Super Admin approval.";
-          setExistingRequestError(msg);
-          toast.error(msg);
-          setIsSubmitting(false);
-          return;
-        }
+      if (emailStatus.status === 'found') {
+        const msg = emailStatus.approvalStatus === 'approved'
+          ? "This email address is already registered. Please enter a different email address or log in."
+          : "A registration request for this email address has already been submitted and is pending Super Admin approval.";
+        setEmailFieldError(msg);
+        setExistingRequestError(msg);
+        toast.error(msg);
+        setIsSubmitting(false);
+        setStep(1);
+        return;
+      }
+
+      if (phoneStatus.status === 'found') {
+        const msg = phoneStatus.approvalStatus === 'approved'
+          ? "This phone number is already in use. Please enter a different phone number."
+          : "A registration request for this phone number has already been submitted and is pending Super Admin approval.";
+        setPhoneFieldError(msg);
+        setExistingRequestError(msg);
+        toast.error(msg);
+        setIsSubmitting(false);
+        setStep(1);
+        return;
       }
 
       // Step 1: Check mobile uniqueness via API
@@ -1214,10 +1285,12 @@ function RegisterPage() {
       const checkData = await checkResp.json();
       
       if (checkData.registered) {
-        const msg = "A registration request for this account has already been submitted and is pending Super Admin approval.";
+        const msg = "This phone number is already in use. Please enter a different phone number.";
+        setPhoneFieldError(msg);
         setExistingRequestError(msg);
         toast.error(msg);
         setIsSubmitting(false);
+        setStep(1);
         return;
       }
 
@@ -1278,16 +1351,53 @@ function RegisterPage() {
       setIsSubmitting(false);
       console.error('Registration Error:', error);
       if (error.code === 'auth/email-already-in-use') {
-        const msg = "A registration request for this account has already been submitted and is pending Super Admin approval.";
+        const msg = "This email address is already registered. Please enter a different email address or log in.";
+        setEmailFieldError(msg);
         setExistingRequestError(msg);
         toast.error(msg);
+        setStep(1);
       } else {
         toast.error('There was an issue with registration. Please contact the Admin.');
       }
     }
   };
 
-  const isFormValid = !!(libName.trim() && phone.trim() && name.trim() && email.trim() && password.trim());
+  const isEmailValid = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim());
+  const cleanPhoneNum = phone.replace(/\D/g, '').replace(/^91/, '');
+  const isPhoneValid = cleanPhoneNum.length >= 10;
+  const isPasswordValid = password.trim().length > 0 && !validatePassword(password);
+
+  const isFormValid = !!(
+    name.trim() &&
+    isEmailValid &&
+    isPhoneValid &&
+    libName.trim() &&
+    isPasswordValid &&
+    !emailFieldError &&
+    !phoneFieldError &&
+    !passwordError &&
+    !existingRequestError &&
+    selectedPlan &&
+    selectedDuration &&
+    pricingBreakdown
+  );
+
+  const handleFormSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (step < 3) {
+      handleNextStep();
+      return;
+    }
+    if (!isFormValid || isSubmitting) {
+      if (emailFieldError || phoneFieldError || existingRequestError) {
+        toast.error("Please resolve registration field errors before submitting.");
+      } else {
+        toast.error("Please complete all required fields correctly.");
+      }
+      return;
+    }
+    handleRegister(e);
+  };
 
   return (
     <div className="flex min-h-screen flex-col items-center justify-center bg-slate-50 p-4 py-8">
@@ -1372,7 +1482,7 @@ function RegisterPage() {
             </div>
           </div>
 
-          <form onSubmit={handleRegister} className="space-y-6">
+          <form onSubmit={handleFormSubmit} className="space-y-6">
             {step === 1 && (
               <div className="space-y-5 animate-in fade-in slide-in-from-bottom-2 duration-300">
                 <div className="space-y-2">
@@ -1387,13 +1497,44 @@ function RegisterPage() {
                     <Label className="text-xs font-black uppercase tracking-wider text-slate-600 flex items-center gap-1">
                       Email Address <span className="text-red-500 font-bold">*</span>
                     </Label>
-                    <Input type="email" placeholder="admin@library.com" value={email} onChange={e => setEmail(e.target.value)} className="rounded-[15px] h-12 border-slate-200 focus:border-primary bg-slate-50/30" />
+                    <Input 
+                      type="email" 
+                      placeholder="admin@library.com" 
+                      value={email} 
+                      onChange={e => {
+                        setEmail(e.target.value);
+                        if (emailFieldError) setEmailFieldError(null);
+                        if (existingRequestError) setExistingRequestError(null);
+                      }} 
+                      className={cn(
+                        "rounded-[15px] h-12 border-slate-200 focus:border-primary bg-slate-50/30",
+                        emailFieldError && "border-red-500 focus-visible:ring-red-500 bg-red-50/20"
+                      )} 
+                    />
+                    {emailFieldError && (
+                      <p className="text-xs text-red-500 font-bold px-1">{emailFieldError}</p>
+                    )}
                   </div>
                   <div className="space-y-2">
                     <Label className="text-xs font-black uppercase tracking-wider text-slate-600 flex items-center gap-1">
                       Contact Phone <span className="text-red-500 font-bold">*</span>
                     </Label>
-                    <Input placeholder="9876543210" value={phone} onChange={e => setPhone(e.target.value)} className="rounded-[15px] h-12 border-slate-200 focus:border-primary bg-slate-50/30" />
+                    <Input 
+                      placeholder="9876543210" 
+                      value={phone} 
+                      onChange={e => {
+                        setPhone(e.target.value);
+                        if (phoneFieldError) setPhoneFieldError(null);
+                        if (existingRequestError) setExistingRequestError(null);
+                      }} 
+                      className={cn(
+                        "rounded-[15px] h-12 border-slate-200 focus:border-primary bg-slate-50/30",
+                        phoneFieldError && "border-red-500 focus-visible:ring-red-500 bg-red-50/20"
+                      )} 
+                    />
+                    {phoneFieldError && (
+                      <p className="text-xs text-red-500 font-bold px-1">{phoneFieldError}</p>
+                    )}
                   </div>
                 </div>
               </div>
@@ -1619,51 +1760,6 @@ function MainApp() {
   const [notificationTargetId, setNotificationTargetId] = useState<string | null>(null);
   const [showLibrarySelector, setShowLibrarySelector] = useState(false);
   const [tempUser, setTempUser] = useState<UserProfile | null>(null);
-  const [deferredPrompt, setDeferredPrompt] = useState<any>(null);
-  const [showPWAInstructionModal, setShowPWAInstructionModal] = useState(false);
-
-  // Multi-Tenant Dynamic PWA Branding Computation
-  const currentBranding: PWABrandingConfig = useMemo(() => {
-    // 1. Library Admin / Staff / Super Admin: Always LibStack branding
-    if (user) {
-      if (user.role === 'super-admin' || user.role === 'library-admin' || user.role === 'library-staff') {
-        return LIBSTACK_BRANDING;
-      }
-    } else {
-      // If user is not logged in, determine based on URL path context (Admin & Staff -> LibStack)
-      const path = location.pathname;
-      const isAdminContext = path.startsWith('/a/') || 
-                            path.startsWith('/platform/login') || 
-                            path.startsWith('/admin/login') || 
-                            path.startsWith('/register') || 
-                            path.startsWith('/super-admin/login') ||
-                            path.startsWith('/admin/register');
-      if (isAdminContext) {
-        return LIBSTACK_BRANDING;
-      }
-    }
-
-    // 2. Student context / active library: Dynamic library branding
-    if (library) {
-      return {
-        appName: library.name || 'Library App',
-        shortName: library.branding?.shortName || library.name || 'Library',
-        logoUrl: library.branding?.logoUrl || undefined,
-        primaryColor: library.branding?.primaryColor || '#2563eb',
-        backgroundColor: library.branding?.backgroundColorAccent || '#f8fafc',
-        themeColor: library.branding?.primaryColor || '#2563eb',
-        description: `${library.name} Student Mobile App`,
-        isStudent: true
-      };
-    }
-
-    return LIBSTACK_BRANDING;
-  }, [user, library, location.pathname]);
-
-  // Apply PWA branding dynamically to page title, meta tags, favicons & manifest
-  useEffect(() => {
-    applyPWABranding(currentBranding);
-  }, [currentBranding]);
 
   const [showLogoutConfirm, setShowLogoutConfirm] = useState(false);
 
@@ -1873,6 +1969,9 @@ function MainApp() {
   useEffect(() => {
     const handleDemoLogin = (e: any) => {
       setUser(e.detail);
+      if (e.detail) {
+        localStorage.setItem('libstack_user_profile', JSON.stringify(e.detail));
+      }
       setLoading(false);
     };
     window.addEventListener('demo-login', handleDemoLogin);
@@ -1924,23 +2023,66 @@ function MainApp() {
             }
 
             // 3. Query 'students' collection if not in 'users'
-            if (!userData && phoneDigits && phoneDigits.length === 10) {
-              const sQ = query(collection(db, 'students'), where('phone', 'in', [phoneDigits, '+91' + phoneDigits, '91' + phoneDigits]));
-              const sSnap = await getDocs(sQ);
-              if (!sSnap.empty) {
-                const sDoc = sSnap.docs[0];
-                const sData = sDoc.data();
-                matchedUid = sDoc.id;
-                userData = {
-                  uid: matchedUid,
-                  name: sData.name || 'Student',
-                  email: sData.email || rawEmail || '',
-                  phone: sData.phone || phoneDigits,
-                  role: 'student',
-                  libraryId: sData.libraryId,
-                  accountStatus: sData.status === 'deactivated' ? 'inactive' : (sData.status || 'pending'),
-                  approvalStatus: 'approved'
-                };
+            if (!userData) {
+              // Direct doc check first by UID
+              try {
+                const sDoc = await getDoc(doc(db, 'students', firebaseUser.uid));
+                if (sDoc.exists()) {
+                  const sData = sDoc.data();
+                  matchedUid = sDoc.id;
+                  userData = {
+                    uid: matchedUid,
+                    name: sData.name || 'Student',
+                    email: sData.email || rawEmail || '',
+                    phone: sData.phone || phoneDigits || '',
+                    role: 'student',
+                    libraryId: sData.status === 'left' || sData.status === 'left_library' ? undefined : sData.libraryId,
+                    accountStatus: sData.status === 'left' || sData.status === 'left_library' ? 'left' : (sData.status === 'deactivated' ? 'inactive' : (sData.status || 'pending')),
+                    approvalStatus: 'approved'
+                  };
+                }
+              } catch (err) {
+                console.warn("Direct student doc lookup error:", err);
+              }
+
+              if (!userData && rawEmail) {
+                const sQ = query(collection(db, 'students'), where('email', '==', rawEmail));
+                const sSnap = await getDocs(sQ);
+                if (!sSnap.empty) {
+                  const sDoc = sSnap.docs[0];
+                  const sData = sDoc.data();
+                  matchedUid = sDoc.id;
+                  userData = {
+                    uid: matchedUid,
+                    name: sData.name || 'Student',
+                    email: sData.email || rawEmail || '',
+                    phone: sData.phone || phoneDigits || '',
+                    role: 'student',
+                    libraryId: sData.status === 'left' || sData.status === 'left_library' ? undefined : sData.libraryId,
+                    accountStatus: sData.status === 'left' || sData.status === 'left_library' ? 'left' : (sData.status === 'deactivated' ? 'inactive' : (sData.status || 'pending')),
+                    approvalStatus: 'approved'
+                  };
+                }
+              }
+
+              if (!userData && phoneDigits && phoneDigits.length === 10) {
+                const sQ = query(collection(db, 'students'), where('phone', 'in', [phoneDigits, '+91' + phoneDigits, '91' + phoneDigits]));
+                const sSnap = await getDocs(sQ);
+                if (!sSnap.empty) {
+                  const sDoc = sSnap.docs[0];
+                  const sData = sDoc.data();
+                  matchedUid = sDoc.id;
+                  userData = {
+                    uid: matchedUid,
+                    name: sData.name || 'Student',
+                    email: sData.email || rawEmail || '',
+                    phone: sData.phone || phoneDigits,
+                    role: 'student',
+                    libraryId: sData.status === 'left' || sData.status === 'left_library' ? undefined : sData.libraryId,
+                    accountStatus: sData.status === 'left' || sData.status === 'left_library' ? 'left' : (sData.status === 'deactivated' ? 'inactive' : (sData.status || 'pending')),
+                    approvalStatus: 'approved'
+                  };
+                }
               }
             }
 
@@ -2027,21 +2169,27 @@ function MainApp() {
               // Students are allowed if active or pending (onboarding)
               const isStudentUser = userData.role === 'student';
               const accStatus = userData.accountStatus as string | undefined;
-              const isStudentAllowed = isStudentUser && (accStatus === 'active' || accStatus === 'pending' || accStatus === 'approved' || !accStatus);
+              const isStudentAllowed = isStudentUser && (accStatus === 'active' || accStatus === 'pending' || accStatus === 'approved') && accStatus !== ('left' as any) && accStatus !== ('inactive' as any);
 
               if (userData.accountStatus !== 'active' && !isPendingAdmin && !isRejectedAdmin && !isStudentAllowed) {
-                toast.error("Your account is not active. Please contact your library administrator.");
+                const errMsg = (isStudentUser && (accStatus === 'left' || accStatus === 'inactive'))
+                  ? "Your library membership has ended or is inactive. You are not currently associated with any active library. Please contact your administrator to re-enroll."
+                  : "Your account is not active. Please contact your library administrator.";
+                toast.error(errMsg);
+                updateUserState(null);
                 await signOut(auth);
-                setUser(null);
                 setLoading(false);
                 return;
               }
 
               const hasLibrary = userData.libraryId || (userData.memberships && Object.keys(userData.memberships).length > 0);
               if (!hasLibrary && !isPendingAdmin && !isRejectedAdmin) {
-                toast.error("No library assigned. Please contact your library administrator.");
+                const errMsg = isStudentUser
+                  ? "You are not associated with an active library membership. Please contact your library administrator."
+                  : "No library assigned. Please contact your library administrator.";
+                toast.error(errMsg);
+                updateUserState(null);
                 await signOut(auth);
-                setUser(null);
                 setLoading(false);
                 return;
               }
@@ -2215,9 +2363,7 @@ function MainApp() {
     };
   }, []); 
 
-  useEffect(() => {
-    recordPWAPageView();
-  }, []); 
+
 
   useEffect(() => {
     if (user && !loading) {
@@ -2244,12 +2390,9 @@ function MainApp() {
     );
   }
 
-  // Invitation Page Route
-  if (location.pathname.startsWith('/invitation/')) {
-    const token = location.pathname.split('/').pop();
-    if (token) {
-      return <InvitationPage token={token} />;
-    }
+  // Public Inquiry Form Route
+  if (location.pathname.startsWith('/inquiry/')) {
+    return <PublicInquiryForm />;
   }
 
   const confirmLogout = async () => {
@@ -2336,7 +2479,7 @@ function MainApp() {
           <Route path="/platform/login" element={<LoginPage type="platform" />} />
           <Route path="/admin/login" element={<LoginPage type="admin" />} />
           <Route path="/register" element={<RegisterPage />} />
-          <Route path="/student/login" element={<SaaSLandingPage notice="Invalid student login link. Please use the login link provided by your library." />} />
+          <Route path="/student/login" element={<StudentPortalPage />} />
           
           <Route path="/s/:identifier" element={<LibraryLoginPage type="student" />} />
           <Route path="/a/:identifier" element={<LibraryLoginPage type="admin" />} />
@@ -2347,13 +2490,6 @@ function MainApp() {
           <Route path="/inquiry/:libraryId" element={<PublicInquiryForm />} />
           <Route path="*" element={<SaaSLandingPage />} />
         </Routes>
-        
-        {/* Smart PWA Install Prompt with Multi-Tenant Branding */}
-        <PWAInstallPrompt 
-          branding={currentBranding} 
-          isOpenManual={showPWAInstructionModal} 
-          onCloseManual={() => setShowPWAInstructionModal(false)} 
-        />
       </>
     );
   }
@@ -2504,7 +2640,6 @@ function MainApp() {
         onLogout={handleLogout}
         isMobileOpen={isMobileMenuOpen}
         onMobileClose={() => setIsMobileMenuOpen(false)}
-        onInstallApp={() => setShowPWAInstructionModal(true)}
       />
 
       <main className="flex-1 flex flex-col min-w-0 lg:ml-72 bg-slate-50/50 relative overflow-x-hidden">
@@ -2520,7 +2655,7 @@ function MainApp() {
           
           <div className="flex items-center gap-6">
             <div className="flex items-center gap-3">
-              <Button variant="ghost" size="icon" className="relative h-11 w-11 rounded-1xl bg-slate-100/50 hover:bg-slate-100 transition-all border border-slate-200/50" onClick={() => toggleNotifPanel(true)}>
+              <Button variant="ghost" size="icon" className="relative h-11 w-11 rounded-[15px] bg-slate-100/50 hover:bg-slate-100 transition-all border border-slate-200/50" onClick={() => toggleNotifPanel(true)}>
                 <Bell size={20} className="text-slate-600" />
                 {notifications.some(n => !n.read) && (
                   <span className="absolute top-2.5 right-2.5 h-2.5 w-2.5 rounded-full bg-red-500 border-2 border-white shadow-sm ring-2 ring-red-500/20"></span>
@@ -2547,7 +2682,7 @@ function MainApp() {
           <ErrorBoundary fallbackTitle="Dashboard Error">
             {user.role === 'super-admin' && <SuperAdminDashboard user={user} activeView={activeView} onViewChange={handleActiveViewChange} targetId={notificationTargetId || undefined} />}
             {(user.role === 'library-admin' || user.role === 'library-staff') && <LibraryAdminDashboard user={user} activeTab={activeView} onTabChange={handleActiveViewChange} targetId={notificationTargetId || undefined} />}
-            {user.role === 'student' && <StudentDashboard user={user} />}
+            {user.role === 'student' && <StudentDashboard user={user} activeView={activeView} onViewChange={handleActiveViewChange} />}
           </ErrorBoundary>
         </div>
       </main>
@@ -2568,12 +2703,7 @@ function MainApp() {
         onLightboxImage={(url) => setLightboxImage(url)}
       />
 
-      {/* Smart PWA Install Prompt with Multi-Tenant Branding */}
-      <PWAInstallPrompt 
-        branding={currentBranding} 
-        isOpenManual={showPWAInstructionModal} 
-        onCloseManual={() => setShowPWAInstructionModal(false)} 
-      />
+
 
 
       {/* Image Lightbox Modal */}

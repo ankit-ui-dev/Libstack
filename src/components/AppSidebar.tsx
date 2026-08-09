@@ -12,12 +12,14 @@ import {
   LogOut,
   X,
   Smartphone,
-  Cpu
+  Cpu,
+  Armchair,
+  User,
+  MessageSquare
 } from 'lucide-react';
 import { Badge } from './ui/badge';
 import { Button } from './ui/button';
 import { Library, UserProfile } from '../types';
-import { checkIsPWAInstalled, subscribeToPWA } from '../services/pwaService';
 
 interface AppSidebarProps {
   user: UserProfile;
@@ -28,11 +30,10 @@ interface AppSidebarProps {
   onLogout: () => void;
   isMobileOpen?: boolean;
   onMobileClose?: () => void;
-  onInstallApp?: () => void;
 }
 
 export function isStudentsActive(activeView: string): boolean {
-  return ['students', 'seats', 'attendance', 'people', 'limit_exhaust', 'disabled_students'].includes(activeView);
+  return ['students', 'seats', 'attendance', 'people', 'limit_exhaust', 'disabled_students', 'left_students', 'left_disabled_students'].includes(activeView);
 }
 
 export function isInquiriesActive(activeView: string): boolean {
@@ -44,7 +45,7 @@ export function isPaymentsActive(activeView: string): boolean {
 }
 
 export function isOfficeActive(activeView: string): boolean {
-  return ['staff', 'settings', 'invitations', 'access_links', 'office_group'].includes(activeView);
+  return ['staff', 'settings', 'share_inquiry', 'access_links', 'office_group'].includes(activeView);
 }
 
 export function AppSidebar({
@@ -56,19 +57,10 @@ export function AppSidebar({
   onLogout,
   isMobileOpen,
   onMobileClose,
-  onInstallApp,
 }: AppSidebarProps) {
   const isSuperAdmin = user.role === 'super-admin';
   const isLibraryRole = user.role === 'library-admin' || user.role === 'library-staff';
-
-  const [isPWAInstalled, setIsPWAInstalled] = useState(checkIsPWAInstalled());
-
-  useEffect(() => {
-    const unsubscribe = subscribeToPWA(() => {
-      setIsPWAInstalled(checkIsPWAInstalled());
-    });
-    return () => unsubscribe();
-  }, []);
+  const isStudent = user.role === 'student';
 
   return (
     <>
@@ -156,6 +148,62 @@ export function AppSidebar({
                   >
                     <Shield size={20} />
                     <span className="font-medium">Office & Setup</span>
+                  </div>
+                </>
+              )}
+
+              {isStudent && (
+                <>
+                  <div
+                    onClick={() => {
+                      onViewChange('students');
+                      if (onMobileClose) onMobileClose();
+                    }}
+                    className={`flex cursor-pointer items-center gap-3 rounded-xl px-4 py-3 transition-all ${
+                      ['students', 'profile'].includes(activeView) ? 'bg-primary text-white shadow-lg shadow-primary/20' : 'text-slate-400 hover:bg-white/5 hover:text-white'
+                    }`}
+                  >
+                    <User size={20} />
+                    <span className="font-medium">My Profile</span>
+                  </div>
+
+                  <div
+                    onClick={() => {
+                      onViewChange('seats');
+                      if (onMobileClose) onMobileClose();
+                    }}
+                    className={`flex cursor-pointer items-center gap-3 rounded-xl px-4 py-3 transition-all ${
+                      activeView === 'seats' ? 'bg-primary text-white shadow-lg shadow-primary/20' : 'text-slate-400 hover:bg-white/5 hover:text-white'
+                    }`}
+                  >
+                    <Armchair size={20} />
+                    <span className="font-medium">Seat Info</span>
+                  </div>
+
+                  <div
+                    onClick={() => {
+                      onViewChange('billing');
+                      if (onMobileClose) onMobileClose();
+                    }}
+                    className={`flex cursor-pointer items-center gap-3 rounded-xl px-4 py-3 transition-all ${
+                      activeView === 'billing' ? 'bg-primary text-white shadow-lg shadow-primary/20' : 'text-slate-400 hover:bg-white/5 hover:text-white'
+                    }`}
+                  >
+                    <CreditCard size={20} />
+                    <span className="font-medium">Billing & Payments</span>
+                  </div>
+
+                  <div
+                    onClick={() => {
+                      onViewChange('inquiries');
+                      if (onMobileClose) onMobileClose();
+                    }}
+                    className={`flex cursor-pointer items-center gap-3 rounded-xl px-4 py-3 transition-all ${
+                      isInquiriesActive(activeView) ? 'bg-primary text-white shadow-lg shadow-primary/20' : 'text-slate-400 hover:bg-white/5 hover:text-white'
+                    }`}
+                  >
+                    <MessageSquare size={20} />
+                    <span className="font-medium">Support & Inquiry</span>
                   </div>
                 </>
               )}
@@ -251,14 +299,6 @@ export function AppSidebar({
             </nav>
 
             <div className="mt-auto pt-4 border-t border-white/10 space-y-2">
-              {onInstallApp && !isPWAInstalled && (
-                <Button variant="ghost" size="sm" onClick={() => {
-                  onInstallApp();
-                  if (onMobileClose) onMobileClose();
-                }} className="w-full justify-start gap-2 text-amber-500 hover:text-amber-400 hover:bg-amber-500/10 h-10 px-3 rounded-xl font-bold">
-                  <Smartphone size={16} /> Install App
-                </Button>
-              )}
               <Button variant="ghost" size="sm" onClick={onLogout} className="w-full justify-start gap-2 text-slate-400 hover:text-red-400 h-10 px-3 rounded-xl font-bold">
                 <LogOut size={16} /> Sign Out
               </Button>
@@ -348,6 +388,51 @@ export function AppSidebar({
             </div>
           )}
 
+          {isStudent && (
+            <div className="px-4 py-2 space-y-1">
+              <p className="text-[10px] font-bold text-slate-600 uppercase tracking-widest mb-4 px-2">Student Portal</p>
+              <div
+                onClick={() => onViewChange('students')}
+                className={`group flex cursor-pointer items-center gap-3 rounded-xl px-4 py-3 transition-all duration-200 ${
+                  ['students', 'profile'].includes(activeView) ? 'bg-primary text-white shadow-lg shadow-primary/30 translate-x-1' : 'hover:bg-white/5 hover:text-white'
+                }`}
+              >
+                <User size={18} className={['students', 'profile'].includes(activeView) ? 'text-white' : 'text-slate-500 group-hover:text-primary'} />
+                <span className="font-semibold text-sm">My Profile</span>
+              </div>
+
+              <div
+                onClick={() => onViewChange('seats')}
+                className={`group flex cursor-pointer items-center gap-3 rounded-xl px-4 py-3 transition-all duration-200 ${
+                  activeView === 'seats' ? 'bg-primary text-white shadow-lg shadow-primary/30 translate-x-1' : 'hover:bg-white/5 hover:text-white'
+                }`}
+              >
+                <Armchair size={18} className={activeView === 'seats' ? 'text-white' : 'text-slate-500 group-hover:text-primary'} />
+                <span className="font-semibold text-sm">Seat Info</span>
+              </div>
+
+              <div
+                onClick={() => onViewChange('billing')}
+                className={`group flex cursor-pointer items-center gap-3 rounded-xl px-4 py-3 transition-all duration-200 ${
+                  activeView === 'billing' ? 'bg-primary text-white shadow-lg shadow-primary/30 translate-x-1' : 'hover:bg-white/5 hover:text-white'
+                }`}
+              >
+                <CreditCard size={18} className={activeView === 'billing' ? 'text-white' : 'text-slate-500 group-hover:text-primary'} />
+                <span className="font-semibold text-sm">Billing & Payments</span>
+              </div>
+
+              <div
+                onClick={() => onViewChange('inquiries')}
+                className={`group flex cursor-pointer items-center gap-3 rounded-xl px-4 py-3 transition-all duration-200 ${
+                  isInquiriesActive(activeView) ? 'bg-primary text-white shadow-lg shadow-primary/30 translate-x-1' : 'hover:bg-white/5 hover:text-white'
+                }`}
+              >
+                <MessageSquare size={18} className={isInquiriesActive(activeView) ? 'text-white' : 'text-slate-500 group-hover:text-primary'} />
+                <span className="font-semibold text-sm">Support & Inquiry</span>
+              </div>
+            </div>
+          )}
+
           {isSuperAdmin && (
             <div className="px-4 py-2 space-y-1">
               <p className="text-[10px] font-bold text-slate-600 uppercase tracking-widest mb-4 px-2">Network Control</p>
@@ -422,15 +507,6 @@ export function AppSidebar({
         </nav>
 
         <div className="p-6 border-t border-slate-800 bg-slate-900/50 space-y-2">
-          {onInstallApp && !isPWAInstalled && (
-            <div
-              className="group flex cursor-pointer items-center gap-3 rounded-xl px-4 py-3 transition-all duration-200 text-amber-500 hover:bg-amber-500/10 hover:text-amber-400"
-              onClick={onInstallApp}
-            >
-              <Smartphone size={18} className="text-amber-500 group-hover:text-amber-400" />
-              <span className="font-semibold text-sm">Install Mobile App</span>
-            </div>
-          )}
           <div
             className="group flex cursor-pointer items-center gap-3 rounded-xl px-4 py-3 transition-all duration-200 text-slate-400 hover:bg-red-500/10 hover:text-red-300"
             onClick={onLogout}

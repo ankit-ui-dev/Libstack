@@ -1,3 +1,4 @@
+import { SeatOccupancyChartCard } from "./SeatOccupancyChartCard";
 import { useState, useEffect, useRef, useContext, useMemo, useCallback } from 'react';
 import { ThemeContext } from '../App';
 import { themes } from '../constants';
@@ -24,9 +25,10 @@ import { Input } from './ui/input';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger, DialogFooter } from './ui/dialog';
 import { Label } from './ui/label';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from './ui/select';
+import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator } from './ui/dropdown-menu';
 import { ScrollArea } from './ui/scroll-area';
 import { FormField, FormInput } from './ui/form-field';
-import { toast } from 'sonner';
+import { toast } from './ui/sonner';
 import { ConfirmationModal } from './ui/ConfirmationModal';
 import { SkeletonDashboard, SkeletonCard, SkeletonTable, SkeletonList, SkeletonProfile, SkeletonForm, SkeletonNotification, SkeletonStudentCard } from './ui/skeletons';
 import { StateView } from './ui/StateView';
@@ -93,7 +95,10 @@ import {
   HelpCircle,
   Info,
   Sliders,
-  Grid
+  Grid,
+  Share2,
+  Star,
+  Sparkles
 } from 'lucide-react';
 import { QRCodeSVG } from 'qrcode.react';
 import { 
@@ -125,9 +130,672 @@ const formatForInput = (dateValue: any): string => {
   return d ? d.toISOString().split('T')[0] : '';
 };
 
+const isStudentTrulyActive = (s: Student | undefined | null): boolean => {
+  if (!s) return false;
+  if (s.status !== 'active') return false;
+  if (!s.expiryDate && !(s as any).endDate) return true;
+  const expiry = toJSDate(s.expiryDate || (s as any).endDate);
+  if (!expiry) return true;
+  const expEnd = new Date(expiry);
+  expEnd.setHours(23, 59, 59, 999);
+  return expEnd.getTime() >= Date.now();
+};
+
 const paginate = (array: any[], page: number, pageSize = 10) => {
   return array.slice((page - 1) * pageSize, page * pageSize);
 };
+
+const parseTimeToMinutes = (timeStr: string): number => {
+  if (!timeStr) return 0;
+  const match = timeStr.trim().match(/^(\d{1,2}):(\d{2})\s*(AM|PM)?$/i);
+  if (!match) return 0;
+  let hours = parseInt(match[1], 10);
+  const minutes = parseInt(match[2], 10);
+  const ampm = match[3];
+
+  if (ampm) {
+    const isPM = ampm.toUpperCase() === 'PM';
+    if (isPM && hours < 12) hours += 12;
+    if (!isPM && hours === 12) hours = 0;
+  }
+  return hours * 60 + minutes;
+};
+
+const minutesToTimeString = (mins: number): string => {
+  const normalizedMins = (mins + 1440) % 1440;
+  let hours = Math.floor(normalizedMins / 60);
+  const minutes = normalizedMins % 60;
+  const ampm = hours >= 12 ? 'PM' : 'AM';
+  hours = hours % 12;
+  if (hours === 0) hours = 12;
+  return `${String(hours).padStart(2, '0')}:${String(minutes).padStart(2, '0')} ${ampm}`;
+};
+
+const calculateEndTime = (startTimeStr: string, durationHours: number): string => {
+  if (!startTimeStr) return '';
+  const startMins = parseTimeToMinutes(startTimeStr);
+  const endMins = (startMins + durationHours * 60) % 1440;
+  return minutesToTimeString(endMins);
+};
+
+const checkTimeSlotOverlap = (start1: string, end1: string, start2: string, end2: string): boolean => {
+  const s1 = parseTimeToMinutes(start1);
+  const e1 = parseTimeToMinutes(end1);
+  const s2 = parseTimeToMinutes(start2);
+  const e2 = parseTimeToMinutes(end2);
+
+  const getSegments = (s: number, e: number): [number, number][] => {
+    if (s === e) return [[0, 1440]];
+    if (s < e) return [[s, e]];
+    return [[s, 1440], [0, e]];
+  };
+
+  const segments1 = getSegments(s1, e1);
+  const segments2 = getSegments(s2, e2);
+
+  for (const [a1, b1] of segments1) {
+    for (const [a2, b2] of segments2) {
+      if (Math.max(a1, a2) < Math.min(b1, b2)) {
+        return true;
+      }
+    }
+  }
+  return false;
+};
+
+const getSeatMaxFreeDuration = (
+  seatNumber: number,
+  students: Student[],
+  excludeStudentId?: string,
+  operatingInfo?: ReturnType<typeof getLibraryOperatingHours>
+): number => {
+  const activeOccupants = students.filter(s => s.seatNumber === seatNumber && isStudentTrulyActive(s) && (!excludeStudentId || s.id !== excludeStudentId));
+  const openMin = operatingInfo && !operatingInfo.is24Hours ? operatingInfo.openMinutes : 0;
+  const closeMin = operatingInfo && !operatingInfo.is24Hours ? operatingInfo.closeMinutes : 1440;
+  const totalOperating = operatingInfo ? operatingInfo.totalHours : 24;
+
+  if (activeOccupants.length === 0) return totalOperating;
+  
+  const occupiedMinutes = new Array(1440).fill(false);
+
+  if (operatingInfo && !operatingInfo.is24Hours) {
+    for (let i = 0; i < 1440; i++) {
+      if (i < openMin || i >= closeMin) {
+        occupiedMinutes[i] = true;
+      }
+    }
+  }
+  
+  for (const s of activeOccupants) {
+    const sStartStr = s.slotStartTime || (operatingInfo ? operatingInfo.openTime : '08:00 AM');
+    const sDuration = getStudentActualDuration(s);
+    const sEndStr = calculateEndTime(sStartStr, sDuration);
+    const start = parseTimeToMinutes(sStartStr);
+    const end = parseTimeToMinutes(sEndStr);
+    
+    if (sDuration >= totalOperating || start === end) {
+      for (let i = 0; i < 1440; i++) occupiedMinutes[i] = true;
+    } else if (start < end) {
+      for (let i = start; i < end; i++) occupiedMinutes[i] = true;
+    } else {
+      for (let i = start; i < 1440; i++) occupiedMinutes[i] = true;
+      for (let i = 0; i < end; i++) occupiedMinutes[i] = true;
+    }
+  }
+  
+  let maxFreeMinutes = 0;
+  let currentFreeMinutes = 0;
+  
+  for (let i = openMin; i < closeMin; i++) {
+    if (!occupiedMinutes[i]) {
+      currentFreeMinutes++;
+      if (currentFreeMinutes > maxFreeMinutes) {
+        maxFreeMinutes = currentFreeMinutes;
+      }
+    } else {
+      currentFreeMinutes = 0;
+    }
+  }
+  
+  return maxFreeMinutes / 60;
+};
+
+const checkSeatAvailability = (
+  seatNumber: number,
+  students: Student[],
+  planDuration: number,
+  slotStartTime: string,
+  excludeStudentId?: string,
+  operatingInfo?: ReturnType<typeof getLibraryOperatingHours>,
+  seatOverrides?: Record<string, { status: string; customLabel?: string }>
+): boolean => {
+  if (seatOverrides && seatOverrides[seatNumber]) {
+    const overrideStatus = seatOverrides[seatNumber].status;
+    if (overrideStatus === 'reserved' || overrideStatus === 'maintenance') {
+      return false;
+    }
+  }
+
+  const activeOccupants = students.filter(s => s.seatNumber === seatNumber && isStudentTrulyActive(s) && (!excludeStudentId || s.id !== excludeStudentId));
+  if (activeOccupants.length === 0) return true;
+
+  const totalOperating = operatingInfo ? operatingInfo.totalHours : 24;
+
+  if (slotStartTime && slotStartTime !== 'all') {
+    const duration = planDuration > 0 ? planDuration : getStudentActualDuration(activeOccupants[0]);
+    const requestedEnd = calculateEndTime(slotStartTime, duration);
+    const isOccupied = activeOccupants.some(s => {
+      const sStart = s.slotStartTime || (operatingInfo ? operatingInfo.openTime : '08:00 AM');
+      const sDur = getStudentActualDuration(s);
+      const sEnd = calculateEndTime(sStart, sDur);
+      if (sDur >= totalOperating) return true;
+      return checkTimeSlotOverlap(slotStartTime, requestedEnd, sStart, sEnd);
+    });
+    return !isOccupied;
+  }
+
+  if (planDuration > 0) {
+    const maxFree = getSeatMaxFreeDuration(seatNumber, students, excludeStudentId, operatingInfo);
+    return maxFree >= planDuration;
+  }
+
+  return false;
+};
+
+const parsePlanLimitHours = (planDuration?: string, studyDuration?: number, operatingInfo?: ReturnType<typeof getLibraryOperatingHours>): number => {
+  if (planDuration) {
+    const str = String(planDuration).toLowerCase().trim();
+    if (str.includes('24') || str === '24h') {
+      return operatingInfo && !operatingInfo.is24Hours ? operatingInfo.totalHours : 24;
+    }
+    if (str.includes('full')) {
+      return operatingInfo && !operatingInfo.is24Hours ? operatingInfo.totalHours : 24;
+    }
+    if (str.includes('17') || str === '17h') return 17;
+    if (str.includes('16') || str === '16h') return 16;
+    if (str.includes('12') || str === '12h' || str.includes('half')) return 12;
+    if (str.includes('10') || str === '10h') return 10;
+    if (str.includes('8') || str === '8h') return 8;
+    if (str.includes('6') || str === '6h') return 6;
+    if (str.includes('4') || str === '4h') return 4;
+    const num = parseInt(str, 10);
+    if (!isNaN(num) && num > 0) return num;
+  }
+  if (studyDuration && studyDuration > 0) return studyDuration;
+  return operatingInfo ? operatingInfo.totalHours : 12;
+};
+
+const getStudentActualDuration = (s: any, operatingInfo?: ReturnType<typeof getLibraryOperatingHours>): number => {
+  if (!s) return 12;
+  return parsePlanLimitHours(s.planDuration, s.studyDuration, operatingInfo);
+};
+
+const getLibraryOperatingHours = (lib?: Partial<Library> | null) => {
+  const is24 = lib?.is24Hours ?? true;
+  if (is24) {
+    return {
+      is24Hours: true,
+      openTime: '12:00 AM',
+      closeTime: '12:00 AM',
+      openMinutes: 0,
+      closeMinutes: 1440,
+      totalHours: 24,
+    };
+  }
+
+  const openStr = lib?.openTime || '06:00 AM';
+  const closeStr = lib?.closeTime || '11:00 PM';
+
+  const openMin = parseTimeToMinutes(openStr);
+  let closeMin = parseTimeToMinutes(closeStr);
+
+  if (closeMin <= openMin) {
+    closeMin += 1440;
+  }
+
+  const diffMins = closeMin - openMin;
+  const totalHours = Math.round((diffMins / 60) * 10) / 10;
+
+  return {
+    is24Hours: false,
+    openTime: openStr,
+    closeTime: closeStr,
+    openMinutes: openMin,
+    closeMinutes: closeMin,
+    totalHours: totalHours > 0 ? totalHours : 24,
+  };
+};
+
+const getAvailablePlanDurations = (operatingInfo: ReturnType<typeof getLibraryOperatingHours>) => {
+  const { totalHours, is24Hours } = operatingInfo;
+  if (is24Hours || totalHours >= 24) {
+    return [
+      { hours: 4, label: '4H', sublabel: 'Hrs' },
+      { hours: 6, label: '6H', sublabel: 'Hrs' },
+      { hours: 8, label: '8H', sublabel: 'Hrs' },
+      { hours: 10, label: '10H', sublabel: 'Hrs' },
+      { hours: 12, label: '12H', sublabel: 'Hrs' },
+      { hours: 16, label: '16H', sublabel: 'Hrs' },
+      { hours: 24, label: 'Full', sublabel: '24H' },
+    ];
+  }
+
+  const standardSteps = [4, 6, 8, 10, 12, 16];
+  const result: { hours: number; label: string; sublabel: string }[] = [];
+
+  for (const step of standardSteps) {
+    if (step < totalHours) {
+      result.push({ hours: step, label: `${step}H`, sublabel: 'Hrs' });
+    }
+  }
+
+  result.push({ hours: totalHours, label: 'Full Day', sublabel: `${totalHours}H` });
+
+  return result;
+};
+
+const generateTimeOptions = (): string[] => {
+  const options: string[] = [];
+  for (let h = 0; h < 24; h++) {
+    const ampm = h >= 12 ? 'PM' : 'AM';
+    const displayH = h % 12 === 0 ? 12 : h % 12;
+    options.push(`${String(displayH).padStart(2, '0')}:00 ${ampm}`);
+  }
+  return options;
+};
+
+const formatMinuteToTimeStr = (min: number): string => {
+  return minutesToTimeString(min);
+};
+
+const getValidStartTimeOptions = (
+  studyDuration?: number,
+  operatingInfo?: ReturnType<typeof getLibraryOperatingHours>
+): string[] => {
+  const all = generateTimeOptions();
+  if (!operatingInfo || operatingInfo.is24Hours) {
+    return all;
+  }
+
+  const { openMinutes, closeMinutes, totalHours, openTime } = operatingInfo;
+  const durHours = studyDuration && studyDuration > 0 ? studyDuration : 1;
+
+  if (durHours >= totalHours) {
+    return [openTime];
+  }
+
+  const durMins = durHours * 60;
+  const maxStartMin = closeMinutes - durMins;
+
+  return all.filter(timeStr => {
+    const startMin = parseTimeToMinutes(timeStr);
+    return startMin >= openMinutes && startMin <= maxStartMin;
+  });
+};
+
+const generateSmartSlots = (
+  durationHours: number,
+  operatingInfo?: ReturnType<typeof getLibraryOperatingHours>,
+  activeSeatStudents?: any[]
+) => {
+  const slots: { startStr: string; endStr: string; startMin: number; endMin: number }[] = [];
+  const openMin = operatingInfo && !operatingInfo.is24Hours ? operatingInfo.openMinutes : 0;
+  const closeMin = operatingInfo && !operatingInfo.is24Hours ? operatingInfo.closeMinutes : 1440;
+  const totalOperating = operatingInfo ? operatingInfo.totalHours : 24;
+
+  const durMins = Math.round(durationHours * 60);
+  if (durMins <= 0) return slots;
+
+  const activeStudents = (activeSeatStudents || []).filter(s => isStudentTrulyActive(s));
+
+  if (durationHours >= totalOperating) {
+    if (activeStudents.length === 0) {
+      slots.push({
+        startStr: formatMinuteToTimeStr(openMin),
+        endStr: formatMinuteToTimeStr(closeMin),
+        startMin: openMin,
+        endMin: closeMin,
+      });
+    }
+    return slots;
+  }
+
+  const bookings = activeStudents.map(s => {
+    const sStart = parseTimeToMinutes(s.slotStartTime || (operatingInfo ? operatingInfo.openTime : '08:00 AM'));
+    const sDur = getStudentActualDuration(s, operatingInfo);
+    const sEnd = sStart + Math.round(sDur * 60);
+    return { start: sStart, end: Math.min(closeMin, sEnd) };
+  }).sort((a, b) => a.start - b.start);
+
+  const freeGaps: { start: number; end: number }[] = [];
+  let currentPointer = openMin;
+
+  for (const b of bookings) {
+    if (b.start > currentPointer) {
+      freeGaps.push({ start: currentPointer, end: Math.min(b.start, closeMin) });
+    }
+    currentPointer = Math.max(currentPointer, b.end);
+  }
+  if (currentPointer < closeMin) {
+    freeGaps.push({ start: currentPointer, end: closeMin });
+  }
+
+  for (const gap of freeGaps) {
+    const gapDurationMins = gap.end - gap.start;
+    if (gapDurationMins < durMins) continue;
+
+    let st = gap.start;
+    while (st + durMins <= gap.end) {
+      const en = st + durMins;
+      if (!slots.some(s => s.startMin === st && s.endMin === en)) {
+        slots.push({
+          startStr: formatMinuteToTimeStr(st),
+          endStr: formatMinuteToTimeStr(en),
+          startMin: st,
+          endMin: en,
+        });
+      }
+      st += durMins;
+    }
+  }
+
+  return slots.sort((a, b) => a.startMin - b.startMin);
+};
+
+const getRecommendedSlotIndex = (
+  slots: { startStr: string; endStr: string; startMin: number; endMin: number }[],
+  availabilityMap: boolean[]
+): number => {
+  const availableIndexes = slots
+    .map((_, idx) => idx)
+    .filter(idx => availabilityMap[idx]);
+
+  if (availableIndexes.length === 0) return -1;
+  if (availableIndexes.length === 1) return availableIndexes[0];
+
+  const now = new Date();
+  const nowMins = now.getHours() * 60 + now.getMinutes();
+
+  const upcomingIdx = availableIndexes.find(idx => {
+    const slot = slots[idx];
+    return slot.endMin > nowMins;
+  });
+
+  if (upcomingIdx !== undefined) {
+    return upcomingIdx;
+  }
+
+  return availableIndexes[0];
+};
+
+const getSeatOccupiedHours = (seatNum: number, allStudents: any[], operatingInfo?: ReturnType<typeof getLibraryOperatingHours>): number => {
+  const seatStudents = allStudents.filter(s => s.seatNumber === seatNum && isStudentTrulyActive(s));
+  if (seatStudents.length === 0) return 0;
+
+  const openMin = operatingInfo && !operatingInfo.is24Hours ? operatingInfo.openMinutes : 0;
+  const closeMin = operatingInfo && !operatingInfo.is24Hours ? operatingInfo.closeMinutes : 1440;
+  const totalOperating = operatingInfo ? operatingInfo.totalHours : 24;
+
+  let totalMinutes = 0;
+  for (let min = openMin; min < closeMin; min += 15) {
+    const isOccupiedAtMin = seatStudents.some(s => {
+      const duration = getStudentActualDuration(s);
+      if (duration >= totalOperating) return true;
+      const startStr = s.slotStartTime || '08:00 AM';
+      const endStr = calculateEndTime(startStr, duration);
+      const startMin = parseTimeToMinutes(startStr);
+      let endMin = parseTimeToMinutes(endStr);
+      if (endMin <= startMin) endMin += 1440;
+
+      const checkMin = min;
+      const checkMinNextDay = min + 1440;
+      return (checkMin >= startMin && checkMin < endMin) || (checkMinNextDay >= startMin && checkMinNextDay < endMin);
+    });
+    if (isOccupiedAtMin) {
+      totalMinutes += 15;
+    }
+  }
+
+  return totalMinutes / 60;
+};
+
+const getSeatScheduleBlocks = (seatNum: number, seatStudents: any[], operatingInfo?: ReturnType<typeof getLibraryOperatingHours>) => {
+  const hourOccupants: { name: string; student?: any; startMin: number; endMin: number }[] = [];
+  const openMin = operatingInfo && !operatingInfo.is24Hours ? operatingInfo.openMinutes : 0;
+  const closeMin = operatingInfo && !operatingInfo.is24Hours ? operatingInfo.closeMinutes : 1440;
+  const totalOperating = operatingInfo ? operatingInfo.totalHours : 24;
+
+  for (let min = openMin; min < closeMin; min += 60) {
+    const startMin = min;
+    const endMin = Math.min(closeMin, min + 60);
+
+    let occupantName = 'Free';
+    let occupantStudent: any = undefined;
+
+    for (const s of seatStudents) {
+      if (s.seatNumber && s.seatNumber !== seatNum) continue;
+      if (!isStudentTrulyActive(s)) continue;
+
+      const sStartStr = s.slotStartTime || '08:00 AM';
+      const sDur = getStudentActualDuration(s);
+      const sEndStr = calculateEndTime(sStartStr, sDur);
+      
+      const sStart = parseTimeToMinutes(sStartStr);
+      const sEnd = parseTimeToMinutes(sEndStr);
+
+      const getSegments = (start: number, end: number): [number, number][] => {
+        if (sDur >= totalOperating) return [[0, 1440]];
+        if (start < end) return [[start, end]];
+        return [[start, 1440], [0, end]];
+      };
+
+      const segments = getSegments(sStart, sEnd);
+      let overlaps = false;
+      for (const [a, b] of segments) {
+        if (Math.max(a, startMin) < Math.min(b, endMin)) {
+          overlaps = true;
+          break;
+        }
+      }
+
+      if (overlaps) {
+        occupantName = s.name;
+        occupantStudent = s;
+        break;
+      }
+    }
+
+    hourOccupants.push({ name: occupantName, student: occupantStudent, startMin, endMin });
+  }
+
+  if (hourOccupants.length === 0) return [];
+
+  const blocks: { startHourMin: number; endHourMin: number; occupant: string; student?: any }[] = [];
+  let currentOccupant = hourOccupants[0].name;
+  let currentStudent = hourOccupants[0].student;
+  let startMin = hourOccupants[0].startMin;
+  let endMin = hourOccupants[0].endMin;
+
+  for (let i = 1; i < hourOccupants.length; i++) {
+    if (hourOccupants[i].name === currentOccupant) {
+      endMin = hourOccupants[i].endMin;
+    } else {
+      blocks.push({ startHourMin: startMin, endHourMin: endMin, occupant: currentOccupant, student: currentStudent });
+      currentOccupant = hourOccupants[i].name;
+      currentStudent = hourOccupants[i].student;
+      startMin = hourOccupants[i].startMin;
+      endMin = hourOccupants[i].endMin;
+    }
+  }
+  blocks.push({ startHourMin: startMin, endHourMin: endMin, occupant: currentOccupant, student: currentStudent });
+
+  return blocks;
+};
+
+const formatHourIndex = (h: number): string => {
+  const norm = h % 24;
+  const ampm = norm >= 12 ? 'PM' : 'AM';
+  const displayH = norm % 12 === 0 ? 12 : norm % 12;
+  return `${String(displayH).padStart(2, '0')}:00 ${ampm}`;
+};
+
+function ShareInquirySection({ library }: { library: any }) {
+  const origin = typeof window !== 'undefined' ? window.location.origin : '';
+  const inquiryUrl = `${origin}/inquiry/${library?.id || ''}`;
+  const [phone, setPhone] = useState('');
+  const [message, setMessage] = useState(
+    `Hello! Interested in joining ${library?.name || 'our library'}? Fill out our quick admission inquiry form here: ${inquiryUrl}`
+  );
+
+  const handleWhatsAppShare = () => {
+    const cleanPhone = phone.replace(/\D/g, '').replace(/^91/, '');
+    const encodedMsg = encodeURIComponent(message);
+    const waUrl = cleanPhone 
+      ? `https://wa.me/91${cleanPhone}?text=${encodedMsg}`
+      : `https://api.whatsapp.com/send?text=${encodedMsg}`;
+    window.open(waUrl, '_blank');
+    toast.success("Opening WhatsApp sharing flow...");
+  };
+
+  const handleNativeShare = async () => {
+    if (typeof navigator !== 'undefined' && navigator.share) {
+      try {
+        await navigator.share({
+          title: library?.name || 'Library Inquiry',
+          text: message,
+          url: inquiryUrl,
+        });
+        toast.success('Shared successfully!');
+      } catch (err) {
+        // User cancelled or share failed
+      }
+    } else {
+      navigator.clipboard.writeText(`${message}\n${inquiryUrl}`);
+      toast.success('Link and message copied to clipboard!');
+    }
+  };
+
+  const handleCopyLink = () => {
+    navigator.clipboard.writeText(inquiryUrl);
+    toast.success("Inquiry form link copied to clipboard!");
+  };
+
+  return (
+    <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
+      {/* Left Column: WhatsApp Form & Actions */}
+      <div className="lg:col-span-7 space-y-6">
+        <div className="space-y-4">
+          <div className="space-y-2">
+            <Label className="text-xs font-black uppercase tracking-wider text-slate-500">
+              Recipient Mobile Number (Optional)
+            </Label>
+            <div className="relative">
+              <span className="absolute left-4 top-3.5 text-xs font-extrabold text-slate-400">+91</span>
+              <Input
+                type="tel"
+                placeholder="10-digit mobile number (Leave blank for general WhatsApp share)"
+                value={phone}
+                onChange={(e) => setPhone(e.target.value)}
+                className="rounded-2xl h-12 pl-12 border-slate-200 focus:border-emerald-600 bg-slate-50/50 text-sm font-semibold"
+              />
+            </div>
+            <p className="text-[11px] text-slate-400 font-medium ml-1">
+              If entered, WhatsApp will open a direct chat with this number. If blank, WhatsApp will let you select any contact or group.
+            </p>
+          </div>
+
+          <div className="space-y-2">
+            <Label className="text-xs font-black uppercase tracking-wider text-slate-500">
+              WhatsApp Message Preview
+            </Label>
+            <textarea
+              rows={4}
+              value={message}
+              onChange={(e) => setMessage(e.target.value)}
+              className="w-full rounded-2xl border border-slate-200 focus:border-emerald-600 focus:ring-1 focus:ring-emerald-600 bg-slate-50/50 text-sm font-medium leading-relaxed resize-none p-4 outline-none transition-all"
+            />
+          </div>
+
+          <div className="space-y-2">
+            <Label className="text-xs font-black uppercase tracking-wider text-slate-500">
+              Direct Public Inquiry Form URL
+            </Label>
+            <div className="flex gap-2">
+              <Input
+                readOnly
+                value={inquiryUrl}
+                className="rounded-2xl h-12 border-slate-200 bg-slate-100/70 text-xs font-mono text-slate-700"
+              />
+              <Button
+                variant="outline"
+                onClick={handleCopyLink}
+                className="h-12 px-5 rounded-2xl border-slate-200 font-bold text-slate-700 hover:bg-slate-100 flex items-center gap-2 shrink-0"
+              >
+                <Copy className="w-4 h-4" />
+                Copy
+              </Button>
+            </div>
+          </div>
+        </div>
+
+        {/* Action Buttons */}
+        <div className="pt-2 flex flex-col sm:flex-row gap-3">
+          <Button
+            onClick={handleWhatsAppShare}
+            className="flex-1 h-14 rounded-2xl font-black text-base bg-emerald-600 hover:bg-emerald-700 text-white shadow-xl shadow-emerald-600/25 transition-all active:scale-[0.98] flex items-center justify-center gap-2.5"
+          >
+            <MessageSquare className="w-5 h-5" />
+            Share Inquiry Link via WhatsApp
+          </Button>
+
+          {typeof navigator !== 'undefined' && 'share' in navigator && (
+            <Button
+              variant="outline"
+              onClick={handleNativeShare}
+              className="h-14 px-6 rounded-2xl font-bold text-slate-700 border-slate-200 hover:bg-slate-100 flex items-center justify-center gap-2"
+            >
+              <Share2 className="w-4 h-4" />
+              Native Share
+            </Button>
+          )}
+        </div>
+      </div>
+
+      {/* Right Column: Interactive QR Code Card */}
+      <div className="lg:col-span-5 flex flex-col items-center justify-center p-6 bg-gradient-to-br from-emerald-50/60 to-slate-50 rounded-3xl border border-emerald-100/80 shadow-sm space-y-4 text-center">
+        <div className="p-4 bg-white rounded-3xl shadow-xl border border-slate-100 ring-8 ring-white/80 overflow-hidden">
+          <QRCodeSVG
+            value={inquiryUrl}
+            size={180}
+            level="H"
+            imageSettings={library?.branding?.logoUrl ? {
+              src: library.branding.logoUrl,
+              x: undefined,
+              y: undefined,
+              height: 40,
+              width: 40,
+              excavate: true,
+            } : undefined}
+          />
+        </div>
+        <div className="space-y-1">
+          <h4 className="font-black text-slate-800 text-sm">Scan Inquiry QR Code</h4>
+          <p className="text-xs text-slate-500 font-medium max-w-xs mx-auto">
+            Prospective students can scan this QR code on their mobile devices to open the inquiry form immediately.
+          </p>
+        </div>
+        <Button
+          variant="outline"
+          size="sm"
+          onClick={handleCopyLink}
+          className="rounded-xl border-emerald-200 text-emerald-700 font-bold text-xs hover:bg-emerald-100/50"
+        >
+          <Copy className="w-3.5 h-3.5 mr-1.5" /> Copy Inquiry Link
+        </Button>
+      </div>
+    </div>
+  );
+}
 
 export function LibraryAdminDashboard({ 
   user, 
@@ -150,7 +818,6 @@ export function LibraryAdminDashboard({
   const [logoChanged, setLogoChanged] = useState(false);
   const [students, setStudents] = useState<Student[]>([]);
   const [staff, setStaff] = useState<UserProfile[]>([]);
-  const [invitations, setInvitations] = useState<any[]>([]);
   const [attendance, setAttendance] = useState<AttendanceLog[]>([]);
   const [payments, setPayments] = useState<PaymentRecord[]>([]);
   const [bills, setBills] = useState<Bill[]>([]);
@@ -158,11 +825,6 @@ export function LibraryAdminDashboard({
   const [myInvoices, setMyInvoices] = useState<Invoice[]>([]);
   const [expenses, setExpenses] = useState<Expense[]>([]);
   
-  const [isInviteModalOpen, setIsInviteModalOpen] = useState(false);
-  const [invitePhone, setInvitePhone] = useState('');
-  const [inviteEmail, setInviteEmail] = useState('');
-  const [inviteRole, setInviteRole] = useState<'student' | 'library-staff' | 'library-admin'>('student');
-  const [inviteResult, setInviteResult] = useState<any>(null);
   const [saving, setSaving] = useState(false);
   
   const [activeTab, setActiveTab] = useState('overview');
@@ -311,7 +973,9 @@ export function LibraryAdminDashboard({
   const [isAddingStaff, setIsAddingStaff] = useState(false);
   const [isAddingInquiry, setIsAddingInquiry] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
-  const [editingStudent, setEditingStudent] = useState<(Student & { amount?: number, paymentMethod?: 'cash' | 'online', paymentStatus?: 'pending' | 'paid', startDate?: string, planDuration?: '6h' | '12h' | '24h' }) | null>(null);
+  const [showReactivateConfirm, setShowReactivateConfirm] = useState(false);
+  const [reactivateStudentDoc, setReactivateStudentDoc] = useState<any>(null);
+  const [editingStudent, setEditingStudent] = useState<(Student & { amount?: number, paymentMethod?: 'cash' | 'online', paymentStatus?: 'pending' | 'paid', startDate?: string, planDuration?: '6h' | '12h' | '24h' | string }) | null>(null);
   const [editStudentStep, setEditStudentStep] = useState(1);
 
   const validateAddStudentStep = (step: number) => {
@@ -322,11 +986,19 @@ export function LibraryAdminDashboard({
       else if (!validatePhone(newStudent.phone)) errors.phone = 'Enter a valid 10-digit phone number';
       if (!newStudent.email?.trim() || !validateEmail(newStudent.email)) errors.email = 'A valid email is required for login';
     } else if (step === 2) {
+      if (!newStudent.studyDuration) errors.studyDuration = 'Study duration is required';
+      if (!newStudent.slotStartTime) errors.slotStartTime = 'Time slot is required';
       if (!newStudent.seatNumber || newStudent.seatNumber <= 0) errors.seatNumber = 'Please assign a seat';
       if (!newStudent.startDate) errors.startDate = 'Joining date is required';
       if (!newStudent.endDate) errors.endDate = 'Expiry date is required';
     } else if (step === 3) {
       if (!newStudent.paymentMethod) errors.paymentMethod = 'Please select a payment method';
+      if (!newStudent.baseAmount || Number(newStudent.baseAmount) <= 0) {
+        errors.baseAmount = 'Base Amount is required.';
+      }
+      if (newStudent.amount === '' || newStudent.amount === null || Number(newStudent.amount) <= 0) {
+        errors.amount = 'Payment Amount is required.';
+      }
     }
     setFormErrors(errors);
     return Object.keys(errors).length === 0;
@@ -336,14 +1008,53 @@ export function LibraryAdminDashboard({
     if (!editingStudent) return false;
     const errors: Record<string, string> = {};
     if (step === 1) {
-      if (!editingStudent.name?.trim()) errors.name = 'Full name is required';
-      if (!editingStudent.phone?.trim()) errors.phone = 'Phone number is required';
-      else if (!validatePhone(editingStudent.phone)) errors.phone = 'Enter a valid 10-digit phone number';
-      if (editingStudent.email && !validateEmail(editingStudent.email)) errors.email = 'Enter a valid email address';
+      if (!editingStudent.name?.trim()) errors.name = "Full name is required";
+      if (!editingStudent.phone?.trim()) errors.phone = "Phone number is required";
+      else if (!validatePhone(editingStudent.phone)) errors.phone = "Enter a valid 10-digit phone number";
+      if (editingStudent.email && !validateEmail(editingStudent.email)) errors.email = "Enter a valid email address";
     } else if (step === 2) {
-      if (!editingStudent.seatNumber) errors.seatNumber = 'Please assign a seat';
+      if (editingStudent.status === "active" && (!editingStudent.seatNumber || editingStudent.seatNumber <= 0)) {
+        errors.seatNumber = "Please assign a seat";
+      }
     }
     setFormErrors(errors);
+    return Object.keys(errors).length === 0;
+  };
+
+
+  const validateEditStudentForm = () => {
+    if (!editingStudent) return false;
+    const errors: Record<string, string> = {};
+
+    if (!editingStudent.name?.trim()) {
+      errors.name = "Full name is required";
+    }
+    if (!editingStudent.phone?.trim()) {
+      errors.phone = "Phone number is required";
+    } else if (!validatePhone(editingStudent.phone)) {
+      errors.phone = "Enter a valid 10-digit phone number";
+    }
+    if (editingStudent.email?.trim() && !validateEmail(editingStudent.email)) {
+      errors.email = "Enter a valid email address";
+    }
+
+    if (editingStudent.status === "active" && (!editingStudent.seatNumber || editingStudent.seatNumber <= 0)) {
+      errors.seatNumber = "Please assign a seat for an active student";
+    }
+
+    setFormErrors(errors);
+
+    if (errors.name || errors.phone || errors.email) {
+      setEditStudentStep(1);
+      toast.error("Please fix errors in Personal Details");
+      return false;
+    }
+    if (errors.seatNumber) {
+      setEditStudentStep(2);
+      toast.error("Please assign a seat for the active student");
+      return false;
+    }
+
     return Object.keys(errors).length === 0;
   };
   const [newStaff, setNewStaff] = useState({ name: '', email: '', phone: '', role: 'library-staff' as 'library-staff' });
@@ -374,8 +1085,16 @@ export function LibraryAdminDashboard({
     amount: '' as string | number,
     paymentMethod: '' as '' | 'cash' | 'online',
     paymentStatus: 'pending' as 'pending' | 'paid',
-    planDuration: '6h' as '6h' | '12h' | '24h'
+    planDuration: '6h' as string,
+    studyDuration: 0,
+    slotStartTime: '08:00 AM',
+    slotEndTime: ''
   });
+
+  // Quick Availability Search & Nested Seat Inspector States
+  const [searchDuration, setSearchDuration] = useState<number>(0);
+  const [searchStartTime, setSearchStartTime] = useState<string>('08:00 AM');
+  const [inspectedSeatNum, setInspectedSeatNum] = useState<number | null>(null);
   const [newInquiry, setNewInquiry] = useState<{name: string, phone: string, source: string, followUpDate?: Date}>({ name: '', phone: '', source: 'walk-in' });
   const [inquiryFilter, setInquiryFilter] = useState<'all' | 'today' | 'week' | 'month'>('all');
   const [inquiryStatusFilter, setInquiryStatusFilter] = useState<'all' | 'pending' | 'converted' | 'rejected'>('pending');
@@ -429,14 +1148,99 @@ export function LibraryAdminDashboard({
   });
   const [convertingInquiryId, setConvertingInquiryId] = useState<string | null>(null);
   const [lastProcessedTime, setLastProcessedTime] = useState<Record<string, number>>({});
+  const [expiredStudentModal, setExpiredStudentModal] = useState<{ open: boolean; studentName: string } | null>(null);
+  const [selectedLeftStudent, setSelectedLeftStudent] = useState<Student | null>(null);
+  const [leftStudentModalTab, setLeftStudentModalTab] = useState<'profile' | 'attendance' | 'payments' | 'subscriptions'>('profile');
+
+  const handleExportLeftStudentData = (s: Student) => {
+    const studentAttendance = attendance.filter(a => a.studentId === s.id || a.studentName === s.name);
+    const studentBills = bills.filter(b => b.studentId === s.id || b.studentName === s.name);
+    const payload = {
+      profile: {
+        id: s.id,
+        customId: s.studentCustomId || 'N/A',
+        name: s.name,
+        email: s.email,
+        phone: s.phone,
+        joinDate: s.createdAt ? format(toJSDate(s.createdAt)!, 'yyyy-MM-dd') : 'N/A',
+        leftDate: s.leftLibraryAt ? format(toJSDate(s.leftLibraryAt)!, 'yyyy-MM-dd') : 'N/A',
+        lastSeatNumber: s.lastSeatNumber || s.seatNumber || 'N/A',
+        planDuration: s.planDuration || 'N/A',
+        unlinkedReason: s.unlinkedReason || 'Left Library'
+      },
+      attendanceCount: studentAttendance.length,
+      billsCount: studentBills.length,
+      attendanceHistory: studentAttendance.map(a => ({
+        date: a.date,
+        checkIn: a.checkInTime ? format(toJSDate(a.checkInTime)!, 'yyyy-MM-dd HH:mm:ss') : '--',
+        checkOut: a.checkOutTime ? format(toJSDate(a.checkOutTime)!, 'yyyy-MM-dd HH:mm:ss') : '--',
+        status: a.status
+      })),
+      paymentHistory: studentBills.map(b => ({
+        billId: b.id,
+        amount: b.amount,
+        status: b.status,
+        dueDate: b.dueDate,
+        paidAt: b.paidAt
+      }))
+    };
+
+    const dataStr = "data:text/json;charset=utf-8," + encodeURIComponent(JSON.stringify(payload, null, 2));
+    const dl = document.createElement('a');
+    dl.setAttribute("href", dataStr);
+    dl.setAttribute("download", `left_student_archive_${s.name.replace(/\s+/g, '_')}_${s.id.substring(0, 6)}.json`);
+    document.body.appendChild(dl);
+    dl.click();
+    dl.remove();
+    toast.success(`Exported complete archived data for ${s.name}`);
+  };
+
+  const handleReactivateLeftStudent = (s: Student) => {
+    setConfirmationModal({
+      isOpen: true,
+      title: `Reactivate ${s.name}?`,
+      description: `This will reactivate ${s.name}'s membership in ${library?.name || 'the library'}. They will be allowed to log in and select a plan/seat.`,
+      confirmText: 'Reactivate Member',
+      cancelText: 'Cancel',
+      variant: 'default',
+      onConfirm: async () => {
+        try {
+          const batch = writeBatch(db);
+          const studentRef = doc(db, 'students', s.id);
+          const userRef = doc(db, 'users', s.id);
+
+          batch.update(studentRef, {
+            status: 'active',
+            updatedAt: serverTimestamp(),
+            unlinkedReason: deleteField()
+          });
+
+          batch.update(userRef, {
+            libraryId: library?.id,
+            status: 'active',
+            updatedAt: serverTimestamp()
+          });
+
+          await batch.commit();
+          toast.success(`${s.name} reactivated successfully.`);
+          setConfirmationModal(prev => ({ ...prev, isOpen: false }));
+          setSelectedLeftStudent(null);
+        } catch (err) {
+          console.error("Reactivate student error:", err);
+          toast.error("Failed to reactivate student profile.");
+        }
+      }
+    });
+  };
   const isProcessingRef = useRef(false);
 
   const [overtimePage, setOvertimePage] = useState(1);
   const overtimePageLimit = 5;
 
   const isMobile = useMediaQuery("(max-width: 1023px)");
-  const activeStudentsList = students.filter(s => s.status !== 'inactive');
+  const activeStudentsList = students.filter(s => s.status !== 'inactive' && s.status !== 'left' && s.status !== 'left_library');
   const disabledStudents = students.filter(s => s.status === 'inactive');
+  const leftStudentsList = students.filter(s => s.status === 'left' || s.status === 'left_library');
 
   const filteredActiveStudentsList = useMemo(() => {
     if (!studentSearch) return activeStudentsList;
@@ -462,16 +1266,19 @@ export function LibraryAdminDashboard({
     );
   }, [disabledStudents, studentSearch]);
 
-  const parsePlanLimitHours = (planDuration?: string): number => {
-    if (!planDuration) return 12; // default 12 hours if unspecified
-    const str = String(planDuration).toLowerCase().trim();
-    if (str === '6h' || str === '6' || str.includes('6 hour') || str.includes('6 hr')) return 6;
-    if (str === '12h' || str === '12' || str.includes('12 hour') || str.includes('12 hr') || str.includes('half')) return 12;
-    if (str === '24h' || str === '24' || str.includes('24 hour') || str.includes('24 hr') || str.includes('full')) return 24;
-    const num = parseInt(str, 10);
-    if (!isNaN(num) && num > 0) return num;
-    return 12;
-  };
+  const filteredLeftStudentsList = useMemo(() => {
+    if (!studentSearch) return leftStudentsList;
+    const query = studentSearch.toLowerCase().trim();
+    return leftStudentsList.filter(s => 
+      (s.name && s.name.toLowerCase().includes(query)) || 
+      (s.phone && s.phone.includes(query)) || 
+      (s.email && s.email.toLowerCase().includes(query)) ||
+      (s.studentCustomId && s.studentCustomId.toLowerCase().includes(query)) ||
+      (s.id && s.id.toLowerCase().includes(query))
+    );
+  }, [leftStudentsList, studentSearch]);
+
+  // parsePlanLimitHours is defined globally
 
   const limitExhaustData = useMemo(() => {
     const exhausted: any[] = [];
@@ -568,10 +1375,57 @@ export function LibraryAdminDashboard({
   }, [attendance, students, studentSearch]);
 
   // Pagination states
+  const [limitAlertsEnabled, setLimitAlertsEnabled] = useState(true);
+  const [activeLimitAlertStudent, setActiveLimitAlertStudent] = useState<any | null>(null);
+  const [acknowledgedLimitAlerts, setAcknowledgedLimitAlerts] = useState<Record<string, boolean>>(() => {
+    try {
+      const savedGlobal = localStorage.getItem('acknowledged_limit_alerts_global');
+      const savedLib = library?.id ? localStorage.getItem('acknowledged_limit_alerts_' + library.id) : null;
+      const parsedGlobal = savedGlobal ? JSON.parse(savedGlobal) : {};
+      const parsedLib = savedLib ? JSON.parse(savedLib) : {};
+      return { ...parsedGlobal, ...parsedLib };
+    } catch {
+      return {};
+    }
+  });
+
+  useEffect(() => {
+    if (library?.id) {
+      try {
+        const saved = localStorage.getItem('acknowledged_limit_alerts_' + library.id);
+        const savedGlobal = localStorage.getItem('acknowledged_limit_alerts_global');
+        const parsed = saved ? JSON.parse(saved) : {};
+        const parsedGlobal = savedGlobal ? JSON.parse(savedGlobal) : {};
+        setAcknowledgedLimitAlerts(prev => ({ ...prev, ...parsedGlobal, ...parsed }));
+      } catch {}
+    }
+  }, [library?.id]);
+
+  useEffect(() => {
+    try {
+      const serialized = JSON.stringify(acknowledgedLimitAlerts);
+      localStorage.setItem('acknowledged_limit_alerts_global', serialized);
+      if (library?.id) {
+        localStorage.setItem('acknowledged_limit_alerts_' + library.id, serialized);
+      }
+    } catch {}
+  }, [acknowledgedLimitAlerts, library?.id]);
+
+  useEffect(() => {
+    if (limitAlertsEnabled && limitExhaustData.length > 0) {
+      const unacknowledged = limitExhaustData.find(item => !acknowledgedLimitAlerts[`${item.studentId}-${item.date}`]);
+      if (unacknowledged && !activeLimitAlertStudent) {
+        setActiveLimitAlertStudent(unacknowledged);
+      }
+    }
+  }, [limitExhaustData, limitAlertsEnabled, acknowledgedLimitAlerts]);
+
   const [limitExhaustPage, setLimitExhaustPage] = useState(1);
   const [limitExhaustPageSize, setLimitExhaustPageSize] = useState(10);
   const [peoplePage, setPeoplePage] = useState(1);
   const [peoplePageSize, setPeoplePageSize] = useState(10);
+  const [leftStudentsPage, setLeftStudentsPage] = useState(1);
+  const [leftStudentsPageSize, setLeftStudentsPageSize] = useState(10);
 
   const [attendancePage, setAttendancePage] = useState(1);
   const [attendancePageSize, setAttendancePageSize] = useState(10);
@@ -602,10 +1456,36 @@ export function LibraryAdminDashboard({
 
   // Visual Seat Layout Designer state
   const [seatSearchQuery, setSeatSearchQuery] = useState('');
-  const [seatFilterStatus, setSeatFilterStatus] = useState<'all' | 'free' | 'occupied' | 'reserved' | 'maintenance'>('all');
+  const [debouncedSeatSearchQuery, setDebouncedSeatSearchQuery] = useState('');
+  const [isFiltersCollapsed, setIsFiltersCollapsed] = useState(false);
+
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      setDebouncedSeatSearchQuery(seatSearchQuery);
+    }, 250);
+    return () => clearTimeout(timer);
+  }, [seatSearchQuery]);
+  const [seatFilterStatus, setSeatFilterStatus] = useState<'all' | 'free' | 'occupied' | 'partially_booked' | 'fully_occupied' | 'reserved' | 'maintenance'>('all');
   const [seatShiftFilter, setSeatShiftFilter] = useState<string>('all');
   const [seatsPerRow, setSeatsPerRow] = useState<number>(10);
   const [selectedSeatNum, setSelectedSeatNum] = useState<number | null>(null);
+  const [expandedStudentId, setExpandedStudentId] = useState<string | null>(null);
+  const [inspectorTab, setInspectorTab] = useState<'info' | 'book'>('info');
+  const [inspectorDuration, setInspectorDuration] = useState<number>(12);
+  const [inspectorStartTime, setInspectorStartTime] = useState<string>('08:00 AM');
+
+  useEffect(() => {
+    if (selectedSeatNum !== null) {
+      const activeSeatStudents = students.filter(s => s.seatNumber === selectedSeatNum && isStudentTrulyActive(s));
+      if (activeSeatStudents.length > 0) {
+        setExpandedStudentId(activeSeatStudents[0].id);
+      } else {
+        setExpandedStudentId(null);
+      }
+    } else {
+      setExpandedStudentId(null);
+    }
+  }, [selectedSeatNum, students]);
   const [isSeatChangeOpen, setIsSeatChangeOpen] = useState(false);
   const [newTargetSeatNum, setNewTargetSeatNum] = useState<number>(0);
   const [isChangingSeatLoading, setIsChangingSeatLoading] = useState(false);
@@ -613,6 +1493,8 @@ export function LibraryAdminDashboard({
 
   // Enhanced Seat Layout Admin Panel states (Matching UI Spec)
   const [seatMode, setSeatMode] = useState<'view' | 'edit'>('view');
+  const [seatLayoutPlanDuration, setSeatLayoutPlanDuration] = useState<number>(0);
+  const [seatLayoutSlotStartTime, setSeatLayoutSlotStartTime] = useState<string>('');
   const [seatRows, setSeatRows] = useState<number>(5);
   const [seatCols, setSeatCols] = useState<number>(10);
   const [seatShape, setSeatShape] = useState<'seat' | 'square' | 'desk' | 'pill'>('seat');
@@ -622,6 +1504,51 @@ export function LibraryAdminDashboard({
   const [draggedCellKey, setDraggedCellKey] = useState<string | null>(null);
   const [editingSeatItem, setEditingSeatItem] = useState<{ seatNum: number; cellKey: string; label: string; status: 'free' | 'occupied' | 'reserved' | 'maintenance' } | null>(null);
   const [isSeatPickerOpen, setIsSeatPickerOpen] = useState(false);
+  const [isSeatFiltersOpen, setIsSeatFiltersOpen] = useState(false);
+
+  // Tracking saved layout state for unsaved changes detection & discard
+  const [savedLayout, setSavedLayout] = useState<{
+    rows: number;
+    cols: number;
+    shape: 'seat' | 'square' | 'desk' | 'pill';
+    size: 'sm' | 'md' | 'lg';
+    overrides: Record<string, { status: 'free' | 'occupied' | 'reserved' | 'maintenance'; customLabel?: string }>;
+    matrixMap: Record<string, number>;
+  } | null>(null);
+  const [isDiscardConfirmOpen, setIsDiscardConfirmOpen] = useState(false);
+
+  const hasUnsavedChanges = useMemo(() => {
+    if (!savedLayout) return false;
+    if (seatRows !== savedLayout.rows) return true;
+    if (seatCols !== savedLayout.cols) return true;
+    if (seatShape !== savedLayout.shape) return true;
+    if (seatSize !== savedLayout.size) return true;
+    if (JSON.stringify(seatOverrides) !== JSON.stringify(savedLayout.overrides)) return true;
+    if (JSON.stringify(seatMatrixMap) !== JSON.stringify(savedLayout.matrixMap)) return true;
+    return false;
+  }, [savedLayout, seatRows, seatCols, seatShape, seatSize, seatOverrides, seatMatrixMap]);
+
+  const discardUnsavedChanges = () => {
+    if (savedLayout) {
+      setSeatRows(savedLayout.rows);
+      setSeatCols(savedLayout.cols);
+      setSeatShape(savedLayout.shape);
+      setSeatSize(savedLayout.size);
+      setSeatOverrides(savedLayout.overrides);
+      setSeatMatrixMap(savedLayout.matrixMap);
+    }
+    setSeatMode('view');
+    setIsDiscardConfirmOpen(false);
+    toast.info("Temporary changes discarded. Saved layout restored.");
+  };
+
+  const handleResetFilters = () => {
+    setSeatFilterStatus('all');
+    setSeatSearchQuery('');
+    setSeatLayoutSlotStartTime('');
+    setSeatLayoutPlanDuration(0);
+    toast.info("Seat layout filters reset.");
+  };
 
   // Helper function to sync seat matrix with current grid dimensions and quota
   const syncSeatMatrix = useCallback((rows: number, cols: number, totalSeats: number, currentMap: Record<string, number>): Record<string, number> => {
@@ -668,15 +1595,27 @@ export function LibraryAdminDashboard({
       const total = library.totalSeats || 50;
       const initialRows = library.seatLayout?.rows || Math.max(5, Math.ceil(total / 10));
       const initialCols = library.seatLayout?.cols || 10;
+      const initialShape = library.seatLayout?.shape || 'seat';
+      const initialSize = library.seatLayout?.size || 'md';
+      const initialOverrides = library.seatLayout?.overrides || {};
+      const loadedMatrix = library.seatLayout?.matrixMap || {};
+      const initialMatrix = syncSeatMatrix(initialRows, initialCols, total, loadedMatrix);
       
       setSeatRows(initialRows);
       setSeatCols(initialCols);
-      if (library.seatLayout?.shape) setSeatShape(library.seatLayout.shape);
-      if (library.seatLayout?.size) setSeatSize(library.seatLayout.size);
-      if (library.seatLayout?.overrides) setSeatOverrides(library.seatLayout.overrides);
-      
-      const loadedMatrix = library.seatLayout?.matrixMap || {};
-      setSeatMatrixMap(syncSeatMatrix(initialRows, initialCols, total, loadedMatrix));
+      setSeatShape(initialShape);
+      setSeatSize(initialSize);
+      setSeatOverrides(initialOverrides);
+      setSeatMatrixMap(initialMatrix);
+
+      setSavedLayout({
+        rows: initialRows,
+        cols: initialCols,
+        shape: initialShape,
+        size: initialSize,
+        overrides: initialOverrides,
+        matrixMap: initialMatrix
+      });
     }
   }, [library, syncSeatMatrix]);
 
@@ -705,17 +1644,8 @@ export function LibraryAdminDashboard({
   };
 
   const handleResetSeatLayout = () => {
-    const total = library?.totalSeats || 50;
-    if (library?.seatLayout) {
-      const r = library.seatLayout.rows || 5;
-      const c = library.seatLayout.cols || 10;
-      setSeatRows(r);
-      setSeatCols(c);
-      setSeatShape(library.seatLayout.shape || 'seat');
-      setSeatSize(library.seatLayout.size || 'md');
-      setSeatOverrides(library.seatLayout.overrides || {});
-      setSeatMatrixMap(syncSeatMatrix(r, c, total, library.seatLayout.matrixMap || {}));
-      toast.info("Seat layout reset to saved configuration.");
+    if (savedLayout) {
+      discardUnsavedChanges();
     } else {
       autoArrangeSeats();
       setSeatOverrides({});
@@ -752,7 +1682,7 @@ export function LibraryAdminDashboard({
       const todayStr = format(new Date(), 'dd MMMM yyyy HH:mm');
       doc.text(`Generated: ${todayStr}`, pageWidth - 20, 26, { align: 'right' });
 
-      const occupiedCount = students.filter(s => s.status === 'active' && s.seatNumber && s.seatNumber > 0).length;
+      const occupiedCount = students.filter(s => isStudentTrulyActive(s) && s.seatNumber && s.seatNumber > 0).length;
       const reservedCount = Object.values(seatOverrides).filter(o => o.status === 'reserved').length;
       const maintCount = Object.values(seatOverrides).filter(o => o.status === 'maintenance').length;
       const totalSeatsCount = library?.totalSeats || 0;
@@ -837,11 +1767,20 @@ export function LibraryAdminDashboard({
           const seatNum = seatMatrixMap[cellKey];
 
           if (seatNum !== undefined) {
-            const student = students.find(s => s.seatNumber === seatNum && s.status === 'active');
             let status: 'free' | 'occupied' | 'reserved' | 'maintenance' = 'free';
-            if (student) {
-              status = 'occupied';
-            } else if (seatOverrides[seatNum]?.status) {
+            let seatStudent: any = undefined;
+            if (seatLayoutPlanDuration > 0 || (seatLayoutSlotStartTime && seatLayoutSlotStartTime !== 'all')) {
+              const operatingInfo = getLibraryOperatingHours(library);
+              const isAvailable = checkSeatAvailability(seatNum, students, seatLayoutPlanDuration, seatLayoutSlotStartTime, undefined, operatingInfo);
+              if (!isAvailable) status = 'occupied';
+            } else {
+              seatStudent = students.find(s => s.seatNumber === seatNum && isStudentTrulyActive(s));
+              if (seatStudent) {
+                status = 'occupied';
+              }
+            }
+            
+            if (status === 'free' && seatOverrides[seatNum]?.status) {
               status = seatOverrides[seatNum].status;
             }
 
@@ -892,7 +1831,7 @@ export function LibraryAdminDashboard({
             doc.setFontSize(6.5);
             doc.setFont('helvetica', 'bold');
             doc.setTextColor(subTextHex);
-            const displayStatusText = student ? student.name : status.toUpperCase();
+            const displayStatusText = seatStudent ? seatStudent.name : status.toUpperCase();
 
             let truncatedText = displayStatusText;
             const maxTextWidth = colWidth - 2;
@@ -939,6 +1878,15 @@ export function LibraryAdminDashboard({
           updatedAt: serverTimestamp()
         }
       });
+      setSavedLayout({
+        rows: seatRows,
+        cols: seatCols,
+        shape: seatShape,
+        size: seatSize,
+        overrides: seatOverrides,
+        matrixMap: seatMatrixMap
+      });
+      setSeatMode('view');
       toast.success("Seat layout configuration saved successfully!");
     } catch (err) {
       console.error("Save seat layout error:", err);
@@ -1278,13 +2226,6 @@ export function LibraryAdminDashboard({
       setIsStaffLoading(false);
     });
 
-    const qInvites = query(collection(db, 'invitations'), where('senderLibraryId', '==', library.id));
-    const unsubInvites = onSnapshot(qInvites, (snap) => {
-      setInvitations(snap.docs.map(d => ({ id: d.id, ...d.data() })));
-    }, (err) => {
-      console.error("Invitations listener error:", err);
-    });
-
     const qAttendance = query(collection(db, 'attendance_logs'), where('libraryId', '==', library.id));
     const unsubAttendance = onSnapshot(qAttendance, (snap) => {
       setAttendance(snap.docs.map(d => ({ id: d.id, ...d.data() } as AttendanceLog)));
@@ -1338,7 +2279,6 @@ export function LibraryAdminDashboard({
       unsubConfig();
       unsubStudents();
       unsubStaff();
-      unsubInvites();
       unsubAttendance();
       unsubInquiries();
       unsubBills();
@@ -1355,6 +2295,12 @@ export function LibraryAdminDashboard({
     if (!data.email?.trim() || !validateEmail(data.email)) errors.email = 'A valid email is required for login';
     if (!data.seatNumber) errors.seatNumber = 'Please select a seat';
     if (!data.paymentMethod) errors.paymentMethod = 'Please select a payment method';
+    if (!data.baseAmount || Number(data.baseAmount) <= 0) {
+      errors.baseAmount = 'Base Amount is required.';
+    }
+    if (data.amount === '' || data.amount === null || Number(data.amount) <= 0) {
+      errors.amount = 'Payment Amount is required.';
+    }
     
     // Normalize Joining/Start Date
     let startValStr = '';
@@ -1398,13 +2344,16 @@ export function LibraryAdminDashboard({
       amount: '',
       paymentMethod: '',
       paymentStatus: 'pending',
-      planDuration: '6h'
+      planDuration: '6h',
+      studyDuration: 0,
+      slotStartTime: '08:00 AM',
+      slotEndTime: ''
     });
     setAddStudentStep(1);
     setFormErrors({});
   };
 
-  const handleAddStudent = async () => {
+  const handleAddStudent = async (isReactivationConfirm = false) => {
     if (!library) return;
 
     if (library.strictMode && ['payment_due', 'overdue', 'expired'].includes(library.subscriptionStatus || '')) {
@@ -1427,7 +2376,7 @@ export function LibraryAdminDashboard({
         setAddStudentStep(1);
       } else if (!newStudent.seatNumber || newStudent.seatNumber <= 0 || !newStudent.startDate || !newStudent.endDate) {
         setAddStudentStep(2);
-      } else if (!newStudent.paymentMethod) {
+      } else if (!newStudent.paymentMethod || newStudent.amount === '' || newStudent.amount === null || Number(newStudent.amount) <= 0) {
         setAddStudentStep(3);
       }
       return;
@@ -1439,18 +2388,32 @@ export function LibraryAdminDashboard({
     const errors: Record<string, string> = { ...formErrors };
     let hasDuplicate = false;
 
+    // Check if student already exists in this library
     const qEmail = query(collection(db, 'students'), where('libraryId', '==', library.id), where('email', '==', newStudent.email.trim().toLowerCase()));
     const snapEmail = await getDocs(qEmail);
-    if (!snapEmail.empty) {
-        errors.email = "This email address is already registered in this library.";
-        hasDuplicate = true;
-    }
-
     const qPhone = query(collection(db, 'students'), where('libraryId', '==', library.id), where('phone', '==', newStudent.phone.trim()));
     const snapPhone = await getDocs(qPhone);
-    if (!snapPhone.empty) {
-        errors.phone = "This phone number is already registered in this library.";
+
+    const existingEmailDoc = !snapEmail.empty ? snapEmail.docs[0] : null;
+    const existingPhoneDoc = !snapPhone.empty ? snapPhone.docs[0] : null;
+    const existingInLibDoc = existingEmailDoc || existingPhoneDoc;
+
+    if (existingInLibDoc) {
+      const existingData = existingInLibDoc.data();
+      if (existingData.status === 'active' || existingData.status === 'pending' || existingData.status === 'expired') {
+        if (existingEmailDoc) {
+          errors.email = "This email is already registered in this library.";
+        }
+        if (existingPhoneDoc) {
+          errors.phone = "This phone number is already registered in this library.";
+        }
         hasDuplicate = true;
+      } else if (!isReactivationConfirm && (existingData.status === 'left' || existingData.status === 'left_library')) {
+        setReactivateStudentDoc({ id: existingInLibDoc.id, ...existingData });
+        setShowReactivateConfirm(true);
+        setIsSubmitting(false);
+        return;
+      }
     }
 
     if (hasDuplicate) {
@@ -1460,69 +2423,56 @@ export function LibraryAdminDashboard({
         return;
     }
 
+    const operatingInfo = getLibraryOperatingHours(library);
+    const studyDur = newStudent.studyDuration || parsePlanLimitHours(newStudent.planDuration, undefined, operatingInfo);
+    const slotStart = newStudent.slotStartTime || operatingInfo.openTime;
+    const slotEnd = newStudent.slotEndTime || calculateEndTime(slotStart, studyDur);
+    const seatOccupied = students.some(
+      s => isStudentTrulyActive(s) &&
+           s.seatNumber === newStudent.seatNumber &&
+           checkTimeSlotOverlap(
+             slotStart,
+             slotEnd,
+             s.slotStartTime || operatingInfo.openTime,
+             s.slotEndTime || calculateEndTime(s.slotStartTime || operatingInfo.openTime, getStudentActualDuration(s, operatingInfo))
+           )
+    );
+    if (seatOccupied && Number(newStudent.seatNumber) > 0) {
+      toast.error(`This slot has just been booked by another user or has an overlapping booking for Seat #${newStudent.seatNumber} (${slotStart} - ${slotEnd}). Please select another available slot.`);
+      setIsSubmitting(false);
+      setAddStudentStep(2);
+      return;
+    }
+
     try {
       let targetUid = '';
       let isNewUser = false;
       const tempPassword = `lib${newStudent.phone.substring(0, 5)}!`;
 
-      // 1. Check if user exists by email
-      const userQ = query(collection(db, 'users'), where('email', '==', newStudent.email.trim().toLowerCase()));
-      const userSnap = await getDocs(userQ);
+      if (existingInLibDoc && (existingInLibDoc.data().status === 'left' || existingInLibDoc.data().status === 'left_library')) {
+        // Re-enrolling/reactivating a student who previously left THIS library
+        targetUid = existingInLibDoc.id;
+        toast.info(`Re-enrolling left student profile (${existingInLibDoc.data().name || newStudent.name})...`);
+      } else {
+        // Check global 'users' collection to support multi-library identity
+        const userQ = query(collection(db, 'users'), where('email', '==', newStudent.email.trim().toLowerCase()));
+        const userSnap = await getDocs(userQ);
+        const userPhoneQ = query(collection(db, 'users'), where('phone', '==', newStudent.phone.trim()));
+        const userPhoneSnap = await getDocs(userPhoneQ);
+        
+        const existingGlobalUser = !userSnap.empty ? userSnap.docs[0] : (!userPhoneSnap.empty ? userPhoneSnap.docs[0] : null);
 
-      // 2. Phone Check
-      const qPhone = query(collection(db, 'users'), where('phone', '==', newStudent.phone.trim()));
-      const snapPhone = await getDocs(qPhone);
-      
-      const existingUser = !userSnap.empty ? userSnap.docs[0].data() : (!snapPhone.empty ? snapPhone.docs[0].data() : null);
-
-      if (existingUser) {
-        // User already exists on LibStack, send invitation directly
-        const inviteResp = await fetch('/api/invitations/send', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            senderLibraryId: library.id,
-            invitedMobile: newStudent.phone.trim(),
-            invitedEmail: newStudent.email.trim().toLowerCase(),
-            invitedRole: 'student'
-          })
-        });
-
-        if (inviteResp.ok) {
-          toast.success(`${existingUser.name || 'User'} already has a LibStack account. Invitation sent successfully via WhatsApp & Email!`);
-          setIsSubmitting(false);
-          setNewStudent({ 
-            name: '', 
-            email: '', 
-            phone: '', 
-            planType: 'custom_date', 
-            seatNumber: 0,
-            startDate: format(new Date(), 'yyyy-MM-dd'),
-            endDate: format(addMonths(new Date(), 1), 'yyyy-MM-dd'),
-            baseAmount: '',
-            discountType: 'flat',
-            discountValue: '',
-            amount: '',
-            paymentMethod: '',
-            paymentStatus: 'pending',
-            planDuration: '6h'
-          });
-          setIsAddingStudent(false);
-          return;
+        if (existingGlobalUser) {
+          targetUid = existingGlobalUser.id;
+          toast.info(`Linking student profile for ${existingGlobalUser.data().name || newStudent.name}...`);
         } else {
-          const errData = await inviteResp.json();
-          toast.error(errData.error || `${existingUser.name || 'User'} already has an account on LibStack.`);
+          // Create new Auth user using secondary app
+          const authRes = await createUserWithEmailAndPassword(secondaryAuth, newStudent.email.trim().toLowerCase(), tempPassword);
+          targetUid = authRes.user.uid;
+          isNewUser = true;
+          await signOut(secondaryAuth);
         }
-        setIsSubmitting(false);
-        return;
       }
-
-      // Proceed with new user creation if not found
-      // 2. Create Auth User using secondary App
-      const authRes = await createUserWithEmailAndPassword(secondaryAuth, newStudent.email.trim().toLowerCase(), tempPassword);
-      targetUid = authRes.user.uid;
-      isNewUser = true;
-      await signOut(secondaryAuth);
 
       // 3. Atomically create profile, student document, and log mappings using writeBatch
       const initialStudentStatus = newStudent.paymentStatus === 'paid' ? 'active' : 'pending';
@@ -1567,18 +2517,18 @@ export function LibraryAdminDashboard({
       const batch = writeBatch(db);
 
       // Add to 'users' collection
-      batch.set(doc(db, 'users', targetUid), userProfile);
+      batch.set(doc(db, 'users', targetUid), userProfile, { merge: true });
 
       // Add to 'students' tracking collection
       batch.set(doc(db, 'students', targetUid), {
         ...newStudent,
-        studentCustomId: customId,
+        studentCustomId: existingInLibDoc?.data()?.studentCustomId || customId,
         libraryId: library.id,
         joiningDate: joiningDate,
         expiryDate: expiryDate,
         status: initialStudentStatus,
         lastPayment: newStudent.paymentStatus === 'paid' ? serverTimestamp() : null
-      });
+      }, { merge: true });
 
       // Generate doc references for bills & payments
       const billRef = doc(collection(db, 'bills'));
@@ -1647,7 +2597,10 @@ export function LibraryAdminDashboard({
         amount: '',
         paymentMethod: '',
         paymentStatus: 'pending',
-        planDuration: '6h'
+        planDuration: '6h',
+        studyDuration: 0,
+        slotStartTime: '08:00 AM',
+        slotEndTime: ''
       });
       setFormErrors({});
       toast.success(`Student registered! Temp Password: ${tempPassword}`, { duration: 10000 });
@@ -2192,7 +3145,7 @@ export function LibraryAdminDashboard({
         if (renewingStudent.seatNumber) {
           const seatOccupied = students.some(
             s => s.id !== renewingStudent.id && 
-                 s.status === 'active' && 
+                 isStudentTrulyActive(s) && 
                  s.seatNumber === renewingStudent.seatNumber
           );
           if (seatOccupied) {
@@ -2350,7 +3303,7 @@ export function LibraryAdminDashboard({
       if (student.seatNumber) {
         const seatOccupied = students.some(
           s => s.id !== student.id && 
-               s.status === 'active' && 
+               isStudentTrulyActive(s) && 
                s.seatNumber === student.seatNumber
         );
         if (seatOccupied) {
@@ -2429,18 +3382,23 @@ export function LibraryAdminDashboard({
         console.warn('Error fetching user email for student edit:', e);
       }
     }
+    const derivedDuration = s.studyDuration || parsePlanLimitHours(s.planDuration);
     setEditingStudent({
       ...s,
       email: emailVal,
       amount: s.amount ?? 0,
       paymentMethod: ((s as any).paymentMethod as any) || 'cash',
-      paymentStatus: (s as any).paymentStatus || (s.status === 'active' ? 'paid' : 'pending')
+      paymentStatus: (s as any).paymentStatus || (s.status === 'active' ? 'paid' : 'pending'),
+      studyDuration: derivedDuration,
+      planDuration: `${derivedDuration}h`,
+      slotStartTime: s.slotStartTime || '08:00 AM',
+      slotEndTime: s.slotEndTime || calculateEndTime(s.slotStartTime || '08:00 AM', derivedDuration)
     });
   };
 
   const handleUpdateStudent = async () => {
     if (!editingStudent) return;
-    if (!validateStudentForm(editingStudent as any)) return;
+    if (!validateEditStudentForm()) return;
     setIsSubmitting(true);
     try {
       // Phone Uniqueness Check
@@ -2461,6 +3419,9 @@ export function LibraryAdminDashboard({
       const { id, amount, paymentMethod, paymentStatus, startDate, uid, studentCustomId, joiningDate, expiryDate, ...restData } = editingStudent;
       
       const updateData: any = { ...restData };
+      if (editingStudent.studyDuration) {
+        updateData.planDuration = `${editingStudent.studyDuration}h`;
+      }
       
       if (joiningDate) {
         updateData.joiningDate = toJSDate(joiningDate);
@@ -2479,14 +3440,25 @@ export function LibraryAdminDashboard({
       }
 
       if (updateData.status === 'active' && updateData.seatNumber) {
+        const operatingInfo = getLibraryOperatingHours(library);
+        const selectedStart = updateData.slotStartTime || operatingInfo.openTime;
+        const selectedEnd = updateData.slotEndTime || calculateEndTime(selectedStart, updateData.studyDuration || 12);
+
         const seatOccupied = students.some(
           s => s.id !== id && 
-               s.status === 'active' && 
-               s.seatNumber === updateData.seatNumber
+               isStudentTrulyActive(s) && 
+               s.seatNumber === updateData.seatNumber &&
+               checkTimeSlotOverlap(
+                 selectedStart,
+                 selectedEnd,
+                 s.slotStartTime || operatingInfo.openTime,
+                 s.slotEndTime || calculateEndTime(s.slotStartTime || operatingInfo.openTime, getStudentActualDuration(s, operatingInfo))
+               )
         );
         if (seatOccupied) {
-          updateData.seatNumber = null;
-          toast.warning(`Seat ${updateData.seatNumber} is occupied. Student is active but unassigned. Please assign a new seat.`);
+          toast.error(`This slot has just been booked by another user or has an overlapping booking for Seat #${updateData.seatNumber} (${selectedStart} - ${selectedEnd}). Please select another available slot.`);
+          setIsSubmitting(false);
+          return;
         }
       }
 
@@ -2640,7 +3612,7 @@ export function LibraryAdminDashboard({
       // Send notification to assigned admin/staff
       await addDoc(collection(db, 'notifications'), {
         user_uid: user.uid,
-        title: '📞 New Inquiry Received',
+        title: 'New Inquiry Received',
         message: `${newInquiry.name} was added as a new inquiry.`,
         type: 'inquiry',
         targetId: inquiryRef.id,
@@ -2796,6 +3768,17 @@ export function LibraryAdminDashboard({
         return;
       }
 
+      // Validate subscription status before processing the scan
+      if (!isStudentTrulyActive(student)) {
+        await stopScanner();
+        setExpiredStudentModal({
+          open: true,
+          studentName: student.name
+        });
+        toast.error("Your subscription has expired. Please renew your subscription to continue.");
+        return;
+      }
+
       const now = Date.now();
       const lastTime = lastProcessedTime[student.id] || 0;
       if (now - lastTime < 10000) {
@@ -2804,7 +3787,8 @@ export function LibraryAdminDashboard({
       }
       setLastProcessedTime(prev => ({ ...prev, [student.id]: now }));
 
-      const studentActiveSessions = attendance.filter(a => a.studentId === student.id && a.logoutTime === null);
+      const todayStr = format(new Date(), 'yyyy-MM-dd');
+      const studentActiveSessions = attendance.filter(a => a.studentId === student.id && a.logoutTime === null && a.dateString === todayStr);
       
       if (studentActiveSessions.length > 0) {
         const activeRecord = studentActiveSessions.sort((a, b) => {
@@ -3284,7 +4268,7 @@ export function LibraryAdminDashboard({
 
   const activeStudents = students.filter(s => s.status === 'active');
   const expiredStudents = students.filter(s => s.status === 'expired');
-  const occupiedSeats = students.filter(s => s.status === 'active').length;
+  const occupiedSeats = students.filter(s => isStudentTrulyActive(s)).length;
 
   if (!library) {
     return (
@@ -3346,7 +4330,7 @@ export function LibraryAdminDashboard({
               setAddStudentStep(1);
               let nextSeat = 0;
               for (let i = 1; i <= library.totalSeats; i++) {
-                const isOccupied = students.some(s => s.seatNumber === i && s.status === 'active');
+                const isOccupied = students.some(s => s.seatNumber === i && isStudentTrulyActive(s));
                 if (!isOccupied) {
                   nextSeat = i;
                   break;
@@ -3478,69 +4462,120 @@ export function LibraryAdminDashboard({
                 {addStudentStep === 2 && (
                   <div className="space-y-4">
                     <h3 className="text-xs font-bold uppercase tracking-wider text-slate-400">Plan & Seat Allocation</h3>
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-                      <FormField label="Plan Duration" required error={formErrors.planDuration}>
-                        <Select value={newStudent.planDuration} onValueChange={(v: any) => setNewStudent({...newStudent, planDuration: v})}>
-                          <SelectTrigger className="rounded-xl h-11 border-slate-200">
-                            <SelectValue placeholder="Select duration" />
-                          </SelectTrigger>
-                          <SelectContent className="rounded-xl">
-                            <SelectItem value="6h">6 Hours</SelectItem>
-                            <SelectItem value="12h">12 Hours</SelectItem>
-                            <SelectItem value="24h">24 Hours</SelectItem>
-                          </SelectContent>
-                        </Select>
-                      </FormField>
+                    <div className="grid grid-cols-1 sm:grid-cols-12 gap-3.5">
+                      <div className="sm:col-span-3">
+                        <FormField label="Study Duration" required error={formErrors.studyDuration}>
+                          <Select 
+                            value={String(newStudent.studyDuration || '')} 
+                            onValueChange={(v: any) => {
+                              const durationVal = parseInt(v, 10);
+                              setNewStudent(prev => ({
+                                ...prev,
+                                studyDuration: durationVal,
+                                seatNumber: 0,
+                                slotEndTime: prev.slotStartTime ? calculateEndTime(prev.slotStartTime, durationVal) : ''
+                              }));
+                              if (formErrors.studyDuration) setFormErrors(prev => ({...prev, studyDuration: ''}));
+                            }}
+                          >
+                            <SelectTrigger className="w-full rounded-xl h-11 border-slate-200">
+                              <SelectValue placeholder="Select duration" />
+                            </SelectTrigger>
+                            <SelectContent className="rounded-xl">
+                              {getAvailablePlanDurations(getLibraryOperatingHours(library)).map(plan => (
+                                <SelectItem key={plan.hours} value={String(plan.hours)}>
+                                  {plan.hours === getLibraryOperatingHours(library).totalHours
+                                    ? `Full Day (${plan.hours} Hours)`
+                                    : `${plan.hours} Hours`}
+                                </SelectItem>
+                              ))}
+                            </SelectContent>
+                          </Select>
+                        </FormField>
+                      </div>
 
-                      <FormField label="Assign Seat" required error={formErrors.seatNumber}>
-                        <Button
-                          type="button"
-                          variant="outline"
-                          onClick={() => setIsSeatPickerOpen(true)}
-                          className={cn(
-                            "w-full h-11 rounded-xl font-bold text-xs justify-between bg-slate-50 border-slate-200 hover:bg-slate-100 transition-colors",
-                            formErrors.seatNumber && "border-red-500 text-red-500"
-                          )}
-                        >
-                          <span className="flex items-center gap-1.5 truncate">
-                            <Armchair className="w-4 h-4 shrink-0 text-emerald-600" />
-                            {newStudent.seatNumber > 0 ? (
-                              `Selected: Seat #${seatOverrides[newStudent.seatNumber]?.customLabel || newStudent.seatNumber}`
-                            ) : (
-                              "Select Seat..."
+                      <div className="sm:col-span-3">
+                        <FormField label="Time Slot" required error={formErrors.slotStartTime}>
+                          <Select 
+                            value={newStudent.slotStartTime || ''} 
+                            onValueChange={(v: any) => {
+                              setNewStudent(prev => ({
+                                ...prev,
+                                slotStartTime: v,
+                                slotEndTime: prev.studyDuration ? calculateEndTime(v, prev.studyDuration) : ''
+                              }));
+                              if (formErrors.slotStartTime) setFormErrors(prev => ({...prev, slotStartTime: ''}));
+                            }}
+                          >
+                            <SelectTrigger className="rounded-xl h-11 border-slate-200">
+                              <SelectValue placeholder="Select start time" />
+                            </SelectTrigger>
+                            <SelectContent className="rounded-xl max-h-60">
+                              {getValidStartTimeOptions(newStudent.studyDuration, getLibraryOperatingHours(library)).map(time => (
+                                <SelectItem key={time} value={time}>{time}</SelectItem>
+                              ))}
+                            </SelectContent>
+                          </Select>
+                        </FormField>
+                      </div>
+
+                      <div className="sm:col-span-6">
+                        <FormField label="Assign Seat" required error={formErrors.seatNumber}>
+                          <Button
+                            type="button"
+                            variant="outline"
+                            disabled={!newStudent.studyDuration || !newStudent.slotStartTime}
+                            onClick={() => setIsSeatPickerOpen(true)}
+                            className={cn(
+                              "w-full h-11 rounded-xl font-bold text-xs justify-between bg-slate-50 border-slate-200 hover:bg-slate-100 transition-colors",
+                              (!newStudent.studyDuration || !newStudent.slotStartTime) && "opacity-50 cursor-not-allowed",
+                              formErrors.seatNumber && "border-red-500 text-red-500"
                             )}
-                          </span>
-                          <Grid className="w-4 h-4 shrink-0 opacity-60" />
-                        </Button>
-                      </FormField>
+                          >
+                            <span className="flex items-center gap-1.5 truncate">
+                              <Armchair className="w-4 h-4 shrink-0 text-emerald-600" />
+                              {newStudent.seatNumber > 0 ? (
+                                `Selected: Seat #${seatOverrides[newStudent.seatNumber]?.customLabel || newStudent.seatNumber}`
+                              ) : (
+                                "Select Seat..."
+                              )}
+                            </span>
+                            <Grid className="w-4 h-4 shrink-0 opacity-60" />
+                          </Button>
+                        </FormField>
+                      </div>
 
-                      <FormInput 
-                        id="sstart" 
-                        label="Joining Date"
-                        required
-                        type="date" 
-                        min={new Date().toISOString().split('T')[0]}
-                        error={formErrors.startDate}
-                        value={newStudent.startDate} 
-                        onChange={e => {
-                          setNewStudent({...newStudent, startDate: e.target.value});
-                          if (formErrors.startDate) setFormErrors(prev => ({...prev, startDate: ''}));
-                        }} 
-                      />
+                      <div className="sm:col-span-6">
+                        <FormInput 
+                          id="sstart" 
+                          label="Joining Date"
+                          required
+                          type="date" 
+                          min={new Date().toISOString().split('T')[0]}
+                          error={formErrors.startDate}
+                          value={newStudent.startDate} 
+                          onChange={e => {
+                            setNewStudent({...newStudent, startDate: e.target.value});
+                            if (formErrors.startDate) setFormErrors(prev => ({...prev, startDate: ''}));
+                          }} 
+                        />
+                      </div>
 
-                      <FormInput 
-                        id="send" 
-                        label="Expiry Date"
-                        required
-                        type="date" 
-                        min={new Date().toISOString().split('T')[0]}
-                        error={formErrors.endDate}
-                        value={newStudent.endDate} 
-                        onChange={e => {
-                          setNewStudent({...newStudent, endDate: e.target.value});
-                          if (formErrors.endDate) setFormErrors(prev => ({...prev, endDate: ''}));
-                        }} 
-                      />
+                      <div className="sm:col-span-6">
+                        <FormInput 
+                          id="send" 
+                          label="Expiry Date"
+                          required
+                          type="date" 
+                          min={new Date().toISOString().split('T')[0]}
+                          error={formErrors.endDate}
+                          value={newStudent.endDate} 
+                          onChange={e => {
+                            setNewStudent({...newStudent, endDate: e.target.value});
+                            if (formErrors.endDate) setFormErrors(prev => ({...prev, endDate: ''}));
+                          }} 
+                        />
+                      </div>
                     </div>
                   </div>
                 )}
@@ -3555,15 +4590,23 @@ export function LibraryAdminDashboard({
                         <Input 
                           id="sbase-amount" 
                           type="number" 
-                          className="rounded-xl h-11 border-slate-200 focus:border-primary" 
-                          value={newStudent.baseAmount || ''} 
+                          className={cn(
+                            "rounded-xl h-11 border-slate-200 focus:border-primary font-bold",
+                            formErrors.baseAmount && "border-red-500 ring-1 ring-red-500 bg-red-50/20"
+                          )} 
+                          value={newStudent.baseAmount !== '' && newStudent.baseAmount !== undefined ? newStudent.baseAmount.toString() : ''} 
                           onFocus={e => e.target.select()}
                           onChange={e => {
-                            const base = e.target.value === '' ? 0 : Number(e.target.value);
-                            const disc = newStudent.discountType === 'percent' ? (base * Number(newStudent.discountValue)) / 100 : Number(newStudent.discountValue);
-                            setNewStudent({...newStudent, baseAmount: base, amount: Math.max(0, base - disc)});
+                            const val = e.target.value;
+                            const base = val === '' ? '' : Number(val);
+                            const baseNum = base === '' ? 0 : base;
+                            const disc = newStudent.discountType === 'percent' ? (baseNum * Number(newStudent.discountValue || 0)) / 100 : Number(newStudent.discountValue || 0);
+                            setNewStudent({...newStudent, baseAmount: base, amount: Math.max(0, baseNum - disc)});
+                            if (formErrors.baseAmount) setFormErrors(prev => ({...prev, baseAmount: ''}));
+                            if (formErrors.amount) setFormErrors(prev => ({...prev, amount: ''}));
                           }} 
                         />
+                        {formErrors.baseAmount && <p className="text-[10px] font-bold text-red-500 mt-1">{formErrors.baseAmount}</p>}
                       </div>
 
                       <div className="flex flex-col gap-1.5">
@@ -3572,8 +4615,9 @@ export function LibraryAdminDashboard({
                           <Select 
                             value={newStudent.discountType} 
                             onValueChange={(v: any) => {
-                              const disc = v === 'percent' ? (Number(newStudent.baseAmount) * Number(newStudent.discountValue)) / 100 : Number(newStudent.discountValue);
-                              setNewStudent({...newStudent, discountType: v, amount: Math.max(0, Number(newStudent.baseAmount) - disc)});
+                              const baseNum = newStudent.baseAmount === '' || newStudent.baseAmount === undefined ? 0 : Number(newStudent.baseAmount);
+                              const disc = v === 'percent' ? (baseNum * Number(newStudent.discountValue || 0)) / 100 : Number(newStudent.discountValue || 0);
+                              setNewStudent({...newStudent, discountType: v, amount: Math.max(0, baseNum - disc)});
                             }}
                           >
                             <SelectTrigger className="rounded-xl h-11 w-[70px] text-xs shrink-0">
@@ -3586,13 +4630,13 @@ export function LibraryAdminDashboard({
                           </Select>
                           <Input 
                             type="number" 
-                            className="rounded-xl h-11 flex-1 border-slate-200 focus:border-primary" 
+                            className="rounded-xl h-11 flex-1 border-slate-200 focus:border-primary font-bold" 
                             value={newStudent.discountValue || ''}
                             onFocus={e => e.target.select()}
                             onChange={e => {
                               const val = e.target.value;
                               const valNum = val === '' ? 0 : Number(val);
-                              const baseNum = newStudent.baseAmount === '' ? 0 : Number(newStudent.baseAmount);
+                              const baseNum = newStudent.baseAmount === '' || newStudent.baseAmount === undefined ? 0 : Number(newStudent.baseAmount);
                               const disc = newStudent.discountType === 'percent' ? (baseNum * valNum) / 100 : valNum;
                               setNewStudent({...newStudent, discountValue: val, amount: Math.max(0, baseNum - disc)});
                             }}
@@ -3612,10 +4656,14 @@ export function LibraryAdminDashboard({
                         <Input 
                           id="samount" 
                           type="number" 
-                          className="rounded-xl h-11 bg-slate-50 border-slate-200 font-bold text-primary" 
-                          value={newStudent.amount.toString()} 
                           readOnly
+                          className={cn(
+                            "rounded-xl h-11 bg-slate-50 border-slate-200 font-extrabold text-primary cursor-not-allowed",
+                            formErrors.amount && "border-red-500 ring-1 ring-red-500 bg-red-50/20"
+                          )} 
+                          value={newStudent.amount !== '' && newStudent.amount !== undefined ? newStudent.amount.toString() : ''} 
                         />
+                        {formErrors.amount && <p className="text-[10px] font-bold text-red-500 mt-1">{formErrors.amount}</p>}
                       </div>
                     </div>
 
@@ -3744,7 +4792,7 @@ export function LibraryAdminDashboard({
                 ) : (
                   <Button 
                     type="button"
-                    onClick={handleAddStudent} 
+                    onClick={() => handleAddStudent()} 
                     className="rounded-xl font-bold text-xs h-10 px-5 bg-primary hover:bg-primary/90 text-white" 
                     disabled={isSubmitting}
                   >
@@ -3821,7 +4869,7 @@ export function LibraryAdminDashboard({
                                 const seatNum = seatMatrixMap[cellKey];
 
                                 if (seatNum !== undefined) {
-                                  const isStudentOccupied = students.some(s => s.seatNumber === seatNum && s.status === 'active' && (!editingStudent || s.id !== editingStudent.id));
+                                  const isStudentOccupied = students.some(s => s.seatNumber === seatNum && isStudentTrulyActive(s) && (!editingStudent || s.id !== editingStudent.id));
                                   const override = seatOverrides[seatNum];
                                   const isReserved = override?.status === 'reserved';
                                   const isMaintenance = override?.status === 'maintenance';
@@ -4065,21 +5113,12 @@ export function LibraryAdminDashboard({
       </AnimatePresence>
 
       <Tabs value={activeTab} onValueChange={handleTabChange} className="space-y-6">
-        <TabsList className="hidden bg-slate-100/50 p-1 rounded-xl">
-          <TabsTrigger value="overview" className="rounded-lg px-6 font-bold data-[state=active]:bg-white data-[state=active]:shadow-sm">Overview</TabsTrigger>
-          <TabsTrigger value="students_group" className="rounded-lg px-6 font-bold data-[state=active]:bg-white data-[state=active]:shadow-sm">Students</TabsTrigger>
-          <TabsTrigger value="inquiry_group" className="rounded-lg px-6 font-bold data-[state=active]:bg-white data-[state=active]:shadow-sm flex items-center gap-2">
-            Inquiry
-            {inquiries.filter(inq => inq.followUpDate && toJSDate(inq.followUpDate) && isSameDay(toJSDate(inq.followUpDate)!, startOfToday()) && !['converted', 'rejected', 'closed'].includes(inq.status || '')).length > 0 && (
-              <span className="flex h-4 w-4 items-center justify-center rounded-full bg-primary text-[10px] text-white">
-                {inquiries.filter(inq => inq.followUpDate && toJSDate(inq.followUpDate) && isSameDay(toJSDate(inq.followUpDate)!, startOfToday()) && !['converted', 'rejected', 'closed'].includes(inq.status || '')).length}
-              </span>
-            )}
-          </TabsTrigger>
-          <TabsTrigger value="payments" className="rounded-lg px-6 font-bold data-[state=active]:bg-white data-[state=active]:shadow-sm">Payments</TabsTrigger>
-          <TabsTrigger value="office_group" className="rounded-lg px-6 font-bold data-[state=active]:bg-white data-[state=active]:shadow-sm flex items-center gap-2">
-            Office
-          </TabsTrigger>
+        <TabsList className="hidden">
+          <TabsTrigger value="overview">Overview</TabsTrigger>
+          <TabsTrigger value="students_group">Students</TabsTrigger>
+          <TabsTrigger value="inquiry_group">Inquiry</TabsTrigger>
+          <TabsTrigger value="payments">Payments</TabsTrigger>
+          <TabsTrigger value="office_group">Office</TabsTrigger>
         </TabsList>
 
         <TabsContent value="overview" className="space-y-8 animate-in fade-in duration-700">
@@ -4213,6 +5252,16 @@ export function LibraryAdminDashboard({
             </div>
           </div>
 
+          <SeatOccupancyChartCard 
+              students={students} 
+              attendance={attendance} 
+              library={library} 
+              onNavigateToSeats={() => { 
+                setStudentSubTab("seats"); 
+                handleTabChange("students_group"); 
+              }} 
+            />
+
           <div className="grid gap-8 lg:grid-cols-2">
             {/* Live Feed Component */}
             <Card className="border-none shadow-2xl bg-white overflow-hidden">
@@ -4227,25 +5276,49 @@ export function LibraryAdminDashboard({
               </CardHeader>
               <CardContent className="p-0">
                 <div className="divide-y divide-slate-50 h-[400px] overflow-y-auto custom-scrollbar">
-                  {attendance.slice(0, 10).map((log) => {
+                  {[...attendance].sort((a, b) => {
+                    const timeA = (a.logoutTime || a.loginTime) ? (typeof (a.logoutTime || a.loginTime).toMillis === 'function' ? (a.logoutTime || a.loginTime).toMillis() : (toJSDate(a.logoutTime || a.loginTime)?.getTime() || 0)) : 0;
+                    const timeB = (b.logoutTime || b.loginTime) ? (typeof (b.logoutTime || b.loginTime).toMillis === 'function' ? (b.logoutTime || b.loginTime).toMillis() : (toJSDate(b.logoutTime || b.loginTime)?.getTime() || 0)) : 0;
+                    return timeB - timeA;
+                  }).slice(0, 10).map((log) => {
                     const student = students.find(s => s.id === log.studentId);
+                    const isCheckIn = log.status === 'active';
+                    const loginDate = log.loginTime ? toJSDate(log.loginTime) : null;
+                    const logoutDate = log.logoutTime ? toJSDate(log.logoutTime) : null;
+                    const durationStr = log.durationMinutes ? formatDuration(log.durationMinutes) : (loginDate && logoutDate ? formatDuration(differenceInMinutes(logoutDate, loginDate)) : '');
                     return (
                       <div key={log.id} className="flex items-center gap-4 px-8 py-5 hover:bg-slate-50/80 transition-colors group">
                         <div className="relative">
                           <div className={`grid h-12 w-12 place-items-center rounded-1xl text-sm font-black transition-all ${
-                            log.type === 'check-in' ? 'bg-primary/10 text-primary group-hover:bg-primary group-hover:text-white' : 'bg-slate-100 text-slate-500 group-hover:bg-slate-500 group-hover:text-white'
+                            isCheckIn ? 'bg-primary/10 text-primary group-hover:bg-primary group-hover:text-white' : 'bg-slate-100 text-slate-500 group-hover:bg-slate-500 group-hover:text-white'
                           }`}>
-                            {student?.name.split(' ').map(n => n[0]).join('') || '??'}
+                            {student?.name?.split(' ').map(n => n[0]).join('') || '??'}
                           </div>
-                          <div className={`absolute -bottom-1 -right-1 h-4 w-4 rounded-full border-2 border-white shadow-sm ${log.type === 'check-in' ? 'bg-emerald-500' : 'bg-slate-300'}`} />
+                          <div className={`absolute -bottom-1 -right-1 h-4 w-4 rounded-full border-2 border-white shadow-sm ${isCheckIn ? 'bg-emerald-500' : 'bg-slate-300'}`} />
                         </div>
                         <div className="flex-1">
                           <div className="flex items-center justify-between">
                             <p className="text-sm font-black text-slate-800 tracking-tight">{student?.name || 'Unknown User'}</p>
-                            <span className="text-[10px] font-bold text-slate-400">{log.timestamp && toJSDate(log.timestamp) ? format(toJSDate(log.timestamp)!, 'hh:mm a') : '...'}</span>
+                            <span className="text-[10px] font-bold text-slate-400">
+                              {isCheckIn ? (
+                                loginDate ? format(loginDate, 'hh:mm a') : '...'
+                              ) : (
+                                loginDate && logoutDate ? (
+                                  `${format(loginDate, 'hh:mm a')} - ${format(logoutDate, 'hh:mm a')}`
+                                ) : (
+                                  logoutDate ? format(logoutDate, 'hh:mm a') : '...'
+                                )
+                              )}
+                            </span>
                           </div>
                           <p className="text-xs font-semibold text-slate-500 mt-0.5">
-                            Seat <span className="text-slate-800 font-bold">#{student?.seatNumber || '--'}</span> • {log.type === 'check-in' ? 'Check-in recorded' : 'Checkout recorded'}
+                            Seat <span className="text-slate-800 font-bold">#{student?.seatNumber || '--'}</span> • {isCheckIn ? (
+                              'Check-in recorded'
+                            ) : (
+                              <span>
+                                Checkout recorded • <span className="text-emerald-600 font-bold">{durationStr || '--'}</span>
+                              </span>
+                            )}
                           </p>
                         </div>
                       </div>
@@ -4331,26 +5404,37 @@ export function LibraryAdminDashboard({
                 </CardHeader>
                 <CardContent className="p-0">
                   <div className="divide-y divide-slate-50">
-                    {[...inquiries].sort((a, b) => {
-                      const tA = a.createdAt ? (typeof a.createdAt.toMillis === 'function' ? a.createdAt.toMillis() : (toJSDate(a.createdAt)?.getTime() || 0)) : 0;
-                      const tB = b.createdAt ? (typeof b.createdAt.toMillis === 'function' ? b.createdAt.toMillis() : (toJSDate(b.createdAt)?.getTime() || 0)) : 0;
-                      return tB - tA;
-                    }).slice(0, 3).map((inq) => (
-                      <div key={inq.id} className="flex items-center justify-between p-6 hover:bg-slate-50 transition-colors">
-                        <div className="flex items-center gap-4">
-                          <div className="h-10 w-10 rounded-xl bg-slate-100 text-slate-400 flex items-center justify-center">
-                            <MessageSquare size={18} />
-                          </div>
-                          <div>
-                            <p className="text-sm font-black text-slate-800">{inq.name}</p>
-                            <p className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">{inq.source} • {inq.createdAt && toJSDate(inq.createdAt) ? format(toJSDate(inq.createdAt)!, 'dd MMM') : 'Recently'}</p>
-                          </div>
-                        </div>
-                        <a href={`tel:${inq.phone}`} className="h-10 w-10 rounded-xl bg-primary/10 text-primary flex items-center justify-center hover:bg-primary hover:text-white transition-all">
-                          <Phone size={16} />
-                        </a>
+                    {inquiries.filter(inq => !['converted', 'rejected', 'closed'].includes(inq.status || '')).length === 0 ? (
+                      <div className="flex flex-col items-center justify-center p-8 text-center bg-slate-50/50">
+                        <MessageSquare className="h-8 w-8 text-slate-300 mb-2" />
+                        <p className="text-xs font-bold text-slate-400 uppercase tracking-normal">No pending inquiries</p>
                       </div>
-                    ))}
+                    ) : (
+                      [...inquiries]
+                        .filter(inq => !['converted', 'rejected', 'closed'].includes(inq.status || ''))
+                        .sort((a, b) => {
+                          const tA = a.createdAt ? (typeof a.createdAt.toMillis === 'function' ? a.createdAt.toMillis() : (toJSDate(a.createdAt)?.getTime() || 0)) : 0;
+                          const tB = b.createdAt ? (typeof b.createdAt.toMillis === 'function' ? b.createdAt.toMillis() : (toJSDate(b.createdAt)?.getTime() || 0)) : 0;
+                          return tB - tA;
+                        })
+                        .slice(0, 3)
+                        .map((inq) => (
+                          <div key={inq.id} className="flex items-center justify-between p-6 hover:bg-slate-50 transition-colors">
+                            <div className="flex items-center gap-4">
+                              <div className="h-10 w-10 rounded-xl bg-slate-100 text-slate-400 flex items-center justify-center">
+                                <MessageSquare size={18} />
+                              </div>
+                              <div>
+                                <p className="text-sm font-black text-slate-800">{inq.name}</p>
+                                <p className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">{inq.source} • {inq.createdAt && toJSDate(inq.createdAt) ? format(toJSDate(inq.createdAt)!, 'dd MMM') : 'Recently'}</p>
+                              </div>
+                            </div>
+                            <a href={`tel:${inq.phone}`} className="h-10 w-10 rounded-xl bg-primary/10 text-primary flex items-center justify-center hover:bg-primary hover:text-white transition-all">
+                              <Phone size={16} />
+                            </a>
+                          </div>
+                        ))
+                    )}
                   </div>
                 </CardContent>
               </Card>
@@ -4372,11 +5456,11 @@ export function LibraryAdminDashboard({
                   {studentSubTab === 'seats' && <Armchair className="w-4 h-4 text-primary" />}
                   {studentSubTab === 'attendance' && <CalendarCheck className="w-4 h-4 text-primary" />}
                   {studentSubTab === 'limit_exhaust' && <Zap className="w-4 h-4 text-primary" />}
-                  {studentSubTab === 'disabled_students' && <Ban className="w-4 h-4 text-primary" />}
+                  {studentSubTab === 'left_disabled_students' && <UserMinus className="w-4 h-4 text-amber-600" />}
                   {studentSubTab === 'people' ? 'Active Students' : 
                    studentSubTab === 'seats' ? 'Seats' : 
                    studentSubTab === 'attendance' ? 'Attendance' : 
-                   studentSubTab === 'limit_exhaust' ? 'Limit Exhaust' : 'Disabled Students'}
+                   studentSubTab === 'limit_exhaust' ? 'Limit Exhaust' : 'Left & Disabled Students'}
                 </span>
                 <div className="flex items-center gap-2">
                   <span className="text-[10px] font-black text-primary bg-primary/10 px-2 py-0.5 rounded-full uppercase">Menu</span>
@@ -4398,7 +5482,7 @@ export function LibraryAdminDashboard({
                         { value: 'seats', label: 'Seats', icon: <Armchair className="w-4 h-4" /> },
                         { value: 'attendance', label: 'Attendance', icon: <CalendarCheck className="w-4 h-4" /> },
                         { value: 'limit_exhaust', label: 'Limit Exhaust', icon: <Zap className="w-4 h-4" /> },
-                        { value: 'disabled_students', label: 'Disabled Students', icon: <Ban className="w-4 h-4" /> }
+                        { value: 'left_disabled_students', label: 'Left & Disabled Students', icon: <UserMinus className="w-4 h-4" /> }
                       ].map((t) => (
                         <Button
                           key={t.value}
@@ -4430,7 +5514,7 @@ export function LibraryAdminDashboard({
               <TabsTrigger value="seats" className="rounded-lg font-bold">Seats</TabsTrigger>
               <TabsTrigger value="attendance" className="rounded-lg font-bold">Attendance</TabsTrigger>
               <TabsTrigger value="limit_exhaust" className="rounded-lg font-bold">Limit Exhaust</TabsTrigger>
-              <TabsTrigger value="disabled_students" className="rounded-lg font-bold">Disabled Students</TabsTrigger>
+              <TabsTrigger value="left_disabled_students" className="rounded-lg font-bold">Left & Disabled Students</TabsTrigger>
             </TabsList>
             <TabsContent value="people">
           <Card className="border-none shadow-xl">
@@ -4488,7 +5572,13 @@ export function LibraryAdminDashboard({
                         <div className="w-px h-11 bg-slate-200" />
                         <div className="flex flex-col gap-0.5 text-center px-2">
                           <span className="text-[9px] text-slate-400 font-bold uppercase tracking-wider">Plan</span>
-                          <span className="capitalize">{s.planDuration || '12h'}</span>
+                          <span className="capitalize">
+                            {(s.planType === 'custom_date' || s.planDuration === 'custom_date' || String(s.planType || '').toLowerCase().includes('custom') || String(s.planDuration || '').toLowerCase().includes('custom')) ? (
+                              `cust - ${s.expiryDate && toJSDate(s.expiryDate) ? format(toJSDate(s.expiryDate)!, 'dd MMM yyyy') : (s.endDate && toJSDate(s.endDate) ? format(toJSDate(s.endDate)!, 'dd MMM yyyy') : '--')}`
+                            ) : (
+                              s.planDuration || s.planType || '12h'
+                            )}
+                          </span>
                         </div>
                         <div className="w-px h-8 bg-slate-200" />
                         <div className="flex flex-col gap-0.5 text-center px-2">
@@ -4497,7 +5587,7 @@ export function LibraryAdminDashboard({
                         </div>
                       </div>
                       <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-50">
-                          <Dialog open={!!editingStudent} onOpenChange={(open) => !open && setEditingStudent(null)}>
+                          <Dialog open={editingStudent?.id === s.id} onOpenChange={(open) => !open && setEditingStudent(null)}>
                             <DialogTrigger render={
                               <Button 
                                 variant="ghost" 
@@ -4610,7 +5700,7 @@ export function LibraryAdminDashboard({
                                     <h3 className="text-xs font-bold uppercase tracking-wider text-slate-400">Plan & Seat Allocation</h3>
                                     <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
                                       <FormField label="Status">
-                                        <Select 
+                                        <Select disabled={true} 
                                           value={editingStudent.status || "active"} 
                                           onValueChange={(v: any) => setEditingStudent({...editingStudent, status: v})}
                                         >
@@ -4625,18 +5715,30 @@ export function LibraryAdminDashboard({
                                         </Select>
                                       </FormField>
 
-                                      <FormField label="Plan Duration">
+                                      <FormField label="Study Duration" required error={formErrors.studyDuration}>
                                         <Select 
-                                          value={editingStudent.planDuration || '6h'} 
-                                          onValueChange={(v: any) => setEditingStudent({...editingStudent, planDuration: v})}
+                                          value={String(editingStudent.studyDuration || '')} 
+                                          onValueChange={(v: any) => {
+                                            const durationVal = parseInt(v, 10);
+                                            setEditingStudent(prev => prev ? ({
+                                              ...prev,
+                                              studyDuration: durationVal,
+                                              seatNumber: 0,
+                                              slotEndTime: prev.slotStartTime ? calculateEndTime(prev.slotStartTime, durationVal) : ''
+                                            }) : null);
+                                          }}
                                         >
-                                          <SelectTrigger className="rounded-xl h-11 border-slate-200">
-                                            <SelectValue />
+                                          <SelectTrigger className="w-full rounded-xl h-11 border-slate-200">
+                                            <SelectValue placeholder="Select study duration" />
                                           </SelectTrigger>
                                           <SelectContent className="rounded-xl">
-                                            <SelectItem value="6h">6 Hours</SelectItem>
-                                            <SelectItem value="12h">12 Hours</SelectItem>
-                                            <SelectItem value="24h">24 Hours</SelectItem>
+                                            {getAvailablePlanDurations(getLibraryOperatingHours(library)).map(plan => (
+                                              <SelectItem key={plan.hours} value={String(plan.hours)}>
+                                                {plan.hours === getLibraryOperatingHours(library).totalHours
+                                                  ? `Full Day (${plan.hours} Hours)`
+                                                  : `${plan.hours} Hours`}
+                                              </SelectItem>
+                                            ))}
                                           </SelectContent>
                                         </Select>
                                       </FormField>
@@ -4645,9 +5747,11 @@ export function LibraryAdminDashboard({
                                         <Button
                                           type="button"
                                           variant="outline"
+                                          disabled={!editingStudent.studyDuration}
                                           onClick={() => setIsSeatPickerOpen(true)}
                                           className={cn(
                                             "w-full h-11 rounded-xl font-bold text-xs justify-between bg-slate-50 border-slate-200 hover:bg-slate-100 transition-colors",
+                                            (!editingStudent.studyDuration) && "opacity-50 cursor-not-allowed",
                                             formErrors.seatNumber && "border-red-500 text-red-500"
                                           )}
                                         >
@@ -4817,7 +5921,13 @@ export function LibraryAdminDashboard({
                       <TableCell>
                         <Badge variant="outline" className="rounded-lg bg-slate-50 font-bold border-slate-200">#{s.seatNumber}</Badge>
                       </TableCell>
-                      <TableCell className="capitalize font-medium">{s.planDuration || '12h'}</TableCell>
+                      <TableCell className="capitalize font-medium">
+                        {(s.planType === 'custom_date' || s.planDuration === 'custom_date' || String(s.planType || '').toLowerCase().includes('custom') || String(s.planDuration || '').toLowerCase().includes('custom')) ? (
+                          `cust - ${s.expiryDate && toJSDate(s.expiryDate) ? format(toJSDate(s.expiryDate)!, 'dd MMM yyyy') : (s.endDate && toJSDate(s.endDate) ? format(toJSDate(s.endDate)!, 'dd MMM yyyy') : '--')}`
+                        ) : (
+                          s.planDuration || s.planType || '12h'
+                        )}
+                      </TableCell>
                       <TableCell className="font-medium">
                         {s.expiryDate && toJSDate(s.expiryDate) ? format(toJSDate(s.expiryDate)!, 'MMM dd, yyyy') : '--'}
                       </TableCell>
@@ -4840,7 +5950,7 @@ export function LibraryAdminDashboard({
                       </TableCell>
                       <TableCell className="text-right">
                         <div className="flex items-center justify-end gap-2">
-                          <Dialog open={!!editingStudent} onOpenChange={(open) => !open && setEditingStudent(null)}>
+                          <Dialog open={editingStudent?.id === s.id} onOpenChange={(open) => !open && setEditingStudent(null)}>
                             <DialogTrigger render={
                               <Button variant="ghost" size="sm" className="rounded-lg font-bold text-xs h-8" onClick={() => startEditingStudent(s)}>
                                 Edit
@@ -4946,9 +6056,9 @@ export function LibraryAdminDashboard({
                                   {editStudentStep === 2 && (
                                     <div className="space-y-4">
                                       <h3 className="text-xs font-bold uppercase tracking-wider text-slate-400">Plan & Seat Allocation</h3>
-                                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
+                                      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
                                         <FormField label="Status">
-                                          <Select 
+                                          <Select disabled={true} 
                                             value={editingStudent.status || "active"} 
                                             onValueChange={(v: any) => setEditingStudent({...editingStudent, status: v})}
                                           >
@@ -4963,18 +6073,52 @@ export function LibraryAdminDashboard({
                                           </Select>
                                         </FormField>
 
-                                        <FormField label="Plan Duration">
+                                        <FormField label="Study Duration" required error={formErrors.studyDuration}>
                                           <Select 
-                                            value={editingStudent.planDuration || '6h'} 
-                                            onValueChange={(v: any) => setEditingStudent({...editingStudent, planDuration: v})}
+                                            value={String(editingStudent.studyDuration || '')} 
+                                            onValueChange={(v: any) => {
+                                              const durationVal = parseInt(v, 10);
+                                              setEditingStudent(prev => prev ? ({
+                                                ...prev,
+                                                studyDuration: durationVal,
+                                                seatNumber: 0,
+                                                slotEndTime: prev.slotStartTime ? calculateEndTime(prev.slotStartTime, durationVal) : ''
+                                              }) : null);
+                                            }}
                                           >
-                                            <SelectTrigger className="rounded-xl h-11 border-slate-200">
-                                              <SelectValue />
+                                            <SelectTrigger className="w-full rounded-xl h-11 border-slate-200">
+                                              <SelectValue placeholder="Select study duration" />
                                             </SelectTrigger>
                                             <SelectContent className="rounded-xl">
-                                              <SelectItem value="6h">6 Hours</SelectItem>
-                                              <SelectItem value="12h">12 Hours</SelectItem>
-                                              <SelectItem value="24h">24 Hours</SelectItem>
+                                              {getAvailablePlanDurations(getLibraryOperatingHours(library)).map(plan => (
+                                                <SelectItem key={plan.hours} value={String(plan.hours)}>
+                                                  {plan.hours === getLibraryOperatingHours(library).totalHours
+                                                    ? `Full Day (${plan.hours} Hours)`
+                                                    : `${plan.hours} Hours`}
+                                                </SelectItem>
+                                              ))}
+                                            </SelectContent>
+                                          </Select>
+                                        </FormField>
+
+                                        <FormField label="Time Slot" error={formErrors.slotStartTime}>
+                                          <Select 
+                                            value={editingStudent.slotStartTime || ''} 
+                                            onValueChange={(v: any) => {
+                                              setEditingStudent(prev => prev ? ({
+                                                ...prev,
+                                                slotStartTime: v,
+                                                slotEndTime: prev.studyDuration ? calculateEndTime(v, prev.studyDuration) : ''
+                                              }) : null);
+                                            }}
+                                          >
+                                            <SelectTrigger className="w-full rounded-xl h-11 border-slate-200">
+                                              <SelectValue placeholder="Select start time" />
+                                            </SelectTrigger>
+                                            <SelectContent className="rounded-xl max-h-60">
+                                              {getValidStartTimeOptions(editingStudent.studyDuration, getLibraryOperatingHours(library)).map(time => (
+                                                <SelectItem key={time} value={time}>{time}</SelectItem>
+                                              ))}
                                             </SelectContent>
                                           </Select>
                                         </FormField>
@@ -4983,9 +6127,11 @@ export function LibraryAdminDashboard({
                                           <Button
                                             type="button"
                                             variant="outline"
+                                            disabled={!editingStudent.studyDuration}
                                             onClick={() => setIsSeatPickerOpen(true)}
                                             className={cn(
                                               "w-full h-11 rounded-xl font-bold text-xs justify-between bg-slate-50 border-slate-200 hover:bg-slate-100 transition-colors",
+                                              (!editingStudent.studyDuration) && "opacity-50 cursor-not-allowed",
                                               formErrors.seatNumber && "border-red-500 text-red-500"
                                             )}
                                           >
@@ -5313,9 +6459,20 @@ export function LibraryAdminDashboard({
 
         <TabsContent value="limit_exhaust">
           <Card className="border-none shadow-xl">
-            <CardHeader>
-              <CardTitle className="text-lg font-bold text-red-600">Limit Exhaust Log</CardTitle>
-              <CardDescription>Students who exceeded their allocated time slot limit</CardDescription>
+            <CardHeader className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+              <div>
+                <CardTitle className="text-lg font-bold text-red-600">Limit Exhaust Log</CardTitle>
+                <CardDescription>Students who exceeded their allocated time slot limit</CardDescription>
+              </div>
+              <div className="flex items-center gap-3 bg-red-50 px-4 py-2 rounded-2xl border border-red-100">
+                <span className="text-xs font-bold text-red-800">Alert Pop-up</span>
+                <input 
+                  type="checkbox"
+                  checked={limitAlertsEnabled}
+                  onChange={(e) => setLimitAlertsEnabled(e.target.checked)}
+                  className="rounded border-red-300 text-red-600 focus:ring-red-500 h-4 w-4 cursor-pointer"
+                />
+              </div>
             </CardHeader>
             <CardContent>
               {isMobile ? (
@@ -5401,21 +6558,33 @@ export function LibraryAdminDashboard({
           </Card>
         </TabsContent>
 
-            <TabsContent value="disabled_students">
+            <TabsContent value="left_disabled_students" className="space-y-8">
+              {/* Search bar for Left & Disabled */}
+              <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 bg-slate-50 p-4 rounded-2xl border border-slate-200/60">
+                <div>
+                  <h3 className="font-bold text-slate-800 text-base">Left & Disabled Students</h3>
+                  <p className="text-xs text-slate-500">Manage disabled accounts and archived/left member profiles</p>
+                </div>
+                <div className="relative w-full md:w-[300px]">
+                  <Search className="absolute left-3 top-3 h-4 w-4 text-slate-400" />
+                  <Input 
+                    placeholder="Search students..." 
+                    className="pl-9 w-full h-10 rounded-xl bg-white" 
+                    value={studentSearch}
+                    onChange={(e) => setStudentSearch(e.target.value)}
+                  />
+                </div>
+              </div>
+
+              {/* Disabled Students Card */}
               <Card className="border-none shadow-xl">
                 <CardHeader className="flex flex-col md:flex-row md:items-center justify-between gap-4">
                   <div>
-                    <CardTitle className="text-lg font-bold">Disabled Students</CardTitle>
+                    <CardTitle className="text-lg font-bold flex items-center gap-2">
+                      <Ban className="w-5 h-5 text-rose-500" />
+                      Disabled Students ({filteredDisabledStudentsList.length})
+                    </CardTitle>
                     <CardDescription>Manage inactive students</CardDescription>
-                  </div>
-                  <div className="relative w-full md:w-auto">
-                    <Search className="absolute left-2.5 top-2.5 h-4 w-4 text-slate-400" />
-                    <Input 
-                      placeholder="Search disabled students..." 
-                      className="pl-9 w-full md:w-[250px] h-10 rounded-xl" 
-                      value={studentSearch}
-                      onChange={(e) => setStudentSearch(e.target.value)}
-                    />
                   </div>
                 </CardHeader>
                 <CardContent>
@@ -5507,6 +6676,186 @@ export function LibraryAdminDashboard({
                   )}
                 </CardContent>
               </Card>
+
+              {/* Left Members Card */}
+              <Card className="border-none shadow-xl">
+                <CardHeader className="flex flex-col md:flex-row md:items-center justify-between gap-4">
+                  <div>
+                    <CardTitle className="text-lg font-bold text-amber-800 flex items-center gap-2">
+                      <UserMinus className="w-5 h-5 text-amber-600" />
+                      Left Members / Archived Profiles ({filteredLeftStudentsList.length})
+                    </CardTitle>
+                    <CardDescription>
+                      Students who unlinked or permanently left the library. All historical attendance logs, payment records, and reports remain permanently associated with their profile.
+                    </CardDescription>
+                  </div>
+                </CardHeader>
+                <CardContent>
+                  {isMobile ? (
+                    <div className="grid gap-4 mt-2">
+                      {paginate(filteredLeftStudentsList, leftStudentsPage, leftStudentsPageSize).map((s) => (
+                        <div key={s.id} className="p-4 rounded-xl border border-amber-200/60 bg-amber-50/30 shadow-sm flex flex-col gap-3">
+                          <div className="flex justify-between items-start">
+                            <div>
+                              <p className="font-bold text-slate-800 border-b border-amber-100 pb-1 mb-1">{s.name}</p>
+                              <div className="flex items-center gap-2 mt-1">
+                                <p className="text-[10px] font-mono bg-amber-100 px-1.5 py-0.5 rounded text-amber-900 font-bold">{s.studentCustomId || s.id.substring(0, 8)}</p>
+                                <p className="text-xs text-slate-600 font-semibold">{s.phone}</p>
+                              </div>
+                            </div>
+                            <Badge variant="outline" className="bg-amber-100 text-amber-900 border-amber-300 font-bold">Left Library</Badge>
+                          </div>
+                          <div className="grid grid-cols-2 gap-2 text-xs bg-white p-2.5 rounded-lg border border-amber-100">
+                            <div>
+                              <span className="text-[10px] text-slate-400 font-bold uppercase block">Last Seat</span>
+                              <span className="font-semibold text-slate-700">#{s.lastSeatNumber || s.seatNumber || 'N/A'}</span>
+                            </div>
+                            <div>
+                              <span className="text-[10px] text-slate-400 font-bold uppercase block">Left Date</span>
+                              <span className="font-semibold text-slate-700">
+                                {s.leftLibraryAt && toJSDate(s.leftLibraryAt) ? format(toJSDate(s.leftLibraryAt)!, 'dd MMM yyyy') : '--'}
+                              </span>
+                            </div>
+                            <div className="col-span-2">
+                              <span className="text-[10px] text-slate-400 font-bold uppercase block">Email</span>
+                              <span className="font-semibold text-slate-700 truncate block">{s.email || 'N/A'}</span>
+                            </div>
+                          </div>
+                          <div className="flex flex-wrap gap-2 pt-1 border-t border-amber-100">
+                            <Button 
+                              variant="outline" 
+                              size="sm" 
+                              className="rounded-lg text-xs font-bold h-8 bg-white border-amber-200 text-amber-900"
+                              onClick={() => { setSelectedLeftStudent(s); setLeftStudentModalTab('profile'); }}
+                            >
+                              <EyeIcon className="w-3.5 h-3.5 mr-1" /> View Profile & History
+                            </Button>
+                            <Button 
+                              variant="outline" 
+                              size="sm" 
+                              className="rounded-lg text-xs font-bold h-8 bg-emerald-50 text-emerald-800 border-emerald-200 hover:bg-emerald-100"
+                              onClick={() => handleReactivateLeftStudent(s)}
+                            >
+                              <RotateCcw className="w-3.5 h-3.5 mr-1" /> Reactivate
+                            </Button>
+                            <Button 
+                              variant="outline" 
+                              size="sm" 
+                              className="rounded-lg text-xs font-bold h-8 bg-white text-slate-700 border-slate-200"
+                              onClick={() => handleExportLeftStudentData(s)}
+                            >
+                              <Download className="w-3.5 h-3.5 mr-1" /> Export
+                            </Button>
+                          </div>
+                        </div>
+                      ))}
+                      {filteredLeftStudentsList.length === 0 && <div className="text-center p-8 text-slate-400 text-sm font-medium">No left members found</div>}
+                    </div>
+                  ) : (
+                    <Table>
+                      <TableHeader>
+                        <TableRow className="hover:bg-transparent border-slate-100">
+                          <TableHead className="text-xs font-bold uppercase tracking-wider text-slate-400">Name</TableHead>
+                          <TableHead className="text-xs font-bold uppercase tracking-wider text-slate-400">Contact</TableHead>
+                          <TableHead className="text-xs font-bold uppercase tracking-wider text-slate-400">Last Seat</TableHead>
+                          <TableHead className="text-xs font-bold uppercase tracking-wider text-slate-400">Left Date</TableHead>
+                          <TableHead className="text-xs font-bold uppercase tracking-wider text-slate-400">Status</TableHead>
+                          <TableHead className="text-xs font-bold uppercase tracking-wider text-slate-400 text-right">Actions</TableHead>
+                        </TableRow>
+                      </TableHeader>
+                      <TableBody>
+                        {paginate(filteredLeftStudentsList, leftStudentsPage, leftStudentsPageSize).map((s) => (
+                          <TableRow key={s.id} className="border-slate-50 hover:bg-slate-50/50 transition-colors">
+                            <TableCell>
+                              <div>
+                                <p className="font-bold text-slate-900">{s.name}</p>
+                                <p className="text-[10px] text-slate-500 font-mono mt-0.5">ID: {s.studentCustomId || s.id.substring(0, 8)}</p>
+                              </div>
+                            </TableCell>
+                            <TableCell>
+                              <p className="text-xs text-slate-700 font-medium">{s.phone}</p>
+                              <p className="text-xs text-slate-400">{s.email || '--'}</p>
+                            </TableCell>
+                            <TableCell>
+                              <Badge variant="outline" className="bg-slate-50 font-bold border-slate-200">#{s.lastSeatNumber || s.seatNumber || 'N/A'}</Badge>
+                            </TableCell>
+                            <TableCell className="text-xs font-medium text-slate-600">
+                              {s.leftLibraryAt && toJSDate(s.leftLibraryAt) ? format(toJSDate(s.leftLibraryAt)!, 'dd MMM yyyy') : '--'}
+                            </TableCell>
+                            <TableCell>
+                              <Badge variant="outline" className="bg-amber-50 text-amber-800 border-amber-300 font-bold text-[10px] uppercase">
+                                Left Library
+                              </Badge>
+                            </TableCell>
+                            <TableCell className="text-right">
+                              <DropdownMenu>
+                                <DropdownMenuTrigger className="h-8 w-8 rounded-lg outline-none hover:bg-slate-100 flex items-center justify-center text-slate-500">
+                                  <MoreVertical className="w-4 h-4" />
+                                </DropdownMenuTrigger>
+                                <DropdownMenuContent align="end" className="w-52 rounded-xl p-1.5 shadow-lg">
+                                  <DropdownMenuItem 
+                                    className="rounded-lg text-xs font-semibold cursor-pointer py-2"
+                                    onClick={() => { setSelectedLeftStudent(s); setLeftStudentModalTab('profile'); }}
+                                  >
+                                    <User className="w-4 h-4 mr-2 text-slate-500" /> View Profile
+                                  </DropdownMenuItem>
+                                  <DropdownMenuItem 
+                                    className="rounded-lg text-xs font-semibold cursor-pointer py-2"
+                                    onClick={() => { setSelectedLeftStudent(s); setLeftStudentModalTab('attendance'); }}
+                                  >
+                                    <CalendarCheck className="w-4 h-4 mr-2 text-slate-500" /> View Attendance
+                                  </DropdownMenuItem>
+                                  <DropdownMenuItem 
+                                    className="rounded-lg text-xs font-semibold cursor-pointer py-2"
+                                    onClick={() => { setSelectedLeftStudent(s); setLeftStudentModalTab('payments'); }}
+                                  >
+                                    <Receipt className="w-4 h-4 mr-2 text-slate-500" /> View Payment History
+                                  </DropdownMenuItem>
+                                  <DropdownMenuItem 
+                                    className="rounded-lg text-xs font-semibold cursor-pointer py-2"
+                                    onClick={() => { setSelectedLeftStudent(s); setLeftStudentModalTab('subscriptions'); }}
+                                  >
+                                    <Clock className="w-4 h-4 mr-2 text-slate-500" /> View Subscription History
+                                  </DropdownMenuItem>
+                                  <DropdownMenuSeparator />
+                                  <DropdownMenuItem 
+                                    className="rounded-lg text-xs font-bold text-emerald-700 bg-emerald-50/60 focus:bg-emerald-100 cursor-pointer py-2"
+                                    onClick={() => handleReactivateLeftStudent(s)}
+                                  >
+                                    <RotateCcw className="w-4 h-4 mr-2 text-emerald-600" /> Reactivate Student
+                                  </DropdownMenuItem>
+                                  <DropdownMenuItem 
+                                    className="rounded-lg text-xs font-semibold cursor-pointer py-2 text-slate-700"
+                                    onClick={() => handleExportLeftStudentData(s)}
+                                  >
+                                    <Download className="w-4 h-4 mr-2 text-slate-500" /> Export Student Data
+                                  </DropdownMenuItem>
+                                </DropdownMenuContent>
+                              </DropdownMenu>
+                            </TableCell>
+                          </TableRow>
+                        ))}
+                        {filteredLeftStudentsList.length === 0 && (
+                          <TableRow>
+                            <TableCell colSpan={6} className="text-center py-8 text-slate-400 font-medium">
+                              No left members found
+                            </TableCell>
+                          </TableRow>
+                        )}
+                      </TableBody>
+                    </Table>
+                  )}
+                  {filteredLeftStudentsList.length > 0 && (
+                    <Pagination
+                      currentPage={leftStudentsPage}
+                      totalRecords={filteredLeftStudentsList.length}
+                      pageSize={leftStudentsPageSize}
+                      onPageChange={setLeftStudentsPage}
+                      onPageSizeChange={(sz) => { setLeftStudentsPageSize(sz); setLeftStudentsPage(1); }}
+                    />
+                  )}
+                </CardContent>
+              </Card>
             </TabsContent>
             <TabsContent value="seats" className="space-y-6">
               {/* Header Breadcrumb & Actions */}
@@ -5517,10 +6866,12 @@ export function LibraryAdminDashboard({
                     <ChevronRight className="w-3 h-3" />
                     <span className="text-slate-800 font-bold">Seat Layout</span>
                   </div>
-                  <h2 className="text-xl font-black text-slate-900 tracking-tight flex items-center gap-2">
-                    SEAT LAYOUT – ADMIN PANEL
-                    <Badge className="bg-emerald-500/10 text-emerald-600 border-none text-[10px] font-bold">Live Floor Plan</Badge>
-                  </h2>
+                  <div className="flex items-center gap-2.5 flex-wrap">
+                    <h2 className="text-xl font-black text-slate-900 tracking-tight">
+                      SEAT LAYOUT – ADMIN PANEL
+                    </h2>
+                    <Badge className="bg-emerald-500/10 text-emerald-600 border-none text-[10px] font-bold shrink-0">Live Floor Plan</Badge>
+                  </div>
                   <p className="text-xs text-slate-500 font-medium max-w-2xl mt-0.5">
                     Allow library admins to design, customize, and manage their own seat layout using a drag-and-drop interface. Seats can be added, removed, rearranged, and numbered as per the real-world floor plan.
                   </p>
@@ -5555,47 +6906,143 @@ export function LibraryAdminDashboard({
               <Card className="border-none shadow-md bg-white overflow-hidden">
                 <CardContent className="p-4">
                   {(() => {
+                    const operatingInfo = getLibraryOperatingHours(library);
                     const total = library?.totalSeats || 50;
-                    const occupied = students.filter(s => s.status === 'active' && s.seatNumber && s.seatNumber > 0).length;
                     const reserved = Object.values(seatOverrides).filter(o => o.status === 'reserved').length;
                     const maintenance = Object.values(seatOverrides).filter(o => o.status === 'maintenance').length;
-                    const free = Math.max(0, total - occupied - reserved - maintenance);
+                    
+                    let fullyOccupied = 0;
+                    let partiallyBooked = 0;
+                    let free = 0;
+
+                    for (let i = 1; i <= total; i++) {
+                      if (seatOverrides[i]?.status === 'reserved' || seatOverrides[i]?.status === 'maintenance') continue;
+                      if (seatLayoutPlanDuration > 0 || (seatLayoutSlotStartTime && seatLayoutSlotStartTime !== 'all')) {
+                        const isAvailable = checkSeatAvailability(i, students, seatLayoutPlanDuration, seatLayoutSlotStartTime, undefined, operatingInfo);
+                        if (!isAvailable) fullyOccupied++;
+                        else free++;
+                      } else {
+                        const hrs = getSeatOccupiedHours(i, students, operatingInfo);
+                        if (hrs >= operatingInfo.totalHours) fullyOccupied++;
+                        else if (hrs > 0) partiallyBooked++;
+                        else free++;
+                      }
+                    }
+
+                    const occupied = fullyOccupied + partiallyBooked;
                     const pct = total > 0 ? Math.round((occupied / total) * 100) : 0;
 
                     return (
-                      <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
-                        <div>
+                      <div className="space-y-3">
+                        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                           <div className="flex items-center gap-2">
-                            <Armchair className="w-5 h-5 text-purple-600" />
+                            <Armchair className="w-5 h-5 text-purple-600 shrink-0" />
                             <h3 className="text-sm font-black text-slate-900">Seat Capacity & Allocation Matrix</h3>
-                            <Badge className="bg-purple-50 text-purple-700 border border-purple-200 text-[10px] font-black">{total} Licensed Seats</Badge>
+                            <Badge className="bg-purple-50 text-purple-700 border border-purple-200 text-[10px] font-black shrink-0">{total} Licensed Seats</Badge>
                           </div>
-                          <p className="text-xs font-semibold text-slate-500 mt-1">
-                            Quota enforcement active ({pct}% occupancy rate). Library admins rearrange allocated seats across grid positions.
-                          </p>
+                          {operatingInfo && (
+                            <p className="text-[11px] font-semibold text-slate-500">
+                              {operatingInfo.is24Hours ? '24 Hours Operating' : `${operatingInfo.openTime} – ${operatingInfo.closeTime} (${operatingInfo.totalHours}h)`} • Occupancy Rate: <span className="font-extrabold text-slate-900">{pct}%</span>
+                            </p>
+                          )}
                         </div>
 
-                        <div className="flex flex-wrap gap-2 text-center justify-center sm:justify-end">
-                          <div className="bg-slate-100/80 p-2 rounded-xl min-w-[70px] flex-1 sm:flex-none">
-                            <span className="text-[9px] font-extrabold text-slate-500 block uppercase tracking-wider">Total</span>
-                            <span className="text-sm font-black text-slate-900">{total}</span>
-                          </div>
-                          <div className="bg-emerald-50 p-2 rounded-xl border border-emerald-100 min-w-[70px] flex-1 sm:flex-none">
-                            <span className="text-[9px] font-extrabold text-emerald-600 block uppercase tracking-wider">Free</span>
-                            <span className="text-sm font-black text-emerald-700">{free}</span>
-                          </div>
-                          <div className="bg-rose-50 p-2 rounded-xl border border-rose-100 min-w-[70px] flex-1 sm:flex-none">
-                            <span className="text-[9px] font-extrabold text-rose-600 block uppercase tracking-wider">Occupied</span>
-                            <span className="text-sm font-black text-rose-700">{occupied}</span>
-                          </div>
-                          <div className="bg-amber-50 p-2 rounded-xl border border-amber-100 min-w-[70px] flex-1 sm:flex-none">
-                            <span className="text-[9px] font-extrabold text-amber-600 block uppercase tracking-wider">Reserved</span>
-                            <span className="text-sm font-black text-amber-700">{reserved}</span>
-                          </div>
-                          <div className="bg-slate-200/60 p-2 rounded-xl border border-slate-300 min-w-[70px] flex-1 sm:flex-none">
-                            <span className="text-[9px] font-extrabold text-slate-600 block uppercase tracking-wider">Maint.</span>
-                            <span className="text-sm font-black text-slate-700">{maintenance}</span>
-                          </div>
+                        {/* Hybrid Capacity Chips (Grid on Mobile, Sleek Flex Row on Laptop) */}
+                        <div className="grid grid-cols-2 sm:grid-cols-4 lg:flex lg:flex-wrap lg:items-center gap-2 pt-1">
+                          <button
+                            onClick={() => setSeatFilterStatus('all')}
+                            className={cn(
+                              "px-3 py-2 rounded-xl text-xs font-black flex items-center justify-between lg:justify-start gap-2 border transition-all cursor-pointer w-full lg:w-auto shrink-0",
+                              seatFilterStatus === 'all' ? "bg-slate-900 text-white border-slate-900 shadow-xs" : "bg-slate-100 hover:bg-slate-200 text-slate-800 border-slate-200"
+                            )}
+                          >
+                            <span>Total</span>
+                            <span className="px-1.5 py-0.5 rounded-md bg-white/20 text-[11px]">{total}</span>
+                          </button>
+
+                          <button
+                            onClick={() => setSeatFilterStatus(prev => prev === 'free' ? 'all' : 'free')}
+                            className={cn(
+                              "px-3 py-2 rounded-xl text-xs font-black flex items-center justify-between lg:justify-start gap-2 border transition-all cursor-pointer w-full lg:w-auto shrink-0",
+                              seatFilterStatus === 'free' ? "bg-emerald-600 text-white border-emerald-600 shadow-xs" : "bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border-emerald-200"
+                            )}
+                          >
+                            <div className="flex items-center gap-1.5 min-w-0">
+                              <span className="w-2 h-2 rounded-full bg-emerald-500 shrink-0" />
+                              <span className="truncate">Available</span>
+                            </div>
+                            <span className="px-1.5 py-0.5 rounded-md bg-emerald-100 text-emerald-900 text-[11px] font-black shrink-0">{free}</span>
+                          </button>
+
+                          <button
+                            onClick={() => setSeatFilterStatus(prev => prev === 'occupied' ? 'all' : 'occupied')}
+                            className={cn(
+                              "px-3 py-2 rounded-xl text-xs font-black flex items-center justify-between lg:justify-start gap-2 border transition-all cursor-pointer w-full lg:w-auto shrink-0",
+                              seatFilterStatus === 'occupied' ? "bg-rose-600 text-white border-rose-600 shadow-xs" : "bg-rose-50 hover:bg-rose-100 text-rose-800 border-rose-200"
+                            )}
+                          >
+                            <div className="flex items-center gap-1.5 min-w-0">
+                              <span className="w-2 h-2 rounded-full bg-rose-500 shrink-0" />
+                              <span className="truncate">Occupied</span>
+                            </div>
+                            <span className="px-1.5 py-0.5 rounded-md bg-rose-100 text-rose-900 text-[11px] font-black shrink-0">{occupied}</span>
+                          </button>
+
+                          <button
+                            onClick={() => setSeatFilterStatus(prev => prev === 'partially_booked' ? 'all' : 'partially_booked')}
+                            className={cn(
+                              "px-3 py-2 rounded-xl text-xs font-black flex items-center justify-between lg:justify-start gap-2 border transition-all cursor-pointer w-full lg:w-auto shrink-0",
+                              seatFilterStatus === 'partially_booked' ? "bg-amber-600 text-white border-amber-600 shadow-xs" : "bg-amber-50 hover:bg-amber-100 text-amber-800 border-amber-200"
+                            )}
+                          >
+                            <div className="flex items-center gap-1.5 min-w-0">
+                              <span className="w-2 h-2 rounded-full bg-amber-500 shrink-0" />
+                              <span className="truncate">Partial</span>
+                            </div>
+                            <span className="px-1.5 py-0.5 rounded-md bg-amber-100 text-amber-900 text-[11px] font-black shrink-0">{partiallyBooked}</span>
+                          </button>
+
+                          <button
+                            onClick={() => setSeatFilterStatus(prev => prev === 'fully_occupied' ? 'all' : 'fully_occupied')}
+                            className={cn(
+                              "px-3 py-2 rounded-xl text-xs font-black flex items-center justify-between lg:justify-start gap-2 border transition-all cursor-pointer w-full lg:w-auto shrink-0",
+                              seatFilterStatus === 'fully_occupied' ? "bg-indigo-600 text-white border-indigo-600 shadow-xs" : "bg-indigo-50 hover:bg-indigo-100 text-indigo-900 border-indigo-200"
+                            )}
+                          >
+                            <div className="flex items-center gap-1.5 min-w-0">
+                              <span className="w-2 h-2 rounded-full bg-indigo-600 shrink-0" />
+                              <span className="truncate">Full ({operatingInfo.totalHours}h)</span>
+                            </div>
+                            <span className="px-1.5 py-0.5 rounded-md bg-indigo-100 text-indigo-950 text-[11px] font-black shrink-0">{fullyOccupied}</span>
+                          </button>
+
+                          <button
+                            onClick={() => setSeatFilterStatus(prev => prev === 'reserved' ? 'all' : 'reserved')}
+                            className={cn(
+                              "px-3 py-2 rounded-xl text-xs font-black flex items-center justify-between lg:justify-start gap-2 border transition-all cursor-pointer w-full lg:w-auto shrink-0",
+                              seatFilterStatus === 'reserved' ? "bg-purple-600 text-white border-purple-600 shadow-xs" : "bg-purple-50 hover:bg-purple-100 text-purple-800 border-purple-200"
+                            )}
+                          >
+                            <div className="flex items-center gap-1.5 min-w-0">
+                              <span className="w-2 h-2 rounded-full bg-purple-500 shrink-0" />
+                              <span className="truncate">Reserved</span>
+                            </div>
+                            <span className="px-1.5 py-0.5 rounded-md bg-purple-100 text-purple-900 text-[11px] font-black shrink-0">{reserved}</span>
+                          </button>
+
+                          <button
+                            onClick={() => setSeatFilterStatus(prev => prev === 'maintenance' ? 'all' : 'maintenance')}
+                            className={cn(
+                              "px-3 py-2 rounded-xl text-xs font-black flex items-center justify-between lg:justify-start gap-2 border transition-all cursor-pointer w-full col-span-2 sm:col-span-1 lg:w-auto shrink-0",
+                              seatFilterStatus === 'maintenance' ? "bg-slate-700 text-white border-slate-700 shadow-xs" : "bg-slate-200/60 hover:bg-slate-300/60 text-slate-700 border-slate-300"
+                            )}
+                          >
+                            <div className="flex items-center gap-1.5 min-w-0">
+                              <span className="w-2 h-2 rounded-full bg-slate-500 shrink-0" />
+                              <span className="truncate">Maint.</span>
+                            </div>
+                            <span className="px-1.5 py-0.5 rounded-md bg-slate-300/80 text-slate-900 text-[11px] font-black shrink-0">{maintenance}</span>
+                          </button>
                         </div>
                       </div>
                     );
@@ -5607,125 +7054,289 @@ export function LibraryAdminDashboard({
               <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
                 {/* Main Designer Area (Left) */}
                 <div className="lg:col-span-8 xl:col-span-9 space-y-4">
-                  <Card className="border-none shadow-xl bg-white overflow-hidden">
-                    <CardHeader className="border-b border-slate-100 bg-slate-50/50 p-4">
-                      <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
-                        <div>
-                          <CardTitle className="text-base font-black text-slate-900">Seat Layout</CardTitle>
-                          <CardDescription className="text-xs font-semibold text-slate-500 mt-0.5">
-                            Design and customize your library seat layout
-                          </CardDescription>
+                  {/* Sticky Mobile-First Filter Bar */}
+                  <div className="sticky top-0 z-20 bg-white/95 backdrop-blur-md p-3.5 sm:p-4 rounded-2xl border border-slate-200/80 shadow-xs space-y-3 transition-all">
+                    <div className="flex items-center justify-between">
+                      <div className="flex items-center gap-2">
+                        <Filter className="w-4 h-4 text-purple-600 shrink-0" />
+                        <span className="text-xs font-black uppercase tracking-wider text-slate-900">Seat Filters & Controls</span>
+                        {seatMode === 'edit' && (
+                          <Badge className="bg-amber-100 text-amber-900 border border-amber-300 text-[10px] font-black px-2 py-0.5 rounded-lg flex items-center gap-1.5 shrink-0">
+                            <span className="relative flex h-2 w-2">
+                              <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-amber-400 opacity-75"></span>
+                              <span className="relative inline-flex rounded-full h-2 w-2 bg-amber-500"></span>
+                            </span>
+                            EDITING
+                          </Badge>
+                        )}
+                        {hasUnsavedChanges && (
+                          <span className="w-2 h-2 rounded-full bg-emerald-500 animate-ping" title="Unsaved changes" />
+                        )}
+                      </div>
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        onClick={() => setIsFiltersCollapsed(!isFiltersCollapsed)}
+                        className="h-8 px-2.5 text-xs font-bold rounded-xl text-slate-600 hover:bg-slate-100 flex items-center gap-1"
+                      >
+                        {isFiltersCollapsed ? (
+                          <>Show Controls <ChevronDown className="w-3.5 h-3.5" /></>
+                        ) : (
+                          <>Collapse Controls <ChevronUp className="w-3.5 h-3.5" /></>
+                        )}
+                      </Button>
+                    </div>
+
+                    {!isFiltersCollapsed && (
+                      <div className="space-y-3 pt-1 border-t border-slate-100">
+                        {/* Unified Controls Toolbar (Stacked on Mobile, Horizontal Toolbar on Laptop) */}
+                        <div className="flex flex-col lg:flex-row lg:items-center gap-2.5">
+                          {/* Search Input */}
+                          <div className="relative flex items-center w-full lg:flex-1">
+                            <Search className="w-4 h-4 text-slate-400 absolute left-3 pointer-events-none" />
+                            <Input
+                              type="text"
+                              placeholder="Search seat number or student name..."
+                              value={seatSearchQuery}
+                              onChange={(e) => setSeatSearchQuery(e.target.value)}
+                              className="h-11 pl-9 pr-8 text-xs font-bold rounded-xl border-slate-200 bg-slate-50/90 w-full focus:bg-white transition-all shadow-2xs"
+                            />
+                            {seatSearchQuery && (
+                              <button
+                                onClick={() => setSeatSearchQuery('')}
+                                className="absolute right-3 text-slate-400 hover:text-slate-600 text-sm font-bold p-1"
+                              >
+                                ×
+                              </button>
+                            )}
+                          </div>
+
+                          {/* Dropdowns & Reset (2x2 on Mobile, Inline Row on Laptop) */}
+                          <div className="grid grid-cols-2 sm:grid-cols-4 lg:flex lg:items-center gap-2.5">
+                            {/* Status Filter */}
+                            <div className="flex items-center bg-slate-50 border border-slate-200 rounded-xl px-3 h-11 lg:w-44">
+                              <Select value={seatFilterStatus} onValueChange={(val) => setSeatFilterStatus(val || 'all')}>
+                                <SelectTrigger className="h-full border-0 p-0 text-xs font-extrabold w-full bg-transparent focus:ring-0 shadow-none">
+                                  <SelectValue placeholder="Status: All" />
+                                </SelectTrigger>
+                                <SelectContent className="rounded-xl">
+                                  <SelectItem value="all">Status: All Seats</SelectItem>
+                                  <SelectItem value="free">Available / Free</SelectItem>
+                                  <SelectItem value="occupied">Occupied (All)</SelectItem>
+                                  <SelectItem value="partially_booked">Partially Occupied</SelectItem>
+                                  {(() => {
+                                    const op = getLibraryOperatingHours(library);
+                                    return (
+                                      <SelectItem value="fully_occupied">Fully Occupied ({op.totalHours}h)</SelectItem>
+                                    );
+                                  })()}
+                                  <SelectItem value="reserved">Reserved</SelectItem>
+                                  <SelectItem value="maintenance">Maintenance</SelectItem>
+                                </SelectContent>
+                              </Select>
+                            </div>
+
+                            {/* Time Slot Filter */}
+                            <div className="flex items-center bg-slate-50 border border-slate-200 rounded-xl px-3 h-11 lg:w-36">
+                              <Clock className="w-3.5 h-3.5 text-primary shrink-0 mr-1.5" />
+                              <Select value={seatLayoutSlotStartTime} onValueChange={(val) => setSeatLayoutSlotStartTime(val || '')}>
+                                <SelectTrigger className="h-full border-0 p-0 text-xs font-extrabold w-full bg-transparent focus:ring-0 shadow-none">
+                                  <SelectValue placeholder="Time: Any" />
+                                </SelectTrigger>
+                                <SelectContent className="rounded-xl max-h-60">
+                                  <SelectItem value="all">Time: Any Slot</SelectItem>
+                                  {generateTimeOptions().map(time => (
+                                    <SelectItem key={time} value={time}>{time}</SelectItem>
+                                  ))}
+                                </SelectContent>
+                              </Select>
+                            </div>
+
+                            {/* Duration Filter */}
+                            <div className="flex items-center bg-slate-50 border border-slate-200 rounded-xl px-3 h-11 lg:w-36">
+                              <Select value={seatLayoutPlanDuration.toString()} onValueChange={(v) => setSeatLayoutPlanDuration(parseInt(v || '0', 10))}>
+                                <SelectTrigger className="h-full border-0 p-0 text-xs font-extrabold w-full bg-transparent focus:ring-0 shadow-none">
+                                  <SelectValue placeholder="Duration: Any">
+                                    {seatLayoutPlanDuration === 0 ? "Duration: Any" : `${seatLayoutPlanDuration} Hours`}
+                                  </SelectValue>
+                                </SelectTrigger>
+                                <SelectContent className="rounded-xl">
+                                  <SelectItem value="0">Duration: Any</SelectItem>
+                                  <SelectItem value="4">4 Hours</SelectItem>
+                                  <SelectItem value="6">6 Hours</SelectItem>
+                                  <SelectItem value="8">8 Hours</SelectItem>
+                                  <SelectItem value="10">10 Hours</SelectItem>
+                                  <SelectItem value="12">12 Hours</SelectItem>
+                                  {(() => {
+                                    const op = getLibraryOperatingHours(library);
+                                    if (op.totalHours !== 12 && op.totalHours !== 4 && op.totalHours !== 6 && op.totalHours !== 8 && op.totalHours !== 10) {
+                                      return (
+                                        <SelectItem value={op.totalHours.toString()}>{op.totalHours} Hours (Shift)</SelectItem>
+                                      );
+                                    }
+                                    return null;
+                                  })()}
+                                </SelectContent>
+                              </Select>
+                            </div>
+
+                            {/* Reset Filters Button */}
+                            {(seatFilterStatus !== 'all' || seatSearchQuery !== '' || (seatLayoutSlotStartTime !== '' && seatLayoutSlotStartTime !== 'all') || seatLayoutPlanDuration !== 0) ? (
+                              <Button
+                                size="sm"
+                                variant="outline"
+                                onClick={handleResetFilters}
+                                className="h-11 px-3 text-xs font-black rounded-xl gap-1.5 border-slate-300 text-slate-700 hover:bg-slate-100 transition-all cursor-pointer shadow-2xs w-full lg:w-auto shrink-0"
+                              >
+                                <RotateCcw className="w-3.5 h-3.5 text-slate-500 shrink-0" /> Reset
+                              </Button>
+                            ) : (
+                              <div className="hidden sm:block lg:hidden" />
+                            )}
+                          </div>
                         </div>
 
-                        {/* Top Mode Controls Bar */}
-                        <div className="flex flex-wrap items-center gap-2">
-                          <Button
-                            variant={seatMode === 'view' ? 'default' : 'outline'}
-                            size="sm"
-                            onClick={() => setSeatMode('view')}
-                            className={cn(
-                              "h-8 text-xs font-bold rounded-xl gap-1.5 transition-all",
-                              seatMode === 'view' ? "bg-slate-900 text-white shadow-sm" : "border-slate-200 text-slate-700 bg-white hover:bg-slate-50"
-                            )}
-                          >
-                            <EyeIcon className="w-3.5 h-3.5" /> View Mode
-                          </Button>
-
-                          <Button
-                            variant={seatMode === 'edit' ? 'default' : 'outline'}
-                            size="sm"
-                            onClick={() => setSeatMode('edit')}
-                            className={cn(
-                              "h-8 text-xs font-bold rounded-xl gap-1.5 transition-all",
-                              seatMode === 'edit' ? "bg-emerald-600 hover:bg-emerald-700 text-white shadow-sm" : "border-emerald-200 text-emerald-700 bg-emerald-50/50 hover:bg-emerald-100"
-                            )}
-                          >
-                            <Pencil className="w-3.5 h-3.5" /> Edit Mode
-                          </Button>
-
-                          <Button
-                            variant="outline"
-                            size="sm"
-                            onClick={handleResetSeatLayout}
-                            className="h-8 text-xs font-bold rounded-xl gap-1.5 border-slate-200 bg-white hover:bg-slate-50 text-slate-700"
-                          >
-                            <RotateCcw className="w-3.5 h-3.5 text-slate-500" /> Reset
-                          </Button>
+                        {/* Action Buttons: Subtle Edit Layout & Save Layout */}
+                        <div className="flex items-center gap-2.5 pt-1 border-t border-slate-100/80">
+                          {seatMode === 'edit' ? (
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              onClick={() => {
+                                if (hasUnsavedChanges) {
+                                  setIsDiscardConfirmOpen(true);
+                                } else {
+                                  setSeatMode('view');
+                                }
+                              }}
+                              className="flex-1 lg:flex-initial lg:px-5 h-11 text-xs font-extrabold rounded-xl gap-2 bg-amber-50 hover:bg-amber-100 text-amber-900 border-amber-300 cursor-pointer transition-all shadow-2xs"
+                            >
+                              <span className="relative flex h-2.5 w-2.5 shrink-0">
+                                <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-amber-400 opacity-75"></span>
+                                <span className="relative inline-flex rounded-full h-2.5 w-2.5 bg-amber-500"></span>
+                              </span>
+                              <CheckCircle2 className="w-4 h-4 text-amber-700 shrink-0" />
+                              <span>Exit Edit Mode</span>
+                            </Button>
+                          ) : (
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              onClick={() => {
+                                setSeatMode('edit');
+                                setIsSeatFiltersOpen(true);
+                              }}
+                              className="flex-1 lg:flex-initial lg:px-5 h-11 text-xs font-extrabold rounded-xl gap-1.5 bg-white hover:bg-slate-50 text-slate-700 border-slate-300 cursor-pointer transition-all shadow-2xs"
+                            >
+                              <Pencil className="w-4 h-4 text-indigo-600 shrink-0" /> Edit Layout
+                            </Button>
+                          )}
 
                           <Button
                             size="sm"
                             onClick={handleSaveSeatLayout}
-                            disabled={isSubmitting}
-                            className="h-8 text-xs font-bold rounded-xl gap-1.5 bg-emerald-600 hover:bg-emerald-700 text-white shadow-sm"
+                            disabled={isSubmitting || !hasUnsavedChanges}
+                            className={cn(
+                              "flex-1 lg:flex-initial lg:px-6 h-11 text-xs font-black rounded-xl gap-1.5 transition-all cursor-pointer shadow-xs",
+                              hasUnsavedChanges 
+                                ? "bg-emerald-600 hover:bg-emerald-700 text-white ring-2 ring-emerald-500/30" 
+                                : "bg-slate-100 text-slate-400 border border-slate-200 cursor-not-allowed opacity-70 shadow-none"
+                            )}
                           >
-                            {isSubmitting ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Save className="w-3.5 h-3.5" />} Save Layout
+                            {isSubmitting ? <Loader2 className="w-4 h-4 animate-spin shrink-0" /> : <Save className="w-4 h-4 shrink-0" />} Save Layout
                           </Button>
                         </div>
                       </div>
+                    )}
+                  </div>
 
-                      {/* Toolbar Options: Rows, Columns, Shape, Size, Auto Arrange */}
-                      <div className="flex flex-wrap items-center gap-3 mt-3 pt-3 border-t border-slate-200/60 text-xs">
+                  {/* Edit Seat Layout & Settings Dialog */}
+                  <Dialog open={isSeatFiltersOpen} onOpenChange={setIsSeatFiltersOpen}>
+                    <DialogContent className="sm:max-w-md rounded-2xl p-6 bg-white shadow-2xl border border-slate-100">
+                      <DialogHeader>
+                        <DialogTitle className="text-lg font-black text-slate-900 flex items-center gap-2">
+                          <Pencil className="w-5 h-5 text-emerald-600" /> Edit Seat Layout & Settings
+                        </DialogTitle>
+                        <DialogDescription className="text-xs text-slate-500 font-medium">
+                          Customize grid rows, columns, seat shapes, sizes, and layout options.
+                        </DialogDescription>
+                      </DialogHeader>
+
+                      <div className="space-y-4 py-4">
                         {/* Rows Stepper */}
-                        <div className="flex items-center gap-1.5 bg-white border border-slate-200 px-2 py-1 rounded-xl shadow-2xs">
-                          <span className="font-bold text-slate-500">Rows</span>
-                          <button 
-                            type="button" 
-                            onClick={() => {
-                              const total = library?.totalSeats || 50;
-                              const minRowsNeeded = Math.ceil(total / seatCols);
-                              if (seatRows <= minRowsNeeded) {
-                                toast.error(`Cannot reduce rows below ${minRowsNeeded}: grid must fit all ${total} allocated seats.`);
-                                return;
-                              }
-                              setSeatRows(r => Math.max(minRowsNeeded, r - 1));
-                            }}
-                            className="w-5 h-5 rounded-md bg-slate-100 hover:bg-slate-200 text-slate-700 flex items-center justify-center font-bold"
-                          >
-                            -
-                          </button>
-                          <span className="font-black text-slate-900 w-5 text-center">{seatRows}</span>
-                          <button 
-                            type="button" 
-                            onClick={() => setSeatRows(r => Math.min(26, r + 1))}
-                            className="w-5 h-5 rounded-md bg-slate-100 hover:bg-slate-200 text-slate-700 flex items-center justify-center font-bold"
-                          >
-                            +
-                          </button>
+                        <div className="flex items-center justify-between bg-slate-50 border border-slate-200/80 p-3 rounded-xl">
+                          <div>
+                            <span className="text-xs font-bold text-slate-800 block">Grid Rows</span>
+                            <span className="text-[10px] font-medium text-slate-500">Number of rows in layout</span>
+                          </div>
+                          <div className="flex items-center gap-2 bg-white border border-slate-200 px-2 py-1.5 rounded-xl shadow-2xs">
+                            <button 
+                              type="button" 
+                              onClick={() => {
+                                const total = library?.totalSeats || 50;
+                                const minRowsNeeded = Math.ceil(total / seatCols);
+                                if (seatRows <= minRowsNeeded) {
+                                  toast.error(`Cannot reduce rows below ${minRowsNeeded}: grid must fit all ${total} allocated seats.`);
+                                  return;
+                                }
+                                setSeatRows(r => Math.max(minRowsNeeded, r - 1));
+                              }}
+                              className="w-6 h-6 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 flex items-center justify-center font-bold text-xs cursor-pointer"
+                            >
+                              -
+                            </button>
+                            <span className="font-black text-slate-900 w-6 text-center text-sm">{seatRows}</span>
+                            <button 
+                              type="button" 
+                              onClick={() => setSeatRows(r => Math.min(26, r + 1))}
+                              className="w-6 h-6 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 flex items-center justify-center font-bold text-xs cursor-pointer"
+                            >
+                              +
+                            </button>
+                          </div>
                         </div>
 
                         {/* Columns Stepper */}
-                        <div className="flex items-center gap-1.5 bg-white border border-slate-200 px-2 py-1 rounded-xl shadow-2xs">
-                          <span className="font-bold text-slate-500">Columns</span>
-                          <button 
-                            type="button" 
-                            onClick={() => {
-                              const total = library?.totalSeats || 50;
-                              const minColsNeeded = Math.ceil(total / seatRows);
-                              if (seatCols <= minColsNeeded) {
-                                toast.error(`Cannot reduce columns below ${minColsNeeded}: grid must fit all ${total} allocated seats.`);
-                                return;
-                              }
-                              setSeatCols(c => Math.max(minColsNeeded, c - 1));
-                            }}
-                            className="w-5 h-5 rounded-md bg-slate-100 hover:bg-slate-200 text-slate-700 flex items-center justify-center font-bold"
-                          >
-                            -
-                          </button>
-                          <span className="font-black text-slate-900 w-5 text-center">{seatCols}</span>
-                          <button 
-                            type="button" 
-                            onClick={() => setSeatCols(c => Math.min(20, c + 1))}
-                            className="w-5 h-5 rounded-md bg-slate-100 hover:bg-slate-200 text-slate-700 flex items-center justify-center font-bold"
-                          >
-                            +
-                          </button>
+                        <div className="flex items-center justify-between bg-slate-50 border border-slate-200/80 p-3 rounded-xl">
+                          <div>
+                            <span className="text-xs font-bold text-slate-800 block">Grid Columns</span>
+                            <span className="text-[10px] font-medium text-slate-500">Number of columns per row</span>
+                          </div>
+                          <div className="flex items-center gap-2 bg-white border border-slate-200 px-2 py-1.5 rounded-xl shadow-2xs">
+                            <button 
+                              type="button" 
+                              onClick={() => {
+                                const total = library?.totalSeats || 50;
+                                const minColsNeeded = Math.ceil(total / seatRows);
+                                if (seatCols <= minColsNeeded) {
+                                  toast.error(`Cannot reduce columns below ${minColsNeeded}: grid must fit all ${total} allocated seats.`);
+                                  return;
+                                }
+                                setSeatCols(c => Math.max(minColsNeeded, c - 1));
+                              }}
+                              className="w-6 h-6 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 flex items-center justify-center font-bold text-xs cursor-pointer"
+                            >
+                              -
+                            </button>
+                            <span className="font-black text-slate-900 w-6 text-center text-sm">{seatCols}</span>
+                            <button 
+                              type="button" 
+                              onClick={() => setSeatCols(c => Math.min(20, c + 1))}
+                              className="w-6 h-6 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 flex items-center justify-center font-bold text-xs cursor-pointer"
+                            >
+                              +
+                            </button>
+                          </div>
                         </div>
 
                         {/* Seat Shape */}
-                        <div className="flex items-center gap-1.5">
-                          <span className="font-bold text-slate-500">Seat Shape</span>
+                        <div className="flex items-center justify-between bg-slate-50 border border-slate-200/80 p-3 rounded-xl">
+                          <div>
+                            <span className="text-xs font-bold text-slate-800 block">Seat Shape</span>
+                            <span className="text-[10px] font-medium text-slate-500">Visual style of seat boxes</span>
+                          </div>
                           <Select value={seatShape} onValueChange={(v: any) => setSeatShape(v)}>
-                            <SelectTrigger className="h-8 text-xs rounded-xl border-slate-200 bg-white font-bold w-28">
+                            <SelectTrigger className="h-9 text-xs rounded-xl border-slate-200 bg-white font-bold w-32 shadow-2xs">
                               <SelectValue />
                             </SelectTrigger>
                             <SelectContent className="rounded-xl">
@@ -5738,10 +7349,13 @@ export function LibraryAdminDashboard({
                         </div>
 
                         {/* Seat Size */}
-                        <div className="flex items-center gap-1.5">
-                          <span className="font-bold text-slate-500">Seat Size</span>
+                        <div className="flex items-center justify-between bg-slate-50 border border-slate-200/80 p-3 rounded-xl">
+                          <div>
+                            <span className="text-xs font-bold text-slate-800 block">Seat Size</span>
+                            <span className="text-[10px] font-medium text-slate-500">Compact or spacious boxes</span>
+                          </div>
                           <Select value={seatSize} onValueChange={(v: any) => setSeatSize(v)}>
-                            <SelectTrigger className="h-8 text-xs rounded-xl border-slate-200 bg-white font-bold w-24">
+                            <SelectTrigger className="h-9 text-xs rounded-xl border-slate-200 bg-white font-bold w-32 shadow-2xs">
                               <SelectValue />
                             </SelectTrigger>
                             <SelectContent className="rounded-xl">
@@ -5752,18 +7366,41 @@ export function LibraryAdminDashboard({
                           </Select>
                         </div>
 
-                        {/* Auto Arrange */}
-                        <Button
-                          type="button"
-                          variant="outline"
-                          size="sm"
-                          onClick={autoArrangeSeats}
-                          className="h-8 text-xs font-bold rounded-xl border-slate-200 bg-white hover:bg-slate-50 text-slate-700 ml-auto"
-                        >
-                          Auto Arrange
-                        </Button>
+                        {/* Actions: Auto Arrange & Reset */}
+                        <div className="flex items-center gap-3 pt-2">
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            onClick={autoArrangeSeats}
+                            className="flex-1 h-10 text-xs font-bold rounded-xl border-slate-200 bg-white hover:bg-slate-50 text-slate-700 shadow-2xs cursor-pointer"
+                          >
+                            Auto Arrange
+                          </Button>
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            onClick={handleResetSeatLayout}
+                            className="flex-1 h-10 text-xs font-bold rounded-xl border-slate-200 bg-white hover:bg-slate-50 text-red-600 hover:text-red-700 shadow-2xs cursor-pointer"
+                          >
+                            <RotateCcw className="w-3.5 h-3.5 mr-1" /> Reset Layout
+                          </Button>
+                        </div>
                       </div>
-                    </CardHeader>
+
+                      <DialogFooter className="border-t border-slate-100 pt-4 flex gap-2">
+                        <Button
+                          className="w-full h-10 bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-xl text-xs shadow-sm cursor-pointer"
+                          onClick={() => setIsSeatFiltersOpen(false)}
+                        >
+                          Apply & Done
+                        </Button>
+                      </DialogFooter>
+                    </DialogContent>
+                  </Dialog>
+
+                  <Card className="border-none shadow-xl bg-white overflow-hidden">
 
                     {/* Floor Plan Matrix Grid */}
                     <CardContent className="p-6 overflow-x-auto">
@@ -5800,57 +7437,101 @@ export function LibraryAdminDashboard({
                                     const seatNum = seatMatrixMap[cellKey];
 
                                     if (seatNum !== undefined) {
-                                      const student = students.find(s => s.seatNumber === seatNum && s.status === 'active');
-                                      let status: 'free' | 'occupied' | 'reserved' | 'maintenance' = 'free';
-                                      if (student) {
-                                        status = 'occupied';
-                                      } else if (seatOverrides[seatNum]?.status) {
-                                        status = seatOverrides[seatNum].status;
+                                      const operatingInfo = getLibraryOperatingHours(library);
+                                      const activeSeatStudents = students.filter(s => s.seatNumber === seatNum && isStudentTrulyActive(s));
+                                      
+                                      let computedStatus: 'free' | 'partially_booked' | 'fully_occupied' | 'reserved' | 'maintenance' = 'free';
+
+                                      if (seatOverrides[seatNum]?.status === 'reserved') {
+                                        computedStatus = 'reserved';
+                                      } else if (seatOverrides[seatNum]?.status === 'maintenance') {
+                                        computedStatus = 'maintenance';
+                                      } else if (seatLayoutPlanDuration > 0 || (seatLayoutSlotStartTime && seatLayoutSlotStartTime !== 'all')) {
+                                        const isAvailable = checkSeatAvailability(seatNum, students, seatLayoutPlanDuration, seatLayoutSlotStartTime, undefined, operatingInfo);
+                                        if (!isAvailable) {
+                                          computedStatus = 'fully_occupied';
+                                        } else {
+                                          computedStatus = 'free';
+                                        }
+                                      } else {
+                                        const occupiedHours = getSeatOccupiedHours(seatNum, students, operatingInfo);
+                                        if (occupiedHours >= operatingInfo.totalHours) {
+                                          computedStatus = 'fully_occupied';
+                                        } else if (occupiedHours > 0) {
+                                          computedStatus = 'partially_booked';
+                                        } else {
+                                          computedStatus = 'free';
+                                        }
                                       }
 
                                       const displayNum = seatOverrides[seatNum]?.customLabel || seatNum.toString();
 
-                                      // Light Theme status styling as requested in spec
-                                      let statusStyle = "bg-emerald-50 border-emerald-300 text-emerald-700 hover:bg-emerald-100";
-                                      if (status === 'occupied') statusStyle = "bg-rose-50 border-rose-300 text-rose-700 hover:bg-rose-100";
-                                      if (status === 'reserved') statusStyle = "bg-amber-50 border-amber-300 text-amber-700 hover:bg-amber-100";
-                                      if (status === 'maintenance') statusStyle = "bg-slate-100 border-slate-300 text-slate-500 hover:bg-slate-200";
+                                      // Check if matching current seat filter status
+                                      let matchesStatus = true;
+                                      if (seatFilterStatus === 'free') matchesStatus = computedStatus === 'free';
+                                      else if (seatFilterStatus === 'occupied') matchesStatus = (computedStatus === 'partially_booked' || computedStatus === 'fully_occupied');
+                                      else if (seatFilterStatus === 'partially_booked') matchesStatus = computedStatus === 'partially_booked';
+                                      else if (seatFilterStatus === 'fully_occupied') matchesStatus = computedStatus === 'fully_occupied';
+                                      else if (seatFilterStatus === 'reserved') matchesStatus = computedStatus === 'reserved';
+                                      else if (seatFilterStatus === 'maintenance') matchesStatus = computedStatus === 'maintenance';
+
+                                      // Check if matching search query
+                                      const query = (debouncedSeatSearchQuery || seatSearchQuery).trim().toLowerCase();
+                                      let matchesSearch = true;
+                                      if (query) {
+                                        matchesSearch = displayNum.toLowerCase().includes(query) || 
+                                                        seatNum.toString() === query || 
+                                                        activeSeatStudents.some(s => s.name.toLowerCase().includes(query) || s.phone?.includes(query));
+                                      }
+
+                                      const isFilteredIn = matchesStatus && matchesSearch;
+
+                                      // Seat Color Logic:
+                                      // 🟢 Green -> Seat completely empty & available (0h booked)
+                                      // 🟡 / 🟠 Yellow / Orange -> Seat partially booked (4h, 6h, 8h, 10h, 12h, 16h)
+                                      // 🔴 Red -> Seat booked for full shift duration (Fully Occupied)
+                                      let statusStyle = "bg-emerald-50/90 border-emerald-400 text-emerald-800 hover:bg-emerald-100 shadow-2xs";
+                                      if (computedStatus === 'partially_booked') {
+                                        statusStyle = "bg-amber-100/90 border-amber-400 text-amber-900 hover:bg-amber-200/90 shadow-2xs font-bold";
+                                      } else if (computedStatus === 'fully_occupied') {
+                                        statusStyle = "bg-rose-100/90 border-rose-400 text-rose-950 hover:bg-rose-200/90 shadow-2xs font-bold";
+                                      } else if (computedStatus === 'reserved') {
+                                        statusStyle = "bg-purple-100/90 border-purple-400 text-purple-900 hover:bg-purple-200/90 shadow-2xs";
+                                      } else if (computedStatus === 'maintenance') {
+                                        statusStyle = "bg-slate-100 border-slate-300 text-slate-500 hover:bg-slate-200";
+                                      }
 
                                       let sizeClasses = "h-14 py-1.5";
                                       if (seatSize === 'sm') sizeClasses = "h-11 py-1 text-[10px]";
                                       if (seatSize === 'lg') sizeClasses = "h-16 py-2 text-sm";
 
+                                      const isSelectedSeat = selectedSeatNum === seatNum;
+
                                       return (
                                         <motion.div
                                           key={cellKey}
-                                          whileHover={{ scale: 1.03 }}
-                                          whileTap={{ scale: 0.97 }}
-                                          draggable={seatMode === 'edit'}
+                                          whileHover={isFilteredIn ? { scale: 1.04 } : undefined}
+                                          whileTap={isFilteredIn ? { scale: 0.96 } : undefined}
+                                          draggable={true}
                                           onDragStart={() => setDraggedCellKey(cellKey)}
                                           onDragOver={(e) => e.preventDefault()}
                                           onDrop={() => draggedCellKey && handleDropSeatOnCell(draggedCellKey, cellKey)}
                                           onClick={() => {
-                                            if (seatMode === 'edit') {
-                                              setEditingSeatItem({
-                                                seatNum,
-                                                cellKey,
-                                                label: displayNum,
-                                                status
-                                              });
-                                            } else {
-                                              setSelectedSeatNum(seatNum);
-                                            }
+                                            setSelectedSeatNum(seatNum);
                                           }}
                                           className={cn(
-                                            "relative rounded-xl border-2 flex flex-col items-center justify-center cursor-pointer transition-all shadow-2xs select-none",
+                                            "relative rounded-2xl border-2 flex flex-col items-center justify-center cursor-pointer transition-all shadow-2xs select-none",
                                             statusStyle,
                                             sizeClasses,
+                                            isSelectedSeat && "border-dashed border-blue-600 ring-2 ring-blue-500/50 scale-105 z-10 shadow-md",
+                                            !isFilteredIn && "opacity-20 grayscale pointer-events-none shadow-none border-slate-200 bg-slate-50 text-slate-300",
+                                            isFilteredIn && seatFilterStatus !== 'all' && "ring-2 ring-purple-600/70 shadow-md scale-102",
                                             draggedCellKey === cellKey && "opacity-40 border-dashed border-primary"
                                           )}
                                         >
                                           {/* Seat Icon / Shape */}
                                           <div className="flex items-center justify-center">
-                                            {status === 'maintenance' ? (
+                                            {computedStatus === 'maintenance' ? (
                                               <X className="w-4 h-4 opacity-70" />
                                             ) : seatShape === 'square' ? (
                                               <div className="w-3.5 h-3.5 rounded-sm bg-current opacity-80" />
@@ -5862,13 +7543,13 @@ export function LibraryAdminDashboard({
                                           </div>
 
                                           {/* Seat Number */}
-                                          <span className="font-extrabold text-xs mt-0.5 leading-none">
+                                          <span className="font-black text-xs mt-0.5 leading-none">
                                             {displayNum}
                                           </span>
 
-                                          {student && (
-                                            <span className="text-[8px] font-bold truncate max-w-[90%] opacity-80 mt-0.5">
-                                              {student.name.split(' ')[0]}
+                                          {activeSeatStudents.length > 0 && (
+                                            <span className="text-[8px] font-extrabold truncate max-w-[95%] opacity-90 mt-0.5 px-0.5">
+                                              {activeSeatStudents[0].name.split(' ')[0]} {activeSeatStudents.length > 1 ? `+${activeSeatStudents.length - 1}` : ''}
                                             </span>
                                           )}
                                         </motion.div>
@@ -5881,10 +7562,7 @@ export function LibraryAdminDashboard({
                                         key={cellKey}
                                         onDragOver={(e) => e.preventDefault()}
                                         onDrop={() => draggedCellKey && handleDropSeatOnCell(draggedCellKey, cellKey)}
-                                        className={cn(
-                                          "h-14 rounded-xl border-2 border-dashed border-slate-200/80 flex items-center justify-center transition-all",
-                                          seatMode === 'edit' ? "hover:border-emerald-400 hover:bg-emerald-50/40 text-slate-300" : "bg-slate-50/20"
-                                        )}
+                                        className="h-14 rounded-xl border-2 border-dashed border-slate-200/80 flex items-center justify-center transition-all hover:border-emerald-400 hover:bg-emerald-50/40 text-slate-300"
                                       >
                                       </div>
                                     );
@@ -5896,35 +7574,7 @@ export function LibraryAdminDashboard({
                         </div>
                       </div>
 
-                      {/* Bottom Floor Plan Seat Summary Bar */}
-                      {(() => {
-                        const total = library?.totalSeats || 50;
-                        const occupied = students.filter(s => s.status === 'active' && s.seatNumber && s.seatNumber > 0).length;
-                        const reserved = Object.values(seatOverrides).filter(o => o.status === 'reserved').length;
-                        const maintenance = Object.values(seatOverrides).filter(o => o.status === 'maintenance').length;
-                        const free = Math.max(0, total - occupied - reserved - maintenance);
-
-                        return (
-                          <div className="flex flex-wrap items-center gap-3 mt-6 p-2.5 bg-slate-50/80 rounded-xl border border-slate-200/60 text-xs font-bold justify-center sm:justify-start">
-                            <span className="flex items-center gap-1.5 px-3 py-1 rounded-lg bg-emerald-50 text-emerald-700 border border-emerald-200">
-                              <span className="w-2.5 h-2.5 rounded-full bg-emerald-500" />
-                              Free ({free})
-                            </span>
-                            <span className="flex items-center gap-1.5 px-3 py-1 rounded-lg bg-rose-50 text-rose-700 border border-rose-200">
-                              <span className="w-2.5 h-2.5 rounded-full bg-rose-500" />
-                              Occupied ({occupied})
-                            </span>
-                            <span className="flex items-center gap-1.5 px-3 py-1 rounded-lg bg-amber-50 text-amber-700 border border-amber-200">
-                              <span className="w-2.5 h-2.5 rounded-full bg-amber-500" />
-                              Reserved ({reserved})
-                            </span>
-                            <span className="flex items-center gap-1.5 px-3 py-1 rounded-lg bg-slate-100 text-slate-600 border border-slate-300">
-                              <span className="w-2.5 h-2.5 rounded-full bg-slate-400" />
-                              Maintenance ({maintenance})
-                            </span>
-                          </div>
-                        );
-                      })()}
+                      
                     </CardContent>
                   </Card>
                 </div>
@@ -5935,47 +7585,67 @@ export function LibraryAdminDashboard({
                   <Card className="border-none shadow-md bg-white">
                     <CardHeader className="p-4 pb-2 border-b border-slate-100">
                       <CardTitle className="text-xs font-black text-slate-900 uppercase tracking-wider">
-                        Seat Status
+                        Seat Status Legend
                       </CardTitle>
                     </CardHeader>
                     <CardContent className="p-4 space-y-3">
                       <div className="flex items-center gap-3">
-                        <div className="w-8 h-8 rounded-lg bg-emerald-50 border border-emerald-300 text-emerald-700 flex items-center justify-center">
+                        <div className="w-8 h-8 rounded-lg bg-emerald-50 border border-emerald-300 text-emerald-700 flex items-center justify-center shrink-0">
                           <Armchair className="w-4 h-4" />
                         </div>
                         <div>
-                          <p className="text-xs font-extrabold text-slate-900">Free</p>
-                          <p className="text-[10px] font-semibold text-slate-400">Available for booking</p>
+                          <p className="text-xs font-extrabold text-emerald-800 flex items-center gap-1">
+                            <span className="w-2 h-2 rounded-full bg-emerald-500" /> Green (Available)
+                          </p>
+                          <p className="text-[10px] font-semibold text-slate-500">Seat is completely vacant all day</p>
                         </div>
                       </div>
 
                       <div className="flex items-center gap-3">
-                        <div className="w-8 h-8 rounded-lg bg-rose-50 border border-rose-300 text-rose-700 flex items-center justify-center">
+                        <div className="w-8 h-8 rounded-lg bg-amber-100/90 border border-amber-400 text-amber-800 flex items-center justify-center shrink-0">
                           <Armchair className="w-4 h-4" />
                         </div>
                         <div>
-                          <p className="text-xs font-extrabold text-slate-900">Occupied</p>
-                          <p className="text-[10px] font-semibold text-slate-400">Currently occupied</p>
+                          <p className="text-xs font-extrabold text-amber-900 flex items-center gap-1">
+                            <span className="w-2 h-2 rounded-full bg-amber-500" /> Yellow / Orange (Partial)
+                          </p>
+                          <p className="text-[10px] font-semibold text-slate-500">Booked for partial hours (vacant slots remaining)</p>
                         </div>
                       </div>
 
                       <div className="flex items-center gap-3">
-                        <div className="w-8 h-8 rounded-lg bg-amber-50 border border-amber-300 text-amber-700 flex items-center justify-center">
+                        <div className="w-8 h-8 rounded-lg bg-rose-100/90 border border-rose-400 text-rose-800 flex items-center justify-center shrink-0">
                           <Armchair className="w-4 h-4" />
                         </div>
                         <div>
-                          <p className="text-xs font-extrabold text-slate-900">Reserved</p>
-                          <p className="text-[10px] font-semibold text-slate-400">Reserved by user</p>
+                          <p className="text-xs font-extrabold text-rose-900 flex items-center gap-1">
+                            <span className="w-2 h-2 rounded-full bg-rose-500" /> Red (Full Shift)
+                          </p>
+                          <p className="text-[10px] font-semibold text-slate-500">
+                            Booked for full operating duration ({(() => { const op = getLibraryOperatingHours(library); return `${op.totalHours}h`; })()}) (Fully Occupied)
+                          </p>
                         </div>
                       </div>
 
                       <div className="flex items-center gap-3">
-                        <div className="w-8 h-8 rounded-lg bg-slate-100 border border-slate-300 text-slate-500 flex items-center justify-center">
-                          <X className="w-4 h-4" />
+                        <div className="w-8 h-8 rounded-lg bg-purple-100 border border-purple-300 text-purple-700 flex items-center justify-center shrink-0">
+                          <Armchair className="w-4 h-4" />
                         </div>
                         <div>
-                          <p className="text-xs font-extrabold text-slate-900">Maintenance</p>
-                          <p className="text-[10px] font-semibold text-slate-400">Not available</p>
+                          <p className="text-xs font-extrabold text-purple-800 flex items-center gap-1">
+                            <span className="w-2 h-2 rounded-full bg-purple-500" /> Purple (Reserved)
+                          </p>
+                          <p className="text-[10px] font-semibold text-slate-500">Reserved seat (blocked for normal booking)</p>
+                        </div>
+                      </div>
+
+                      <div className="flex items-center gap-3">
+                        <div className="w-8 h-8 rounded-lg bg-slate-100 border border-slate-300 text-slate-500 flex items-center justify-center shrink-0">
+                          <Armchair className="w-4 h-4" />
+                        </div>
+                        <div>
+                          <p className="text-xs font-extrabold text-slate-700">Maintenance</p>
+                          <p className="text-[10px] font-semibold text-slate-500">Temporarily out of service</p>
                         </div>
                       </div>
                     </CardContent>
@@ -6031,9 +7701,8 @@ export function LibraryAdminDashboard({
                             <SelectValue />
                           </SelectTrigger>
                           <SelectContent className="rounded-xl">
-                            <SelectItem value="free" className="text-xs font-semibold">🟢 Free (Available)</SelectItem>
-                            <SelectItem value="occupied" className="text-xs font-semibold">🔴 Occupied</SelectItem>
-                            <SelectItem value="reserved" className="text-xs font-semibold">🟠 Reserved</SelectItem>
+                            <SelectItem value="free" className="text-xs font-semibold">🟢 Available</SelectItem>
+                            <SelectItem value="reserved" className="text-xs font-semibold">🟣 Reserved</SelectItem>
                             <SelectItem value="maintenance" className="text-xs font-semibold">🩶 Maintenance</SelectItem>
                           </SelectContent>
                         </Select>
@@ -6070,156 +7739,408 @@ export function LibraryAdminDashboard({
                 </DialogContent>
               </Dialog>
 
+              {/* Discard Unsaved Changes Confirmation Dialog */}
+              <Dialog open={isDiscardConfirmOpen} onOpenChange={setIsDiscardConfirmOpen}>
+                <DialogContent className="sm:max-w-md rounded-2xl p-6 bg-white shadow-2xl border border-slate-100">
+                  <DialogHeader>
+                    <DialogTitle className="text-base font-black text-slate-900 flex items-center gap-2">
+                      <AlertTriangle className="w-5 h-5 text-amber-500 shrink-0" />
+                      Unsaved Layout Changes
+                    </DialogTitle>
+                    <DialogDescription className="text-xs text-slate-600 font-medium pt-1">
+                      You have unsaved layout changes. Do you want to discard them?
+                    </DialogDescription>
+                  </DialogHeader>
+
+                  <div className="flex items-center gap-3 pt-4 justify-end">
+                    <Button
+                      variant="outline"
+                      onClick={() => setIsDiscardConfirmOpen(false)}
+                      className="h-9 px-4 rounded-xl text-xs font-bold text-slate-700 border-slate-200 hover:bg-slate-50"
+                    >
+                      Continue Editing
+                    </Button>
+
+                    <Button
+                      onClick={discardUnsavedChanges}
+                      className="h-9 px-4 rounded-xl text-xs font-bold bg-rose-600 hover:bg-rose-700 text-white shadow-xs"
+                    >
+                      Discard Changes
+                    </Button>
+                  </div>
+                </DialogContent>
+              </Dialog>
+
               {/* Seat Inspector Dialog */}
               <Dialog open={selectedSeatNum !== null} onOpenChange={open => !open && setSelectedSeatNum(null)}>
-                <DialogContent className="rounded-3xl max-w-md p-0 overflow-hidden">
+                <DialogContent className="rounded-3xl max-w-lg p-0 overflow-hidden max-h-[88vh] flex flex-col [&>button]:hidden shadow-2xl border-none">
                   {(() => {
                     if (!selectedSeatNum) return null;
-                    const student = students.find(s => s.seatNumber === selectedSeatNum && s.status === 'active');
+                    const operatingInfo = getLibraryOperatingHours(library);
+                    const availablePlans = getAvailablePlanDurations(operatingInfo);
+                    const activeSeatStudents = students.filter(s => s.seatNumber === selectedSeatNum && isStudentTrulyActive(s));
+                    const isOccupied = activeSeatStudents.length > 0;
+                    const scheduleBlocks = getSeatScheduleBlocks(selectedSeatNum, activeSeatStudents, operatingInfo);
+
+                    const generatedSlots = generateSmartSlots(inspectorDuration, operatingInfo, activeSeatStudents);
+                    const slotAvailabilities = generatedSlots.map(slot => {
+                      const slotDurationHours = Math.round((slot.endMin - slot.startMin) / 60);
+                      return checkSeatAvailability(selectedSeatNum, students, slotDurationHours, slot.startStr, undefined, operatingInfo);
+                    });
+                    const recommendedIdx = getRecommendedSlotIndex(generatedSlots, slotAvailabilities);
 
                     return (
-                      <div>
-                        <div className={cn(
-                          "p-6 text-white relative flex items-center justify-between",
-                          student ? "bg-slate-900" : "bg-emerald-600"
-                        )}>
-                          <div className="flex items-center gap-3">
-                            <div className="w-12 h-12 rounded-1xl bg-white/10 flex items-center justify-center font-black text-xl border border-white/20">
+                      <div className="flex flex-col h-full overflow-hidden bg-slate-50/50">
+                        {/* Header */}
+                        <div className="p-3.5 px-4.5 bg-slate-900 text-white relative flex items-center justify-between shrink-0 shadow-sm">
+                          <div className="flex items-center gap-3 min-w-0">
+                            <div className="w-10 h-10 rounded-xl bg-white/10 flex items-center justify-center font-black text-base border border-white/20 shadow-inner shrink-0">
                               #{selectedSeatNum}
                             </div>
-                            <div>
-                              <h3 className="font-black text-lg text-white">Seat #{selectedSeatNum} Inspector</h3>
-                              <p className="text-xs text-white/80 font-bold flex items-center gap-1.5">
-                                {student ? (
+                            <div className="min-w-0">
+                              <h3 className="font-black text-base text-white tracking-tight truncate">
+                                Seat #{seatOverrides[selectedSeatNum]?.customLabel || selectedSeatNum}
+                              </h3>
+                              <p className="text-xs text-white/80 font-semibold flex items-center gap-1.5 mt-0.5">
+                                {isOccupied ? (
                                   <>
-                                    <span className="w-2 h-2 rounded-full bg-red-400 inline-block" />
-                                    Occupied by Member
+                                    <span className="w-2 h-2 rounded-full bg-amber-400 animate-pulse inline-block shrink-0" />
+                                    Occupied
                                   </>
                                 ) : (
                                   <>
-                                    <span className="w-2 h-2 rounded-full bg-emerald-300 inline-block" />
-                                    Available for Assignment
+                                    <span className="w-2 h-2 rounded-full bg-emerald-300 inline-block shrink-0" />
+                                    Available
                                   </>
                                 )}
                               </p>
                             </div>
                           </div>
+
+                          {/* Top-Right Compact Close Button */}
+                          <button
+                            type="button"
+                            onClick={() => setSelectedSeatNum(null)}
+                            className="w-8 h-8 rounded-full bg-white/10 hover:bg-white/20 active:scale-95 text-white border border-white/20 flex items-center justify-center transition-all shrink-0 cursor-pointer ml-2"
+                            title="Close Inspector (ESC)"
+                          >
+                            <X className="w-4 h-4 text-white" />
+                          </button>
                         </div>
 
-                        <div className="p-6 space-y-5">
-                          {student ? (
-                            <>
-                              <div className="p-4 bg-slate-50 rounded-1xl border border-slate-100 space-y-3">
-                                <div className="flex items-center gap-3">
-                                  <div className="w-10 h-10 rounded-full bg-primary text-white font-black text-sm flex items-center justify-center">
-                                    {student.name ? student.name.substring(0, 2).toUpperCase() : 'ST'}
-                                  </div>
-                                  <div className="flex-1 min-w-0">
-                                    <h4 className="font-bold text-slate-900 text-sm truncate">{student.name}</h4>
-                                    <p className="text-xs text-slate-500 font-semibold">{student.phone}</p>
-                                  </div>
-                                  <Badge className="bg-primary/10 text-primary border-none font-bold text-[10px]">
-                                    {student.planDuration || 'Full Day'}
-                                  </Badge>
-                                </div>
-
-                                <div className="grid grid-cols-2 gap-2 pt-2 border-t border-slate-200/60 text-xs">
-                                  <div>
-                                    <span className="text-[10px] text-slate-400 font-bold uppercase block">Start Date</span>
-                                    <span className="font-bold text-slate-800">
-                                      {student.joiningDate ? format(toJSDate(student.joiningDate) || new Date(), 'dd MMM yyyy') : 'N/A'}
-                                    </span>
-                                  </div>
-                                  <div>
-                                    <span className="text-[10px] text-slate-400 font-bold uppercase block">Expiry Date</span>
-                                    <span className="font-bold text-slate-800">
-                                      {student.expiryDate ? format(toJSDate(student.expiryDate) || new Date(), 'dd MMM yyyy') : 'N/A'}
-                                    </span>
-                                  </div>
-                                </div>
-                              </div>
-
-                              <div className="space-y-2">
-                                <p className="text-[10px] font-black uppercase tracking-wider text-slate-400">Seat Management Actions</p>
-                                
-                                <Button
-                                  onClick={() => {
-                                    setSelectedSeatNum(null);
-                                    startEditingStudent(student);
-                                  }}
-                                  variant="outline"
-                                  className="w-full h-11 rounded-xl font-bold text-xs justify-start gap-2 border-slate-200 hover:bg-slate-50"
-                                >
-                                  <Edit className="w-4 h-4 text-slate-600" /> Edit Member Profile & Plan
-                                </Button>
-
-                                <Button
-                                  onClick={() => {
-                                    setNewTargetSeatNum(selectedSeatNum);
-                                    setIsSeatChangeOpen(true);
-                                  }}
-                                  variant="outline"
-                                  className="w-full h-11 rounded-xl font-bold text-xs justify-start gap-2 border-slate-200 hover:bg-slate-50"
-                                >
-                                  <ArrowRightLeft className="w-4 h-4 text-primary" /> Move / Reassign Member to Different Seat
-                                </Button>
-
-                                <Button
-                                  onClick={async () => {
-                                    try {
-                                      setIsChangingSeatLoading(true);
-                                      await updateDoc(doc(db, 'students', student.id), {
-                                        seatNumber: null
-                                      });
-                                      toast.success(`Seat #${selectedSeatNum} vacated successfully.`);
-                                      setSelectedSeatNum(null);
-                                    } catch(err: any) {
-                                      toast.error(getFriendlyErrorMessage(err) || 'Failed to vacate seat');
-                                    } finally {
-                                      setIsChangingSeatLoading(false);
-                                    }
-                                  }}
-                                  disabled={isChangingSeatLoading}
-                                  variant="outline"
-                                  className="w-full h-11 rounded-xl font-bold text-xs justify-start gap-2 border-red-200 text-red-600 hover:bg-red-50"
-                                >
-                                  {isChangingSeatLoading ? (
-                                    <Loader2 className="w-4 h-4 animate-spin" />
-                                  ) : (
-                                    <UserMinus className="w-4 h-4 text-red-600" />
-                                  )}
-                                  Vacate Seat #{selectedSeatNum}
-                                </Button>
-                              </div>
-                            </>
-                          ) : (
-                            <div className="text-center py-6 space-y-4">
-                              <div className="w-16 h-16 rounded-full bg-emerald-50 text-emerald-600 flex items-center justify-center mx-auto">
-                                <Armchair className="w-8 h-8" />
-                              </div>
-                              <div>
-                                <h4 className="font-bold text-slate-900 text-base">Seat #{selectedSeatNum} is Vacant</h4>
-                                <p className="text-xs text-slate-500 max-w-xs mx-auto mt-1">
-                                  Assign a new member or allocate an existing student to this seat number.
-                                </p>
-                              </div>
-
-                              <Button
-                                onClick={() => {
-                                  const targetNum = selectedSeatNum;
-                                  setSelectedSeatNum(null);
-                                  setNewStudent(prev => ({
-                                    ...prev,
-                                    seatNumber: targetNum
-                                  }));
-                                  setIsAddingStudent(true);
-                                }}
-                                className="w-full h-12 rounded-xl font-bold text-sm bg-emerald-600 hover:bg-emerald-700 text-white shadow-lg"
-                              >
-                                <UserPlus className="w-4 h-4 mr-2" /> Assign Member to Seat #{selectedSeatNum}
-                              </Button>
+                        {/* Scrollable Content Body */}
+                        <div className="p-4 space-y-4 overflow-y-auto max-h-[calc(88vh-110px)]">
+                          {/* Operational Status Override Control */}
+                          <div className="bg-white p-3.5 rounded-2xl border border-slate-200/90 flex flex-wrap items-center justify-between gap-2 shadow-2xs">
+                            <div>
+                              <span className="text-[10px] font-black uppercase text-slate-400 block tracking-wider">Operational Status</span>
+                              <span className="text-xs font-extrabold text-slate-800">
+                                {seatOverrides[selectedSeatNum]?.status === 'reserved' && '🟣 Reserved Seat'}
+                                {seatOverrides[selectedSeatNum]?.status === 'maintenance' && '🩶 Under Maintenance'}
+                                {(!seatOverrides[selectedSeatNum]?.status || seatOverrides[selectedSeatNum]?.status === 'free') && '🟢 Available for Allocation'}
+                              </span>
                             </div>
-                          )}
+                            <div className="flex items-center gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setSeatOverrides(prev => ({
+                                    ...prev,
+                                    [selectedSeatNum]: { ...prev[selectedSeatNum], status: 'free' }
+                                  }));
+                                  toast.success(`Seat #${selectedSeatNum} marked as Available`);
+                                }}
+                                className={cn(
+                                  "px-2.5 py-1 rounded-xl text-xs font-black border cursor-pointer transition-all",
+                                  (!seatOverrides[selectedSeatNum]?.status || seatOverrides[selectedSeatNum]?.status === 'free')
+                                    ? "bg-emerald-600 text-white border-emerald-600 shadow-xs"
+                                    : "bg-emerald-50 text-emerald-800 border-emerald-200 hover:bg-emerald-100"
+                                )}
+                              >
+                                Available
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setSeatOverrides(prev => ({
+                                    ...prev,
+                                    [selectedSeatNum]: { ...prev[selectedSeatNum], status: 'reserved' }
+                                  }));
+                                  toast.success(`Seat #${selectedSeatNum} marked as Reserved`);
+                                }}
+                                className={cn(
+                                  "px-2.5 py-1 rounded-xl text-xs font-black border cursor-pointer transition-all",
+                                  seatOverrides[selectedSeatNum]?.status === 'reserved'
+                                    ? "bg-purple-600 text-white border-purple-600 shadow-xs"
+                                    : "bg-purple-50 text-purple-800 border-purple-200 hover:bg-purple-100"
+                                )}
+                              >
+                                Reserved
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setSeatOverrides(prev => ({
+                                    ...prev,
+                                    [selectedSeatNum]: { ...prev[selectedSeatNum], status: 'maintenance' }
+                                  }));
+                                  toast.success(`Seat #${selectedSeatNum} marked as Maintenance`);
+                                }}
+                                className={cn(
+                                  "px-2.5 py-1 rounded-xl text-xs font-black border cursor-pointer transition-all",
+                                  seatOverrides[selectedSeatNum]?.status === 'maintenance'
+                                    ? "bg-slate-700 text-white border-slate-700 shadow-xs"
+                                    : "bg-slate-100 text-slate-700 border-slate-300 hover:bg-slate-200"
+                                )}
+                              >
+                                Maintenance
+                              </button>
+                            </div>
+                          </div>
+
+                          {/* Step 1: Select Plan Duration */}
+                          <div className="bg-white p-3.5 rounded-2xl border border-slate-200/90 space-y-2.5 shadow-2xs">
+                            <div className="flex items-center justify-between">
+                              <label className="text-[11px] font-black uppercase tracking-wider text-slate-600 flex items-center gap-1.5">
+                                <Sparkles className="w-3.5 h-3.5 text-amber-500" /> Step 1: Select Plan Duration
+                              </label>
+                              <Badge variant="outline" className="text-[10px] font-extrabold border-emerald-200 text-emerald-700 bg-emerald-50">
+                                Auto Slot Generation
+                              </Badge>
+                            </div>
+
+                             <div className="grid grid-cols-4 sm:grid-cols-7 gap-1.5">
+                              {availablePlans.map(plan => {
+                                const isSelected = inspectorDuration === plan.hours;
+                                return (
+                                  <button
+                                    key={plan.hours}
+                                    type="button"
+                                    onClick={() => {
+                                      setInspectorDuration(plan.hours);
+                                      setSeatLayoutPlanDuration(plan.hours);
+                                    }}
+                                    className={cn(
+                                      "py-2 px-1 rounded-xl text-xs font-black transition-all flex flex-col items-center justify-center cursor-pointer border",
+                                      isSelected
+                                        ? "bg-slate-900 text-white border-slate-900 shadow-xs ring-2 ring-slate-900/20 scale-[1.02]"
+                                        : "bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100 hover:border-slate-300"
+                                    )}
+                                  >
+                                    <span className="text-xs font-black">{plan.label}</span>
+                                    <span className="text-[9px] font-medium opacity-75">{plan.sublabel}</span>
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          </div>
+
+                          {/* Step 2: Generated Smart Slot Cards */}
+                          <div className="space-y-2.5">
+                            <div className="flex items-center justify-between px-0.5">
+                              <h4 className="text-[11px] font-black uppercase tracking-wider text-slate-500 flex items-center gap-1.5">
+                                <Clock className="w-3.5 h-3.5 text-primary" /> Step 2: Available Slots ({inspectorDuration} Hours)
+                              </h4>
+                              <span className="text-[10px] font-bold text-slate-400">
+                                {generatedSlots.length} Slots Generated
+                              </span>
+                            </div>
+
+                            <div className="space-y-2.5 max-h-64 overflow-y-auto pr-0.5">
+                              {generatedSlots.length === 0 ? (
+                                <div className="p-4.5 rounded-2xl bg-amber-50/90 border border-amber-200 text-center space-y-1 shadow-2xs">
+                                  <div className="flex items-center justify-center gap-1.5 text-xs font-black text-amber-900">
+                                    <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
+                                    <span>No Available Slot ({inspectorDuration} Hours)</span>
+                                  </div>
+                                  <p className="text-[11px] font-medium text-amber-800/80">
+                                    No continuous {inspectorDuration}-hour free gap exists on the timeline for this seat.
+                                  </p>
+                                </div>
+                              ) : (
+                                generatedSlots.map((slot, idx) => {
+                                const isAvailable = slotAvailabilities[idx];
+                                const isRecommended = idx === recommendedIdx;
+
+                                const overlappingStudents = activeSeatStudents.filter(s => {
+                                  const sStart = s.slotStartTime || '08:00 AM';
+                                  const sDur = getStudentActualDuration(s);
+                                  const sEnd = calculateEndTime(sStart, sDur);
+                                  if (sDur >= operatingInfo.totalHours) return true;
+                                  return checkTimeSlotOverlap(slot.startStr, slot.endStr, sStart, sEnd);
+                                });
+
+                                const bookedByName = overlappingStudents.length > 0 
+                                  ? overlappingStudents.map(s => s.name).join(', ') 
+                                  : '';
+
+                                return (
+                                  <div
+                                    key={idx}
+                                    className={cn(
+                                      "p-3 rounded-2xl border transition-all flex items-center justify-between gap-3 shadow-2xs",
+                                      isAvailable
+                                        ? isRecommended
+                                          ? "bg-emerald-50/90 border-emerald-400/90 ring-2 ring-emerald-500/20"
+                                          : "bg-white border-slate-200/90 hover:border-emerald-300"
+                                        : "bg-rose-50/40 border-rose-200/80"
+                                    )}
+                                  >
+                                    <div className="flex items-center gap-2.5 min-w-0">
+                                      <div
+                                        className={cn(
+                                          "w-10 h-10 rounded-xl flex items-center justify-center font-black text-xs shrink-0 border shadow-2xs",
+                                          isAvailable
+                                            ? "bg-emerald-100/90 text-emerald-800 border-emerald-200"
+                                            : "bg-rose-100/90 text-rose-800 border-rose-200"
+                                        )}
+                                      >
+                                        {inspectorDuration}H
+                                      </div>
+                                      <div className="min-w-0 space-y-0.5">
+                                        <div className="flex items-center gap-1.5 flex-wrap">
+                                          <span className="font-extrabold text-xs text-slate-900">
+                                            {slot.startStr} – {slot.endStr}
+                                          </span>
+                                          {isRecommended && isAvailable && (
+                                            <span className="bg-amber-100 text-amber-800 border border-amber-300 text-[9px] font-black px-1.5 py-0.5 rounded-full flex items-center gap-0.5 shrink-0">
+                                              <Star className="w-2.5 h-2.5 fill-amber-500 text-amber-500" /> Recommended
+                                            </span>
+                                          )}
+                                        </div>
+                                        <div className="text-[11px] font-semibold truncate flex items-center gap-1">
+                                          {isAvailable ? (
+                                            <span className="text-emerald-600 font-bold flex items-center gap-1">
+                                              <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500" /> Available
+                                            </span>
+                                          ) : (
+                                            <span className="text-rose-600 font-bold flex items-center gap-1">
+                                              <XCircle className="w-3.5 h-3.5 text-rose-500" /> Occupied {bookedByName ? `• Booked by ${bookedByName}` : ''}
+                                            </span>
+                                          )}
+                                        </div>
+                                      </div>
+                                    </div>
+
+                                    {/* Action Button */}
+                                    <Button
+                                      disabled={!isAvailable}
+                                      size="sm"
+                                      onClick={() => {
+                                        const targetNum = selectedSeatNum;
+                                        const dur = inspectorDuration;
+                                        const sTime = slot.startStr;
+                                        const eTime = slot.endStr;
+
+                                        setSelectedSeatNum(null);
+                                        setNewStudent(prev => ({
+                                          ...prev,
+                                          seatNumber: targetNum,
+                                          studyDuration: dur,
+                                          planDuration: `${dur}h`,
+                                          slotStartTime: sTime,
+                                          slotEndTime: eTime
+                                        }));
+                                        setAddStudentStep(1);
+                                        setIsAddingStudent(true);
+                                        toast.info(`Pre-filled Seat #${targetNum} for ${dur} Hours (${sTime} - ${eTime})`);
+                                      }}
+                                      className={cn(
+                                        "rounded-xl font-bold text-xs px-3.5 h-9 shrink-0 transition-all cursor-pointer",
+                                        isAvailable
+                                          ? "bg-emerald-600 hover:bg-emerald-700 text-white shadow-2xs active:scale-95"
+                                          : "bg-slate-200 text-slate-400 cursor-not-allowed border-none shadow-none"
+                                      )}
+                                    >
+                                      {isAvailable ? (
+                                        <>
+                                          <UserPlus className="w-3.5 h-3.5 mr-1" /> Book Now
+                                        </>
+                                      ) : (
+                                        "Occupied"
+                                      )}
+                                    </Button>
+                                  </div>
+                                );
+                              })
+                              )}
+                            </div>
+                          </div>
+
+                          {/* Seat Occupancy Timeline Visualization */}
+                          <div className="bg-white border border-slate-200/90 rounded-2xl p-3.5 space-y-3 shadow-2xs">
+                            <div className="flex items-center justify-between">
+                              <h4 className="text-xs font-black uppercase tracking-wider text-slate-500 flex items-center gap-1.5">
+                                <Clock className="w-3.5 h-3.5 text-primary" /> Seat Occupancy Timeline
+                              </h4>
+                              <span className="text-[10px] font-bold text-slate-400">
+                                {operatingInfo.is24Hours ? '24-Hour View' : `${operatingInfo.openTime} – ${operatingInfo.closeTime}`}
+                              </span>
+                            </div>
+
+                            <div className="space-y-1.5">
+                              <div className="flex items-center justify-between text-[10px] font-extrabold text-slate-400 px-0.5">
+                                <span>{operatingInfo.openTime}</span>
+                                {!operatingInfo.is24Hours && (
+                                  <span className="text-[9px] text-slate-400 font-bold uppercase tracking-wider">
+                                    Shift ({operatingInfo.totalHours}H)
+                                  </span>
+                                )}
+                                <span>{operatingInfo.closeTime}</span>
+                              </div>
+                              <div className="h-7 w-full rounded-xl bg-slate-100 border border-slate-200/90 overflow-hidden flex p-0.5 gap-0.5">
+                                {scheduleBlocks.map((block, idx) => {
+                                  const isFree = block.occupant === 'Free';
+                                  const durationMins = block.endHourMin - block.startHourMin;
+                                  const totalSpanMins = operatingInfo.closeMinutes - operatingInfo.openMinutes;
+                                  const pct = (durationMins / (totalSpanMins || 1440)) * 100;
+                                  const startDisplay = formatMinuteToTimeStr(block.startHourMin);
+                                  const endDisplay = formatMinuteToTimeStr(block.endHourMin);
+                                  const durationHrs = Math.round((durationMins / 60) * 10) / 10;
+
+                                  return (
+                                    <div
+                                      key={idx}
+                                      style={{ width: `${pct}%` }}
+                                      className={cn(
+                                        "h-full rounded-lg flex items-center justify-center px-1 text-[10px] font-bold truncate transition-all relative group cursor-default",
+                                        isFree 
+                                          ? "bg-slate-100 text-slate-400 hover:bg-slate-200/70" 
+                                          : "bg-slate-900 text-amber-300 font-extrabold shadow-2xs"
+                                      )}
+                                      title={`${block.occupant}: ${startDisplay} – ${endDisplay} (${durationHrs}h)`}
+                                    >
+                                      {durationHrs >= 1.5 ? (
+                                        <span className="truncate">
+                                          {isFree ? `Free (${durationHrs}h)` : block.occupant}
+                                        </span>
+                                      ) : null}
+                                    </div>
+                                  );
+                                })}
+                              </div>
+                            </div>
+                          </div>
+                        </div>
+
+                        {/* Footer */}
+                        <div className="sticky bottom-0 z-10 bg-slate-50 border-t border-slate-200/80 p-3 px-4 flex items-center justify-between shrink-0">
+                          <div className="flex items-center gap-1.5 text-xs text-slate-500 font-medium">
+                            <span className="w-2 h-2 rounded-full bg-emerald-500 inline-block shrink-0" />
+                            <span>Press</span>
+                            <kbd className="px-1.5 py-0.5 bg-white border border-slate-200 rounded text-[10px] font-mono text-slate-600 shadow-2xs font-bold">
+                              ESC
+                            </kbd>
+                            <span className="hidden sm:inline">or click outside to close</span>
+                          </div>
+                          <Button
+                            onClick={() => setSelectedSeatNum(null)}
+                            variant="outline"
+                            size="sm"
+                            className="h-9 px-3.5 rounded-xl font-extrabold text-xs border-slate-300 text-slate-700 hover:bg-slate-200/70 transition-all cursor-pointer"
+                          >
+                            <X className="w-3.5 h-3.5 mr-1 text-slate-500" /> Close Inspector
+                          </Button>
                         </div>
                       </div>
                     );
@@ -6250,7 +8171,7 @@ export function LibraryAdminDashboard({
                         <SelectContent className="rounded-xl max-h-[220px]">
                           {Array.from({ length: library?.totalSeats || 0 }).map((_, i) => {
                             const sNum = i + 1;
-                            const isOcc = students.some(s => s.seatNumber === sNum && s.status === 'active');
+                            const isOcc = students.some(s => s.seatNumber === sNum && isStudentTrulyActive(s));
                             if (isOcc) return null;
                             return (
                               <SelectItem key={sNum} value={sNum.toString()} className="font-medium text-xs">
@@ -6278,13 +8199,42 @@ export function LibraryAdminDashboard({
                           toast.error('Please select a valid vacant seat');
                           return;
                         }
-                        const studentToMove = students.find(s => s.seatNumber === selectedSeatNum && s.status === 'active');
+                        const studentToMove = students.find(s => s.seatNumber === selectedSeatNum && isStudentTrulyActive(s));
                         if (!studentToMove) return;
+
+                        const operatingInfo = getLibraryOperatingHours(library);
+                        const sDur = getStudentActualDuration(studentToMove, operatingInfo);
+                        const sStart = studentToMove.slotStartTime || operatingInfo.openTime;
+                        const sEnd = studentToMove.slotEndTime || calculateEndTime(sStart, sDur);
+
+                        const targetOccupied = students.some(
+                          s => s.id !== studentToMove.id &&
+                               isStudentTrulyActive(s) &&
+                               s.seatNumber === newTargetSeatNum &&
+                               checkTimeSlotOverlap(
+                                 sStart,
+                                 sEnd,
+                                 s.slotStartTime || operatingInfo.openTime,
+                                 s.slotEndTime || calculateEndTime(s.slotStartTime || operatingInfo.openTime, getStudentActualDuration(s, operatingInfo))
+                               )
+                        );
+                        if (targetOccupied) {
+                          toast.error(`Seat #${newTargetSeatNum} has an overlapping booking for this time slot (${sStart} - ${sEnd})!`);
+                          setIsChangingSeatLoading(false);
+                          return;
+                        }
 
                         setIsChangingSeatLoading(true);
                         try {
                           await updateDoc(doc(db, 'students', studentToMove.id), {
                             seatNumber: newTargetSeatNum
+                          });
+                          await logAction('MOVE_SEAT', {
+                            studentId: studentToMove.id,
+                            studentName: studentToMove.name,
+                            oldSeat: selectedSeatNum,
+                            newSeat: newTargetSeatNum,
+                            timeSlot: `${sStart} - ${sEnd}`
                           });
                           toast.success(`Member moved from Seat #${selectedSeatNum} to Seat #${newTargetSeatNum}`);
                           setIsSeatChangeOpen(false);
@@ -7931,11 +9881,11 @@ export function LibraryAdminDashboard({
               >
                 <span className="flex items-center gap-2">
                   {officeSubTab === 'staff' && <ShieldCheck className="w-4 h-4 text-primary" />}
-                  {officeSubTab === 'invitations' && <UserPlus className="w-4 h-4 text-primary" />}
+                  {officeSubTab === 'share_inquiry' && <Share2 className="w-4 h-4 text-primary" />}
                   {officeSubTab === 'access_links' && <ExternalLink className="w-4 h-4 text-primary" />}
                   {officeSubTab === 'settings' && <SettingsIcon className="w-4 h-4 text-primary" />}
                   {officeSubTab === 'staff' ? 'Library Staff' : 
-                   officeSubTab === 'invitations' ? 'Invitations' : 
+                   officeSubTab === 'share_inquiry' ? 'Share Inquiry Link' : 
                    officeSubTab === 'access_links' ? 'Access Links' : 'Settings'}
                 </span>
                 <div className="flex items-center gap-2">
@@ -7955,7 +9905,7 @@ export function LibraryAdminDashboard({
                     <div className="p-2 flex flex-col gap-1.5">
                       {[
                         { value: 'staff', label: 'Library Staff', icon: <ShieldCheck className="w-4 h-4" />, show: isAdmin || isStaff },
-                        { value: 'invitations', label: 'Invitations', icon: <UserPlus className="w-4 h-4" />, show: isAdmin || isStaff },
+                        { value: 'share_inquiry', label: 'Share Inquiry Link', icon: <Share2 className="w-4 h-4" />, show: isAdmin || isStaff },
                         { value: 'access_links', label: 'Access Links', icon: <ExternalLink className="w-4 h-4" />, show: true },
                         { value: 'settings', label: 'Settings', icon: <SettingsIcon className="w-4 h-4" />, show: true }
                       ].filter(t => t.show).map((t) => (
@@ -7986,7 +9936,7 @@ export function LibraryAdminDashboard({
             {/* Desktop TabsList */}
             <TabsList className="hidden md:flex bg-slate-100 p-1 rounded-xl mb-6 h-auto gap-1 w-fit">
               {(isAdmin || isStaff) && <TabsTrigger value="staff" className="rounded-lg font-bold">Library Staff</TabsTrigger>}
-              {(isAdmin || isStaff) && <TabsTrigger value="invitations" className="rounded-lg font-bold">Invitations</TabsTrigger>}
+              {(isAdmin || isStaff) && <TabsTrigger value="share_inquiry" className="rounded-lg font-bold">Share Inquiry Link</TabsTrigger>}
               <TabsTrigger value="access_links" className="rounded-lg font-bold">Access Links</TabsTrigger>
               <TabsTrigger value="settings" className="rounded-lg font-bold">Settings</TabsTrigger>
             </TabsList>
@@ -8325,296 +10275,16 @@ export function LibraryAdminDashboard({
           </Dialog>
 
         {(isAdmin || isStaff) && (
-          <TabsContent value="invitations" className="space-y-6">
+          <TabsContent value="share_inquiry" className="space-y-6">
             <Card className="border-none shadow-xl">
               <CardHeader>
-                <div className="flex items-center justify-between">
-                  <div>
-                    <CardTitle className="text-lg font-bold">Invitations</CardTitle>
-                    <CardDescription>Track sent library invitations and manage manual WhatsApp dispatch</CardDescription>
-                  </div>
-                  <div className="flex items-center gap-3">
-                    <Badge variant="outline" className="rounded-xl border-slate-200 text-slate-500 font-bold bg-slate-50">
-                      {invitations.length} Total
-                    </Badge>
-                    <Dialog open={isInviteModalOpen} onOpenChange={(open) => {
-                      setIsInviteModalOpen(open);
-                      if (!open) {
-                        setInvitePhone('');
-                        setInviteEmail('');
-                        setInviteRole('student');
-                        setInviteResult(null);
-                      }
-                    }}>
-                      <DialogTrigger render={
-                        <Button className="bg-blue-600 hover:bg-blue-700 text-white rounded-xl font-bold flex items-center gap-1.5 shadow-md shadow-blue-500/10">
-                          <Plus className="w-4 h-4" />
-                          Send Invitation
-                        </Button>
-                      } />
-                      <DialogContent className="rounded-3xl sm:max-w-[480px] p-6">
-                        <DialogHeader>
-                          <DialogTitle className="text-lg font-black text-slate-900">Send Library Invitation</DialogTitle>
-                          <DialogDescription className="text-xs text-slate-500 font-medium">
-                            Generate a library-scoped invite token for students.
-                          </DialogDescription>
-                        </DialogHeader>
-
-                        {!inviteResult ? (
-                          <div className="space-y-3 py-2">
-                            <div className="flex flex-col gap-1.5">
-                              <Label className="text-[10px] font-black uppercase tracking-normal text-slate-400">Mobile Number <span className="text-red-500">*</span></Label>
-                              <Input
-                                placeholder="10-digit mobile number"
-                                value={invitePhone}
-                                onChange={(e) => setInvitePhone(e.target.value)}
-                                className="rounded-xl h-12 border-slate-200 focus:border-primary"
-                              />
-                            </div>
-                            <div className="flex flex-col gap-1.5">
-                              <Label className="text-[10px] font-black uppercase tracking-normal text-slate-400">Email Address <span className="text-red-500">*</span></Label>
-                              <Input
-                                placeholder="user@example.com"
-                                value={inviteEmail}
-                                onChange={(e) => setInviteEmail(e.target.value)}
-                                className="rounded-xl h-12 border-slate-200 focus:border-primary"
-                              />
-                            </div>
-
-                            {/* Delivery options banner */}
-                            <div className="p-3 bg-slate-50 border border-slate-200 rounded-xl space-y-1.5 text-xs">
-                              <p className="font-bold text-slate-700">Delivery Channels Status:</p>
-                              <div className="flex flex-col gap-1 text-[11px] text-slate-600">
-                                <div className="flex items-center gap-1.5 text-emerald-700">
-                                  <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
-                                  <span>Email: Automatic dispatch active</span>
-                                </div>
-                                <div className="flex items-center gap-1.5 text-green-700">
-                                  <MessageSquare className="w-3.5 h-3.5 text-green-600" />
-                                  <span>WhatsApp: Manual send button enabled</span>
-                                </div>
-                                <div className="flex items-center gap-1.5 text-slate-400">
-                                  <XCircle className="w-3.5 h-3.5 text-slate-400" />
-                                  <span className="line-through">SMS Gateway: Disabled</span>
-                                </div>
-                              </div>
-                            </div>
-
-                            <Button
-                              className="w-full rounded-xl font-bold h-12 bg-primary hover:bg-primary/90 text-white shadow-lg shadow-primary/20 mt-2"
-                              onClick={async () => {
-                                if (!invitePhone || !inviteEmail) {
-                                  toast.error('Mobile number and Email required');
-                                  return;
-                                }
-                                try {
-                                  const resp = await fetch('/api/invitations/send', {
-                                    method: 'POST',
-                                    headers: { 'Content-Type': 'application/json' },
-                                    body: JSON.stringify({
-                                      senderLibraryId: library?.id,
-                                      invitedMobile: invitePhone.trim(),
-                                      invitedEmail: inviteEmail.trim().toLowerCase(),
-                                      invitedRole: 'student'
-                                    })
-                                  });
-                                  const data = await resp.json();
-                                  if (resp.ok && data.success) {
-                                    toast.success('Invitation created! Email dispatched.');
-                                    setInviteResult(data);
-                                  } else {
-                                    toast.error(data.error || 'Failed to send invitation');
-                                  }
-                                } catch (err) {
-                                  toast.error('Network error');
-                                }
-                              }}
-                            >
-                              Create & Send Invitation
-                            </Button>
-                          </div>
-                        ) : (
-                          <div className="space-y-4 py-2">
-                            <div className="p-4 bg-emerald-50 border border-emerald-200 rounded-xl space-y-2">
-                              <p className="font-bold text-emerald-900 text-sm flex items-center gap-1.5">
-                                <CheckCircle2 className="w-4 h-4 text-emerald-600" />
-                                Invitation Generated Successfully!
-                              </p>
-                              <p className="text-xs text-emerald-800">
-                                Email invitation dispatched to <b>{inviteEmail}</b>. You can now manually send the pre-formatted invite via WhatsApp or copy the link below.
-                              </p>
-                            </div>
-
-                            <div className="space-y-2">
-                              <Label className="text-[10px] font-black uppercase tracking-wider text-slate-400">Invite Link</Label>
-                              <div className="flex gap-2">
-                                <Input
-                                  readOnly
-                                  value={inviteResult.inviteUrl}
-                                  className="rounded-xl border-slate-200 text-xs bg-slate-50"
-                                />
-                                <Button
-                                  variant="outline"
-                                  className="rounded-xl font-bold text-xs"
-                                  onClick={() => {
-                                    navigator.clipboard.writeText(inviteResult.inviteUrl);
-                                    toast.success('Link copied!');
-                                  }}
-                                >
-                                  <Copy className="w-3.5 h-3.5" />
-                                </Button>
-                              </div>
-                            </div>
-
-                            <div className="flex gap-2 pt-2">
-                              {inviteResult.whatsappLink && (
-                                <Button
-                                  className="flex-1 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl font-bold text-xs flex items-center justify-center gap-1.5 h-10"
-                                  onClick={() => {
-                                    window.open(inviteResult.whatsappLink, '_blank');
-                                  }}
-                                >
-                                  <MessageSquare className="w-4 h-4" />
-                                  Send via WhatsApp
-                                </Button>
-                              )}
-                              <Button
-                                variant="outline"
-                                className="rounded-xl font-bold text-xs h-10"
-                                onClick={() => {
-                                  setIsInviteModalOpen(false);
-                                  setInviteResult(null);
-                                  setInvitePhone('');
-                                  setInviteEmail('');
-                                }}
-                              >
-                                Done
-                              </Button>
-                            </div>
-                          </div>
-                        )}
-                      </DialogContent>
-                    </Dialog>
-                  </div>
-                </div>
+                <CardTitle className="text-lg font-bold">Share Admission Inquiry Link</CardTitle>
+                <CardDescription>
+                  Share your library's public admission inquiry page via WhatsApp, copy link, or display the QR code for prospective students.
+                </CardDescription>
               </CardHeader>
               <CardContent>
-                <div className="rounded-xl border border-slate-100 overflow-hidden">
-                  <Table>
-                    <TableHeader className="bg-slate-50/50">
-                      <TableRow>
-                        <TableHead className="font-bold text-slate-800">Invited User</TableHead>
-                        <TableHead className="font-bold text-slate-800">Role</TableHead>
-                        <TableHead className="font-bold text-slate-800">Status</TableHead>
-                        <TableHead className="font-bold text-slate-800">Channels</TableHead>
-                        <TableHead className="font-bold text-slate-800">Sent At</TableHead>
-                        <TableHead className="font-bold text-slate-800 text-right">Actions</TableHead>
-                      </TableRow>
-                    </TableHeader>
-                    <TableBody>
-                      {invitations.length === 0 ? (
-                        <TableRow>
-                          <TableCell colSpan={6} className="text-center py-10 text-slate-400">
-                            No invitations sent yet. Click "Send Invitation" above to get started.
-                          </TableCell>
-                        </TableRow>
-                      ) : (
-                        invitations.map(invite => (
-                          <TableRow key={invite.id}>
-                            <TableCell>
-                              <div className="flex flex-col">
-                                <span className="font-bold text-slate-800">{invite.invitedMobile}</span>
-                                <span className="text-[10px] text-slate-400 font-bold uppercase">{invite.invitedEmail}</span>
-                              </div>
-                            </TableCell>
-                            <TableCell>
-                              <Badge variant="outline" className="rounded-lg text-[10px] uppercase font-bold bg-slate-50 border-slate-200">
-                                {invite.invitedRole?.replace('-', ' ') || 'student'}
-                              </Badge>
-                            </TableCell>
-                            <TableCell>
-                              <Badge className={cn(
-                                "rounded-lg text-[10px] uppercase font-bold shadow-none",
-                                invite.status === 'accepted' ? "bg-green-100 text-green-700 hover:bg-green-100" :
-                                invite.status === 'declined' ? "bg-red-100 text-red-700 hover:bg-red-100" :
-                                invite.status === 'expired' ? "bg-slate-100 text-slate-700 hover:bg-slate-100" :
-                                "bg-blue-100 text-blue-700 hover:bg-blue-100"
-                              )}>
-                                {invite.status}
-                              </Badge>
-                            </TableCell>
-                            <TableCell>
-                              <div className="flex flex-wrap gap-1">
-                                <Badge className="bg-emerald-50 text-emerald-700 border-emerald-200 text-[9px] font-bold">Email: Sent</Badge>
-                                <Badge className="bg-green-50 text-green-700 border-green-200 text-[9px] font-bold">WhatsApp: Manual</Badge>
-                                <Badge className="bg-slate-100 text-slate-400 border-slate-200 text-[9px] font-bold line-through">SMS: Disabled</Badge>
-                              </div>
-                            </TableCell>
-                            <TableCell className="text-slate-500 font-medium text-xs">
-                              {invite.createdAt ? format(toJSDate(invite.createdAt)!, 'MMM dd, HH:mm') : '-'}
-                            </TableCell>
-                            <TableCell className="text-right">
-                              <div className="flex items-center justify-end gap-1.5">
-                                <Button
-                                  variant="outline"
-                                  size="sm"
-                                  className="h-8 rounded-lg font-bold text-xs bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border-emerald-200 flex items-center gap-1"
-                                  onClick={() => {
-                                    const cleanPhone = (invite.invitedMobile || '').replace(/\D/g, '').replace(/^91/, '');
-                                    const inviteUrl = invite.inviteUrl || `${window.location.origin}/s/${library?.slug || library?.id}?inviteToken=${invite.token}`;
-                                    const msg = invite.whatsappMsg || `Hello! You are invited to join ${library?.name || 'our library'} as ${invite.invitedRole} on LibStack. Access your portal here: ${inviteUrl}`;
-                                    const waUrl = invite.whatsappLink || `https://wa.me/91${cleanPhone}?text=${encodeURIComponent(msg)}`;
-                                    window.open(waUrl, '_blank');
-                                  }}
-                                >
-                                  <MessageSquare className="w-3.5 h-3.5 text-emerald-600" />
-                                  WhatsApp (Manual)
-                                </Button>
-
-                                <Button
-                                  variant="ghost"
-                                  size="sm"
-                                  className="h-8 w-8 p-0 rounded-lg text-slate-600 hover:bg-slate-100"
-                                  title="Copy Invite Link"
-                                  onClick={() => {
-                                    const inviteUrl = invite.inviteUrl || `${window.location.origin}/s/${library?.slug || library?.id}?inviteToken=${invite.token}`;
-                                    navigator.clipboard.writeText(inviteUrl);
-                                    toast.success('Invitation link copied to clipboard');
-                                  }}
-                                >
-                                  <Copy className="w-3.5 h-3.5" />
-                                </Button>
-
-                                {invite.status === 'expired' && (
-                                  <Button 
-                                    variant="outline" 
-                                    size="sm" 
-                                    className="h-8 rounded-lg font-bold text-xs"
-                                    onClick={async () => {
-                                      try {
-                                        const resp = await fetch('/api/admin/resend-invitation', {
-                                          method: 'POST',
-                                          headers: { 'Content-Type': 'application/json' },
-                                          body: JSON.stringify({ invitationId: invite.id })
-                                        });
-                                        if (resp.ok) toast.success('Invitation resent');
-                                        else toast.error('Failed to resend');
-                                      } catch (err) {
-                                        toast.error('Network error');
-                                      }
-                                    }}
-                                  >
-                                    Resend
-                                  </Button>
-                                )}
-                              </div>
-                            </TableCell>
-                          </TableRow>
-                        ))
-                      )}
-                    </TableBody>
-                  </Table>
-                </div>
+                <ShareInquirySection library={library} />
               </CardContent>
             </Card>
           </TabsContent>
@@ -8857,6 +10527,31 @@ export function LibraryAdminDashboard({
                 </div>
 
                 <div className="flex flex-col gap-1.5">
+                  <div className="flex items-center justify-between">
+                    <Label htmlFor="libCode" className="text-[10px] font-black uppercase tracking-normal text-primary">Library Join Code</Label>
+                    {(library?.code || library?.slug || library?.id) && (
+                      <button 
+                        type="button"
+                        onClick={() => {
+                          const codeToCopy = library?.code || library?.slug || library?.id || '';
+                          navigator.clipboard.writeText(codeToCopy);
+                          toast.success('Library Code copied to clipboard!');
+                        }}
+                        className="text-[10px] font-bold text-primary flex items-center gap-1 hover:underline"
+                      >
+                        <Copy className="h-3 w-3" /> Copy Code
+                      </button>
+                    )}
+                  </div>
+                  <Input 
+                    id="libCode" 
+                    value={library?.code || library?.slug || library?.id || '--'} 
+                    readOnly
+                    className="bg-primary/5 text-primary border-primary/20 rounded-xl h-11 font-mono font-black"
+                  />
+                </div>
+
+                <div className="flex flex-col gap-1.5">
                   <Label htmlFor="libManagedBy" className="text-[10px] font-black uppercase tracking-normal text-slate-400">Managed By / Super Admin</Label>
                   <Input 
                     id="libManagedBy" 
@@ -9018,16 +10713,104 @@ export function LibraryAdminDashboard({
                     )}
                   </div>
 
+                  {/* Library Operating Hours & Shift Timings */}
+                  <div className="space-y-4 pt-4 border-t border-slate-100">
+                    <div className="flex items-center justify-between">
+                      <div className="flex items-center gap-2">
+                        <Clock className="h-4 w-4 text-primary" />
+                        <span className="text-[10px] font-black text-slate-500 uppercase tracking-wider">Operating Hours & Shift Timings</span>
+                      </div>
+                      <Badge variant="outline" className="text-[9px] font-extrabold border-slate-200 text-slate-600 bg-slate-50">
+                        {library.is24Hours ?? true ? '24x7 Open' : `${library.openTime || '06:00 AM'} - ${library.closeTime || '11:00 PM'}`}
+                      </Badge>
+                    </div>
+
+                    <div className="space-y-3">
+                      <div className="flex items-center gap-3 p-3 bg-slate-50/80 rounded-2xl border border-slate-200/80">
+                        <input
+                          type="checkbox"
+                          id="is24HoursSettingCheck"
+                          className="rounded border-slate-300 text-primary focus:ring-primary h-4 w-4 shrink-0 cursor-pointer"
+                          checked={library.is24Hours ?? true}
+                          onChange={(e) => {
+                            setLibrary(prev => prev ? { ...prev, is24Hours: e.target.checked } : null);
+                          }}
+                        />
+                        <div className="space-y-0.5">
+                          <Label htmlFor="is24HoursSettingCheck" className="text-xs font-bold text-slate-800 cursor-pointer">
+                            24 Hours Round-the-Clock (24x7 Open)
+                          </Label>
+                          <p className="text-[10px] text-slate-500">
+                            Default mode. Library operates 24/7 with round-the-clock booking slots.
+                          </p>
+                        </div>
+                      </div>
+
+                      {!(library.is24Hours ?? true) && (
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 p-3.5 bg-slate-50 rounded-2xl border border-slate-200/80 animate-in fade-in slide-in-from-top-1">
+                          <div className="flex flex-col gap-1.5">
+                            <Label className="text-[10px] font-black uppercase text-slate-500">
+                              Opening Time
+                            </Label>
+                            <Select
+                              value={library.openTime || '06:00 AM'}
+                              onValueChange={(val) => setLibrary(prev => prev ? { ...prev, openTime: val } : null)}
+                            >
+                              <SelectTrigger className="h-10 text-xs font-bold rounded-xl border-slate-200 bg-white">
+                                <SelectValue />
+                              </SelectTrigger>
+                              <SelectContent className="rounded-xl max-h-48">
+                                {generateTimeOptions().map(time => (
+                                  <SelectItem key={time} value={time} className="text-xs font-medium">
+                                    {time}
+                                  </SelectItem>
+                                ))}
+                              </SelectContent>
+                            </Select>
+                          </div>
+
+                          <div className="flex flex-col gap-1.5">
+                            <Label className="text-[10px] font-black uppercase text-slate-500">
+                              Closing Time
+                            </Label>
+                            <Select
+                              value={library.closeTime || '11:00 PM'}
+                              onValueChange={(val) => setLibrary(prev => prev ? { ...prev, closeTime: val } : null)}
+                            >
+                              <SelectTrigger className="h-10 text-xs font-bold rounded-xl border-slate-200 bg-white">
+                                <SelectValue />
+                              </SelectTrigger>
+                              <SelectContent className="rounded-xl max-h-48">
+                                {generateTimeOptions().map(time => (
+                                  <SelectItem key={time} value={time} className="text-xs font-medium">
+                                    {time}
+                                  </SelectItem>
+                                ))}
+                              </SelectContent>
+                            </Select>
+                          </div>
+
+                          <div className="sm:col-span-2 pt-1 text-[11px] font-bold text-primary flex items-center justify-between border-t border-slate-200/60 mt-1">
+                            <span>Configured Daily Operating Duration:</span>
+                            <span className="bg-primary/10 text-primary px-2.5 py-0.5 rounded-lg font-black">
+                              {getLibraryOperatingHours(library).totalHours} Hours / Day
+                            </span>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+
                   {/* Custom PWA & Dynamic Multi-Tenant Branding Details */}
                   <div className="space-y-4 pt-4 border-t border-slate-100">
                     <div className="flex items-center gap-2">
                       <SettingsIcon className="h-4 w-4 text-primary" />
-                      <span className="text-[10px] font-black text-slate-500 uppercase tracking-wider">PWA & App Branding</span>
+                      <span className="text-[10px] font-black text-slate-500 uppercase tracking-wider">App Branding</span>
                     </div>
 
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                       <div className="flex flex-col gap-1.5">
-                        <Label htmlFor="brandShortName" className="text-[10px] font-black uppercase tracking-normal text-slate-400">App Short Name (PWA Shortcut Name)</Label>
+                        <Label htmlFor="brandShortName" className="text-[10px] font-black uppercase tracking-normal text-slate-400">App Short Name</Label>
                         <Input 
                           id="brandShortName" 
                           placeholder="e.g. CodingNxt"
@@ -9159,7 +10942,7 @@ export function LibraryAdminDashboard({
                           }}
                         />
                         <div className="space-y-0.5">
-                          <Label htmlFor="brandEnableCustom" className="text-xs font-bold text-slate-700 cursor-pointer">Enable Custom PWA Branding</Label>
+                          <Label htmlFor="brandEnableCustom" className="text-xs font-bold text-slate-700 cursor-pointer">Enable Custom App Branding</Label>
                           <p className="text-[10px] text-slate-400">Applies theme, colors and name to Student app portal instantly.</p>
                         </div>
                       </div>
@@ -9838,10 +11621,10 @@ export function LibraryAdminDashboard({
                     <p className="text-sm font-bold text-slate-600 mb-1">What was the outcome of this follow-up?</p>
                     <Button 
                       variant="outline" 
-                      className="h-14 rounded-1xl justify-start gap-4 px-6 border-slate-200 hover:border-success hover:bg-success/5 group transition-all"
+                      className="h-14 rounded-1xl justify-start gap-4 px-6 border-slate-200 hover:border-emerald-500 hover:bg-emerald-50 group transition-all"
                       onClick={() => setFollowUpChoice('joined')}
                     >
-                      <div className="w-8 h-8 rounded-full bg-success/10 flex items-center justify-center group-hover:bg-success group-hover:text-white transition-all text-success">
+                      <div className="w-8 h-8 rounded-full bg-emerald-100 flex items-center justify-center group-hover:bg-emerald-500 group-hover:text-white transition-all text-emerald-600">
                         <CheckCircle2 className="h-4 w-4" />
                       </div>
                       <div className="text-left">
@@ -10079,6 +11862,365 @@ export function LibraryAdminDashboard({
         variant={confirmationModal.variant}
         isLoading={confirmationModal.isLoading}
       />
+
+      {/* Subscription Expired Alert Popup */}
+      <Dialog open={!!expiredStudentModal?.open} onOpenChange={(open) => !open && setExpiredStudentModal(null)}>
+        <DialogContent className="sm:max-w-md rounded-3xl p-6 text-center">
+          <DialogHeader className="space-y-3 flex flex-col items-center">
+            <div className="w-14 h-14 rounded-full bg-red-100 flex items-center justify-center text-red-600 mb-1">
+              <AlertTriangle className="w-8 h-8" />
+            </div>
+            <DialogTitle className="text-xl font-black text-slate-900">Subscription Expired</DialogTitle>
+            <DialogDescription className="text-sm font-medium text-slate-600">
+              Your subscription has expired. Please renew your subscription to continue.
+            </DialogDescription>
+          </DialogHeader>
+          {expiredStudentModal?.studentName && (
+            <div className="my-3 p-3 bg-red-50/80 rounded-2xl border border-red-100 text-xs font-semibold text-red-800">
+              Student: <span className="font-bold">{expiredStudentModal.studentName}</span>
+            </div>
+          )}
+          <DialogFooter className="mt-4 sm:justify-center">
+            <Button 
+              onClick={() => setExpiredStudentModal(null)}
+              className="rounded-xl font-bold bg-red-600 hover:bg-red-700 text-white px-8 h-11"
+            >
+              OK / Close
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* Left Student Profile & Historical Archives Modal */}
+      <Dialog open={!!selectedLeftStudent} onOpenChange={(open) => !open && setSelectedLeftStudent(null)}>
+        <DialogContent className="sm:max-w-2xl rounded-3xl p-6 max-h-[90vh] overflow-y-auto">
+          {selectedLeftStudent && (
+            <div className="space-y-5">
+              <DialogHeader className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 border-b border-slate-100 pb-4">
+                <div className="flex items-center gap-3">
+                  <div className="h-12 w-12 rounded-2xl bg-amber-100 text-amber-800 border-2 border-amber-200 shadow-sm flex items-center justify-center font-black text-sm">
+                    {selectedLeftStudent.name ? selectedLeftStudent.name.substring(0, 2).toUpperCase() : 'ST'}
+                  </div>
+                  <div>
+                    <DialogTitle className="text-xl font-black text-slate-900 flex items-center gap-2">
+                      {selectedLeftStudent.name}
+                      <Badge variant="outline" className="bg-amber-100 text-amber-900 border-amber-300 font-bold text-[10px]">Left Member</Badge>
+                    </DialogTitle>
+                    <DialogDescription className="text-xs font-semibold text-slate-500">
+                      ID: {selectedLeftStudent.studentCustomId || selectedLeftStudent.id} • {selectedLeftStudent.phone}
+                    </DialogDescription>
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-2">
+                  <Button 
+                    size="sm" 
+                    className="bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl font-bold text-xs h-9"
+                    onClick={() => handleReactivateLeftStudent(selectedLeftStudent)}
+                  >
+                    <RotateCcw className="w-3.5 h-3.5 mr-1" /> Reactivate
+                  </Button>
+                  <Button 
+                    variant="outline"
+                    size="sm" 
+                    className="border-slate-200 rounded-xl font-bold text-xs h-9 text-slate-700"
+                    onClick={() => handleExportLeftStudentData(selectedLeftStudent)}
+                  >
+                    <Download className="w-3.5 h-3.5 mr-1" /> Export Data
+                  </Button>
+                </div>
+              </DialogHeader>
+
+              {/* Tab selector */}
+              <div className="flex bg-slate-100 p-1 rounded-xl text-xs font-bold gap-1">
+                <button
+                  onClick={() => setLeftStudentModalTab('profile')}
+                  className={cn("flex-1 py-2 px-3 rounded-lg transition-all text-center", leftStudentModalTab === 'profile' ? "bg-white text-slate-900 shadow-xs" : "text-slate-500 hover:text-slate-800")}
+                >
+                  Profile Details
+                </button>
+                <button
+                  onClick={() => setLeftStudentModalTab('attendance')}
+                  className={cn("flex-1 py-2 px-3 rounded-lg transition-all text-center", leftStudentModalTab === 'attendance' ? "bg-white text-slate-900 shadow-xs" : "text-slate-500 hover:text-slate-800")}
+                >
+                  Attendance History
+                </button>
+                <button
+                  onClick={() => setLeftStudentModalTab('payments')}
+                  className={cn("flex-1 py-2 px-3 rounded-lg transition-all text-center", leftStudentModalTab === 'payments' ? "bg-white text-slate-900 shadow-xs" : "text-slate-500 hover:text-slate-800")}
+                >
+                  Payment History
+                </button>
+                <button
+                  onClick={() => setLeftStudentModalTab('subscriptions')}
+                  className={cn("flex-1 py-2 px-3 rounded-lg transition-all text-center", leftStudentModalTab === 'subscriptions' ? "bg-white text-slate-900 shadow-xs" : "text-slate-500 hover:text-slate-800")}
+                >
+                  Subscriptions
+                </button>
+              </div>
+
+              {/* Tab 1: Profile */}
+              {leftStudentModalTab === 'profile' && (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs bg-slate-50/80 p-4 rounded-2xl border border-slate-200/80">
+                  <div>
+                    <span className="text-[10px] font-bold text-slate-400 uppercase block">Full Name</span>
+                    <span className="font-bold text-slate-800 text-sm">{selectedLeftStudent.name}</span>
+                  </div>
+                  <div>
+                    <span className="text-[10px] font-bold text-slate-400 uppercase block">Student Custom ID</span>
+                    <span className="font-mono font-bold text-slate-800">{selectedLeftStudent.studentCustomId || selectedLeftStudent.id}</span>
+                  </div>
+                  <div>
+                    <span className="text-[10px] font-bold text-slate-400 uppercase block">Phone Number</span>
+                    <span className="font-semibold text-slate-700">{selectedLeftStudent.phone}</span>
+                  </div>
+                  <div>
+                    <span className="text-[10px] font-bold text-slate-400 uppercase block">Email Address</span>
+                    <span className="font-semibold text-slate-700">{selectedLeftStudent.email || '--'}</span>
+                  </div>
+                  <div>
+                    <span className="text-[10px] font-bold text-slate-400 uppercase block">Last Seat Occupied</span>
+                    <span className="font-bold text-slate-800">#{selectedLeftStudent.lastSeatNumber || selectedLeftStudent.seatNumber || 'N/A'}</span>
+                  </div>
+                  <div>
+                    <span className="text-[10px] font-bold text-slate-400 uppercase block">Date Left Library</span>
+                    <span className="font-bold text-amber-800">
+                      {selectedLeftStudent.leftLibraryAt && toJSDate(selectedLeftStudent.leftLibraryAt) 
+                        ? format(toJSDate(selectedLeftStudent.leftLibraryAt)!, 'dd MMMM yyyy, hh:mm a') 
+                        : 'N/A'}
+                    </span>
+                  </div>
+                  <div className="sm:col-span-2">
+                    <span className="text-[10px] font-bold text-slate-400 uppercase block">Unlink / Exit Reason</span>
+                    <p className="font-medium text-slate-700 mt-0.5 bg-white p-2.5 rounded-xl border border-slate-200">
+                      {selectedLeftStudent.unlinkedReason || 'Student requested Leave Library permanently'}
+                    </p>
+                  </div>
+                </div>
+              )}
+
+              {/* Tab 2: Attendance */}
+              {leftStudentModalTab === 'attendance' && (
+                <div className="space-y-3">
+                  <div className="text-xs text-slate-500 font-semibold">
+                    Historical Attendance Logs for <span className="font-bold text-slate-800">{selectedLeftStudent.name}</span>
+                  </div>
+                  <div className="max-h-60 overflow-y-auto border border-slate-200 rounded-2xl">
+                    <Table>
+                      <TableHeader className="bg-slate-50">
+                        <TableRow>
+                          <TableHead className="text-[10px] font-bold uppercase">Date</TableHead>
+                          <TableHead className="text-[10px] font-bold uppercase">Check In</TableHead>
+                          <TableHead className="text-[10px] font-bold uppercase">Check Out</TableHead>
+                          <TableHead className="text-[10px] font-bold uppercase text-right">Status</TableHead>
+                        </TableRow>
+                      </TableHeader>
+                      <TableBody>
+                        {attendance.filter(a => a.studentId === selectedLeftStudent.id || a.studentName === selectedLeftStudent.name).map((a) => (
+                          <TableRow key={a.id} className="text-xs">
+                            <TableCell className="font-medium text-slate-800">{a.date}</TableCell>
+                            <TableCell>{a.checkInTime && toJSDate(a.checkInTime) ? format(toJSDate(a.checkInTime)!, 'hh:mm a') : '--'}</TableCell>
+                            <TableCell>{a.checkOutTime && toJSDate(a.checkOutTime) ? format(toJSDate(a.checkOutTime)!, 'hh:mm a') : '--'}</TableCell>
+                            <TableCell className="text-right font-bold text-slate-700 capitalize">{a.status}</TableCell>
+                          </TableRow>
+                        ))}
+                        {attendance.filter(a => a.studentId === selectedLeftStudent.id || a.studentName === selectedLeftStudent.name).length === 0 && (
+                          <TableRow>
+                            <TableCell colSpan={4} className="text-center py-6 text-xs text-slate-400">
+                              No attendance records found for this student.
+                            </TableCell>
+                          </TableRow>
+                        )}
+                      </TableBody>
+                    </Table>
+                  </div>
+                </div>
+              )}
+
+              {/* Tab 3: Payment History */}
+              {leftStudentModalTab === 'payments' && (
+                <div className="space-y-3">
+                  <div className="text-xs text-slate-500 font-semibold">
+                    Payment & Bill Records for <span className="font-bold text-slate-800">{selectedLeftStudent.name}</span>
+                  </div>
+                  <div className="max-h-60 overflow-y-auto border border-slate-200 rounded-2xl">
+                    <Table>
+                      <TableHeader className="bg-slate-50">
+                        <TableRow>
+                          <TableHead className="text-[10px] font-bold uppercase">Bill #</TableHead>
+                          <TableHead className="text-[10px] font-bold uppercase">Amount</TableHead>
+                          <TableHead className="text-[10px] font-bold uppercase">Due Date</TableHead>
+                          <TableHead className="text-[10px] font-bold uppercase text-right">Status</TableHead>
+                        </TableRow>
+                      </TableHeader>
+                      <TableBody>
+                        {bills.filter(b => b.studentId === selectedLeftStudent.id || b.studentName === selectedLeftStudent.name).map((b) => (
+                          <TableRow key={b.id} className="text-xs">
+                            <TableCell className="font-mono font-bold text-slate-800">{b.billNumber || b.id.substring(0, 8)}</TableCell>
+                            <TableCell className="font-black text-slate-900">₹{b.amount}</TableCell>
+                            <TableCell>{b.dueDate ? format(toJSDate(b.dueDate)!, 'dd MMM yyyy') : '--'}</TableCell>
+                            <TableCell className="text-right">
+                              <Badge variant="outline" className={cn("text-[10px] font-bold uppercase", b.status === 'paid' ? "bg-emerald-50 text-emerald-800 border-emerald-200" : "bg-amber-50 text-amber-800 border-amber-200")}>
+                                {b.status}
+                              </Badge>
+                            </TableCell>
+                          </TableRow>
+                        ))}
+                        {bills.filter(b => b.studentId === selectedLeftStudent.id || b.studentName === selectedLeftStudent.name).length === 0 && (
+                          <TableRow>
+                            <TableCell colSpan={4} className="text-center py-6 text-xs text-slate-400">
+                              No payment records found for this student.
+                            </TableCell>
+                          </TableRow>
+                        )}
+                      </TableBody>
+                    </Table>
+                  </div>
+                </div>
+              )}
+
+              {/* Tab 4: Subscriptions */}
+              {leftStudentModalTab === 'subscriptions' && (
+                <div className="space-y-3 bg-slate-50 p-4 rounded-2xl border border-slate-200 text-xs">
+                  <div className="flex justify-between items-center">
+                    <span className="font-bold text-slate-700">Last Registered Plan:</span>
+                    <span className="font-extrabold text-slate-900">{selectedLeftStudent.planName || selectedLeftStudent.planDuration || 'Standard Plan'}</span>
+                  </div>
+                  <div className="flex justify-between items-center">
+                    <span className="font-bold text-slate-700">Shift / Slot Duration:</span>
+                    <span className="font-semibold text-slate-800">{selectedLeftStudent.studyDuration || 12} Hours ({selectedLeftStudent.slotStartTime || '08:00'} - {selectedLeftStudent.slotEndTime || '20:00'})</span>
+                  </div>
+                  <div className="flex justify-between items-center">
+                    <span className="font-bold text-slate-700">Join Date:</span>
+                    <span className="font-semibold text-slate-800">
+                      {selectedLeftStudent.createdAt && toJSDate(selectedLeftStudent.createdAt) 
+                        ? format(toJSDate(selectedLeftStudent.createdAt)!, 'dd MMM yyyy') 
+                        : 'N/A'}
+                    </span>
+                  </div>
+                  <div className="flex justify-between items-center">
+                    <span className="font-bold text-slate-700">Expiry Date:</span>
+                    <span className="font-semibold text-slate-800">
+                      {selectedLeftStudent.expiryDate && toJSDate(selectedLeftStudent.expiryDate) 
+                        ? format(toJSDate(selectedLeftStudent.expiryDate)!, 'dd MMM yyyy') 
+                        : 'Expired'}
+                    </span>
+                  </div>
+                </div>
+              )}
+
+              <DialogFooter>
+                <Button 
+                  variant="outline" 
+                  onClick={() => setSelectedLeftStudent(null)}
+                  className="rounded-xl font-bold border-slate-200 text-slate-700 h-10 px-6"
+                >
+                  Close
+                </Button>
+              </DialogFooter>
+            </div>
+          )}
+        </DialogContent>
+      </Dialog>
+
+      {/* Reactivate Student Confirmation Dialog */}
+      <Dialog open={showReactivateConfirm} onOpenChange={setShowReactivateConfirm}>
+        <DialogContent className="max-w-sm rounded-3xl p-6 bg-white shadow-2xl border-0 overflow-hidden z-[110]">
+          <DialogHeader className="space-y-1 text-center pb-2">
+            <div className="mx-auto mb-4 grid h-12 w-12 place-items-center rounded-full bg-blue-100 text-blue-600">
+              <RefreshCw className="h-6 w-6" />
+            </div>
+            <DialogTitle className="text-xl font-bold text-slate-900">Reactivate Student?</DialogTitle>
+          </DialogHeader>
+          <div className="text-center text-sm text-slate-600 py-3">
+            <p className="mb-2 font-medium">A past profile for <strong>{reactivateStudentDoc?.name}</strong> was found.</p>
+            <p>Would you like to reactivate this student's profile? This will restore their portal access and assign a new subscription without creating a duplicate record.</p>
+          </div>
+          <div className="flex gap-3 mt-4">
+            <Button
+              variant="outline"
+              className="flex-1 rounded-xl h-11 font-bold border-slate-200 hover:bg-slate-50 text-slate-700"
+              onClick={() => setShowReactivateConfirm(false)}
+              disabled={isSubmitting}
+            >
+              Cancel
+            </Button>
+            <Button
+              className="flex-1 rounded-xl h-11 font-bold bg-blue-600 hover:bg-blue-700 text-white"
+              onClick={() => {
+                setShowReactivateConfirm(false);
+                handleAddStudent(true);
+              }}
+              disabled={isSubmitting}
+            >
+              Reactivate
+            </Button>
+          </div>
+        </DialogContent>
+      </Dialog>
+
+      {/* Limit Exhaust Alert Pop-up Dialog */}
+      <Dialog open={activeLimitAlertStudent !== null} onOpenChange={(open) => {
+        if (!open && activeLimitAlertStudent) {
+          setAcknowledgedLimitAlerts(prev => ({
+            ...prev,
+            [`${activeLimitAlertStudent.studentId}-${activeLimitAlertStudent.date}`]: true
+          }));
+          setActiveLimitAlertStudent(null);
+        }
+      }}>
+        <DialogContent className="sm:max-w-md rounded-3xl p-6 border-red-100 bg-white shadow-2xl z-[120]">
+          <DialogHeader className="space-y-3 flex flex-col items-center text-center">
+            <div className="w-14 h-14 rounded-full bg-red-100 flex items-center justify-center text-red-600 mb-1 animate-bounce">
+              <AlertTriangle className="w-8 h-8" />
+            </div>
+            <DialogTitle className="text-xl font-black text-slate-900">Limit Exhausted Alert!</DialogTitle>
+            <DialogDescription className="text-sm font-medium text-slate-600">
+              A student has exceeded their allocated time slot limit.
+            </DialogDescription>
+          </DialogHeader>
+          {activeLimitAlertStudent && (
+            <div className="my-4 p-4 bg-red-50 rounded-2xl border border-red-100 space-y-2 text-xs">
+              <div className="flex justify-between">
+                <span className="text-slate-500 font-medium">Student Name:</span>
+                <span className="font-bold text-slate-900">{activeLimitAlertStudent.studentName} ({activeLimitAlertStudent.customId})</span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-slate-500 font-medium">Seat Number:</span>
+                <span className="font-bold text-slate-900">Seat #{activeLimitAlertStudent.seatNumber}</span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-slate-500 font-medium">Selected Slot Limit:</span>
+                <span className="font-medium text-slate-800">{activeLimitAlertStudent.selectedTimeSlot}</span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-slate-500 font-medium">Total Time Used:</span>
+                <span className="font-bold text-red-700">{activeLimitAlertStudent.actualTimeUsed}</span>
+              </div>
+              <div className="flex justify-between border-t border-red-200/60 pt-2">
+                <span className="text-red-700 font-bold">Exceeded By:</span>
+                <span className="font-black text-red-700">{activeLimitAlertStudent.exceededBy}</span>
+              </div>
+            </div>
+          )}
+          <DialogFooter className="sm:justify-center">
+            <Button 
+              onClick={() => {
+                if (activeLimitAlertStudent) {
+                  setAcknowledgedLimitAlerts(prev => ({
+                    ...prev,
+                    [`${activeLimitAlertStudent.studentId}-${activeLimitAlertStudent.date}`]: true
+                  }));
+                  setActiveLimitAlertStudent(null);
+                }
+              }}
+              className="rounded-xl font-bold bg-red-600 hover:bg-red-700 text-white w-full h-11"
+            >
+              Acknowledge & Dismiss
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

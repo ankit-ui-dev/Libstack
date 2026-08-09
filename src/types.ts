@@ -1,30 +1,5 @@
 export type UserRole = 'super-admin' | 'library-admin' | 'library-staff' | 'student';
 
-export type InvitationStatus = 'pending' | 'delivered' | 'viewed' | 'accepted' | 'declined' | 'expired' | 'failed';
-
-export interface Invitation {
-  id: string;
-  token: string;
-  senderLibraryId: string;
-  senderLibraryName: string;
-  receiverUserUid?: string; // Optional if user doesn't exist yet, but here we only send to existing
-  invitedMobile: string;
-  invitedEmail: string;
-  invitedRole: UserRole;
-  status: InvitationStatus;
-  deliveryChannels: ('whatsapp' | 'email' | 'sms')[];
-  deliveryLogs: {
-    status: InvitationStatus;
-    timestamp: any;
-    message?: string;
-  }[];
-  expiresAt: any;
-  acceptedAt?: any;
-  declinedAt?: any;
-  createdAt: any;
-  updatedAt: any;
-}
-
 export interface LibraryMembership {
   id: string;
   userId: string;
@@ -85,6 +60,7 @@ export interface Library {
   slug: string; // SEO friendly slug e.g. education-library
   name: string;
   address: string;
+  phone?: string;
   totalSeats: number;
   extraSeats?: number;
   seatLayout?: any;
@@ -120,6 +96,9 @@ export interface Library {
   paymentMode?: 'manual' | 'automatic' | 'both';
   razorpayKeyId?: string;
   razorpayKeySecret?: string;
+  is24Hours?: boolean;
+  openTime?: string | null;
+  closeTime?: string | null;
   branding?: {
     logoUrl?: string;
     shortName?: string;
@@ -167,17 +146,26 @@ export interface Student {
   email?: string;
   phone: string;
   seatNumber?: number;
+  lastSeatNumber?: number;
   joiningDate: any;
   expiryDate: any;
   startDate?: any;
   endDate?: any;
-  planDuration?: '6h' | '12h' | '24h';
+  planDuration?: '6h' | '12h' | '24h' | string;
+  planName?: string;
   planType: 'monthly' | 'weekly' | 'quarterly' | 'custom_date';
-  status: 'active' | 'inactive' | 'expired';
+  status: 'active' | 'inactive' | 'expired' | 'left' | 'left_library';
   uid?: string;
   amount?: number;
   lastPayment?: any;
   lastBillingAutomation?: any;
+  studyDuration?: number;
+  slotStartTime?: string;
+  slotEndTime?: string;
+  createdAt?: any;
+  leftLibraryAt?: any;
+  unlinkedReason?: string;
+  photoUrl?: string;
 }
 
 export interface AttendanceLog {
@@ -188,6 +176,9 @@ export interface AttendanceLog {
   loginTime: any;
   logoutTime: any | null; 
   dateString: string; 
+  date?: any;
+  checkInTime?: any;
+  checkOutTime?: any;
   status: 'active' | 'completed';
   durationMinutes?: number;
   type?: string;
@@ -213,6 +204,9 @@ export interface PaymentRecord {
 export interface Bill {
   id: string; 
   studentUid: string;
+  studentId?: string;
+  studentName?: string;
+  billNumber?: string;
   libraryId: string;
   amount: number;
   status: 'pending' | 'paid' | 'verifying' | 'rejected';

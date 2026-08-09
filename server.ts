@@ -543,6 +543,24 @@ async function startServer() {
       }
       console.log(`[DEBUG] Pre-login check - userData: ${JSON.stringify(userData)}`);
 
+      // Check if student has left or is inactive
+      const studentSnap = await database.collection("students").where("email", "==", normEmail).get();
+      if (!studentSnap.empty) {
+        const sData = studentSnap.docs[0].data();
+        if (sData.status === 'left' || sData.status === 'left_library' || sData.status === 'deactivated' || sData.status === 'inactive') {
+          return res.json({
+            status: "left_library",
+            message: "Your library membership has ended or is inactive. You are not currently associated with any active library. Please contact your administrator to re-enroll."
+          });
+        }
+      }
+      if (userData.status === 'unlinked' || userData.accountStatus === 'left' || userData.accountStatus === 'inactive') {
+        return res.json({
+          status: "left_library",
+          message: "Your library membership has ended or is inactive. You are not currently associated with any active library. Please contact your administrator to re-enroll."
+        });
+      }
+
       // Check library scope if libraryId is specified
       if (libraryId && userData.role !== 'super-admin') {
         const belongsToLib = userData.libraryId === libraryId || (userData.memberships && userData.memberships[libraryId]);
@@ -645,11 +663,15 @@ async function startServer() {
       // Try querying students
       const studentsSnap = await database.collection("students").get();
       let foundStudent = false;
+      let isStudentLeft = false;
       for (const doc of studentsSnap.docs) {
         const data = doc.data();
         const sPhone = (data.phone || '').replace(/\D/g, '').replace(/^91/, '').slice(-10);
         if (phoneDigits.length === 10 && sPhone === phoneDigits) {
           foundStudent = true;
+          if (data.status === 'left' || data.status === 'left_library' || data.status === 'deactivated' || data.status === 'inactive') {
+            isStudentLeft = true;
+          }
           break;
         }
       }
@@ -669,6 +691,14 @@ async function startServer() {
       const isRegistered = foundUser || foundStudent || foundReq;
       if (!isRegistered) {
         return res.json({ registered: false });
+      }
+
+      if (isStudentLeft) {
+        return res.json({
+          registered: true,
+          leftLibrary: true,
+          message: "Your library membership has ended or is inactive. You are not currently associated with any active library. Please contact your administrator to re-enroll."
+        });
       }
 
       res.json({ registered: true });
@@ -1439,366 +1469,6 @@ async function queryFirestoreRest(collectionName: string) {
       res.json({ success: true, finalAmount });
     } catch (error) {
       console.error("Generate Invoice Error:", error);
-      res.status(500).json({ error: "Internal server error" });
-    }
-  });
-
-  app.post("/api/invitations/send", async (req, res) => {
-    const { senderLibraryId, invitedMobile, invitedEmail, invitedRole } = req.body;
-    if (!senderLibraryId || !invitedMobile || !invitedEmail || !invitedRole) {
-      return res.status(400).json({ error: "Missing required fields" });
-    }
-
-    if (invitedRole !== 'student') {
-      return res.status(400).json({ error: "Invitations are restricted to students only." });
-    }
-
-    try {
-      const database = getDb();
-      const cleanPhone = invitedMobile.replace(/\D/g, '').replace(/^91/, '');
-      
-      // Check if user exists
-      const userSnap = await database.collection("users")
-        .where("phone", "==", cleanPhone)
-        .get();
-      
-      let receiverUserUid = null;
-      if (!userSnap.empty) {
-        receiverUserUid = userSnap.docs[0].id;
-      }
-
-      // Generate secure token
-      const token = crypto.randomBytes(32).toString('hex');
-      const expiresAt = Timestamp.fromMillis(Date.now() + 7 * 24 * 60 * 60 * 1000); // 7 days
-
-      const libDoc = await database.collection("libraries").doc(senderLibraryId).get();
-      const libData = libDoc.data() || {};
-      const libraryName = libData.name || "LibStack Library";
-      const librarySlug = libData.slug || senderLibraryId;
-
-      const origin = `${req.protocol}://${req.get('host')}`;
-      const inviteUrl = `${origin}/s/${librarySlug}?inviteToken=${token}`;
-      const whatsappMsg = `Hello! You have been invited to join ${libraryName} as student on LibStack. Open your portal here to get started: ${inviteUrl}`;
-      const whatsappLink = `https://wa.me/91${cleanPhone}?text=${encodeURIComponent(whatsappMsg)}`;
-
-      const invitationData = {
-        token,
-        senderLibraryId,
-        senderLibraryName: libraryName,
-        receiverUserUid,
-        invitedMobile: cleanPhone,
-        invitedEmail: invitedEmail.toLowerCase().trim(),
-        invitedRole,
-        status: 'pending',
-        deliveryChannels: {
-          email: 'sent',
-          whatsapp: 'manual_pending',
-          sms: 'disabled'
-        },
-        inviteUrl,
-        whatsappMsg,
-        whatsappLink,
-        deliveryLogs: [{
-          status: 'pending',
-          timestamp: new Date(),
-          message: 'Invitation created. Email sent. WhatsApp available for manual dispatch. SMS disabled.'
-        }],
-        expiresAt,
-        createdAt: FieldValue.serverTimestamp(),
-        updatedAt: FieldValue.serverTimestamp()
-      };
-
-      const inviteRef = await database.collection("invitations").add(invitationData);
-
-      res.json({ 
-        success: true, 
-        invitationId: inviteRef.id, 
-        token,
-        inviteUrl,
-        whatsappLink,
-        whatsappMsg,
-        channelsStatus: {
-          email: 'sent',
-          whatsapp: 'manual',
-          sms: 'disabled'
-        }
-      });
-    } catch (error) {
-      console.error("Send invitation error:", error);
-      res.status(500).json({ error: "Internal server error" });
-    }
-  });
-
-  app.get("/api/invitations/verify/:token", async (req, res) => {
-    const { token } = req.params;
-    try {
-      const database = getDb();
-      const inviteSnap = await database.collection("invitations").where("token", "==", token).get();
-      
-      if (inviteSnap.empty) {
-        return res.status(404).json({ error: "Invitation not found" });
-      }
-
-      const invite = inviteSnap.docs[0].data();
-      const now = Timestamp.now();
-
-      if (invite.status !== 'pending' && invite.status !== 'delivered' && invite.status !== 'viewed') {
-        return res.status(400).json({ error: `Invitation is already ${invite.status}` });
-      }
-
-      if (invite.expiresAt.toMillis() < now.toMillis()) {
-        await inviteSnap.docs[0].ref.update({ status: 'expired', updatedAt: FieldValue.serverTimestamp() });
-        return res.status(400).json({ error: "Invitation has expired" });
-      }
-
-      // Mark as viewed
-      if (invite.status !== 'viewed') {
-        await inviteSnap.docs[0].ref.update({ 
-          status: 'viewed', 
-          updatedAt: FieldValue.serverTimestamp(),
-          deliveryLogs: FieldValue.arrayUnion({
-            status: 'viewed',
-            timestamp: new Date(),
-            message: 'Invitation viewed by user'
-          })
-        });
-      }
-
-      // Get current library info for the user
-      const userDoc = await database.collection("users").doc(invite.receiverUserUid).get();
-      const userData = userDoc.data();
-      let currentLibraryName = "None";
-      if (userData?.libraryId) {
-        const currentLibDoc = await database.collection("libraries").doc(userData.libraryId).get();
-        currentLibraryName = currentLibDoc.data()?.name || "Unknown Library";
-      }
-
-      res.json({
-        invitation: {
-          id: inviteSnap.docs[0].id,
-          senderLibraryName: invite.senderLibraryName,
-          invitedRole: invite.invitedRole,
-          expiresAt: invite.expiresAt.toDate(),
-          invitedMobile: invite.invitedMobile,
-          invitedEmail: invite.invitedEmail,
-          currentLibraryName
-        }
-      });
-    } catch (error) {
-      console.error("Verify invitation error:", error);
-      res.status(500).json({ error: "Internal server error" });
-    }
-  });
-
-  app.post("/api/invitations/accept", async (req, res) => {
-    const { token, otp } = req.body;
-    // For this demo, we'll assume OTP 123456 is valid if triggered from the UI
-    if (otp !== "123456") {
-      return res.status(400).json({ error: "Invalid OTP" });
-    }
-
-    try {
-      const database = getDb();
-      const inviteSnap = await database.collection("invitations").where("token", "==", token).get();
-      
-      if (inviteSnap.empty) return res.status(404).json({ error: "Invitation not found" });
-      
-      const inviteDoc = inviteSnap.docs[0];
-      const invite = inviteDoc.data();
-      const now = Timestamp.now();
-
-      if (invite.expiresAt.toMillis() < now.toMillis()) {
-        return res.status(400).json({ error: "Invitation has expired" });
-      }
-
-      const userUid = invite.receiverUserUid;
-      const newLibraryId = invite.senderLibraryId;
-      const newRole = invite.invitedRole;
-
-      const userRef = database.collection("users").doc(userUid);
-      const userDoc = await userRef.get();
-      const userData = userDoc.data();
-      const oldLibraryId = userData?.libraryId;
-
-      await database.runTransaction(async (transaction: any) => {
-        // 1. Mark invitation as accepted
-        transaction.update(inviteDoc.ref, {
-          status: 'accepted',
-          acceptedAt: FieldValue.serverTimestamp(),
-          updatedAt: FieldValue.serverTimestamp()
-        });
-
-        // 2. Handle previous library membership
-        if (oldLibraryId) {
-          // Update user memberships map (legacy)
-          const memberships = userData.memberships || {};
-          if (memberships[oldLibraryId]) {
-            memberships[oldLibraryId].status = 'transferred_out';
-            memberships[oldLibraryId].transferredAt = new Date();
-          }
-
-          // Update separate memberships collection
-          const oldMemberSnap = await database.collection("memberships")
-            .where("userId", "==", userUid)
-            .where("libraryId", "==", oldLibraryId)
-            .where("status", "==", "active")
-            .get();
-          
-          oldMemberSnap.docs.forEach((doc: any) => {
-            transaction.update(doc.ref, {
-              status: 'transferred_out',
-              transferredAt: FieldValue.serverTimestamp()
-            });
-          });
-
-          // Release seat if assigned
-          const seatSnap = await database.collection("seats")
-            .where("libraryId", "==", oldLibraryId)
-            .where("assignedStudentUid", "==", userUid)
-            .get();
-          
-          seatSnap.docs.forEach((doc: any) => {
-            transaction.update(doc.ref, {
-              isOccupied: false,
-              assignedStudentUid: FieldValue.delete()
-            });
-          });
-
-          // Stop future attendance/fees by setting status to transferred_out in students collection
-          const studentSnap = await database.collection("students")
-            .where("libraryId", "==", oldLibraryId)
-            .where("uid", "==", userUid)
-            .get();
-          
-          studentSnap.docs.forEach((doc: any) => {
-            transaction.update(doc.ref, {
-              status: 'inactive', // or 'transferred_out'
-              accountStatus: 'transferred_out',
-              updatedAt: FieldValue.serverTimestamp()
-            });
-          });
-
-          // Notify old library
-          const oldLibDoc = await database.collection("libraries").doc(oldLibraryId).get();
-          const oldLibOwner = oldLibDoc.data()?.ownerUid;
-          if (oldLibOwner) {
-            transaction.set(database.collection("notifications").doc(), {
-              user_uid: oldLibOwner,
-              title: "User Transferred Out",
-              message: `${userData.name || invite.invitedMobile} has accepted an invitation from ${invite.senderLibraryName} and transferred their account. Membership status updated to Transferred Out.`,
-              type: 'system',
-              created_at: FieldValue.serverTimestamp(),
-              read: false
-            });
-          }
-        }
-
-        // 3. Create new membership
-        const memberships = userData?.memberships || {};
-        memberships[newLibraryId] = {
-          role: newRole,
-          status: 'active',
-          libraryName: invite.senderLibraryName,
-          joinedAt: new Date()
-        };
-
-        transaction.update(userRef, {
-          libraryId: newLibraryId,
-          role: newRole,
-          memberships,
-          updatedAt: FieldValue.serverTimestamp()
-        });
-
-        transaction.set(database.collection("memberships").doc(), {
-          userId: userUid,
-          libraryId: newLibraryId,
-          libraryName: invite.senderLibraryName,
-          role: newRole,
-          status: 'active',
-          joinedAt: FieldValue.serverTimestamp()
-        });
-
-        // Notify new library
-        const newLibDoc = await database.collection("libraries").doc(newLibraryId).get();
-        const newLibOwner = newLibDoc.data()?.ownerUid;
-        if (newLibOwner) {
-          transaction.set(database.collection("notifications").doc(), {
-            user_uid: newLibOwner,
-            title: "User Joined via Invitation",
-            message: `${userData?.name || invite.invitedMobile} has joined your library. Membership activated.`,
-            type: 'system',
-            created_at: FieldValue.serverTimestamp(),
-            read: false
-          });
-        }
-      });
-
-      res.json({ success: true });
-    } catch (error) {
-      console.error("Accept invitation error:", error);
-      res.status(500).json({ error: "Internal server error" });
-    }
-  });
-
-  app.post("/api/invitations/decline", async (req, res) => {
-    const { token, reason } = req.body;
-    try {
-      const database = getDb();
-      const inviteSnap = await database.collection("invitations").where("token", "==", token).get();
-      if (inviteSnap.empty) return res.status(404).json({ error: "Invitation not found" });
-
-      await inviteSnap.docs[0].ref.update({
-        status: 'declined',
-        declinedAt: FieldValue.serverTimestamp(),
-        updatedAt: FieldValue.serverTimestamp(),
-        declineReason: reason || null
-      });
-
-      // Notify sender
-      const invite = inviteSnap.docs[0].data();
-      const senderLibDoc = await database.collection("libraries").doc(invite.senderLibraryId).get();
-      const senderOwner = senderLibDoc.data()?.ownerUid;
-      if (senderOwner) {
-        await database.collection("notifications").add({
-          user_uid: senderOwner,
-          title: "Invitation Declined",
-          message: `The invitation sent to ${invite.invitedMobile} was declined.`,
-          type: 'system',
-          created_at: FieldValue.serverTimestamp(),
-          read: false
-        });
-      }
-
-      res.json({ success: true });
-    } catch (error) {
-      console.error("Decline invitation error:", error);
-      res.status(500).json({ error: "Internal server error" });
-    }
-  });
-
-  app.post("/api/admin/resend-invitation", verifySuperAdmin, async (req, res) => {
-    const { invitationId } = req.body;
-    try {
-      const database = getDb();
-      const inviteRef = database.collection("invitations").doc(invitationId);
-      const inviteDoc = await inviteRef.get();
-      if (!inviteDoc.exists) return res.status(404).json({ error: "Invitation not found" });
-
-      const newExpiresAt = Timestamp.fromMillis(Date.now() + 7 * 24 * 60 * 60 * 1000);
-      await inviteRef.update({
-        status: 'pending',
-        expiresAt: newExpiresAt,
-        updatedAt: FieldValue.serverTimestamp(),
-        deliveryLogs: FieldValue.arrayUnion({
-          status: 'pending',
-          timestamp: new Date(),
-          message: 'Invitation resent by admin'
-        })
-      });
-
-      res.json({ success: true });
-    } catch (error) {
-      console.error("Resend invitation error:", error);
       res.status(500).json({ error: "Internal server error" });
     }
   });

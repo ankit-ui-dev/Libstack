@@ -1,35 +1,119 @@
 import { useState, useEffect } from 'react';
-import { db } from '../lib/firebase';
-import { collection, onSnapshot, query, where, doc, getDoc, updateDoc, serverTimestamp, addDoc, getDocs, writeBatch } from 'firebase/firestore';
-import { Student, UserProfile, AttendanceLog, Library, Bill, PaymentRecord } from '../types';
+import { auth, db } from '../lib/firebase';
+import { signOut } from 'firebase/auth';
+import { 
+  collection, 
+  onSnapshot, 
+  query, 
+  where, 
+  doc, 
+  getDoc, 
+  updateDoc, 
+  serverTimestamp, 
+  addDoc, 
+  getDocs, 
+  writeBatch,
+  deleteField,
+  orderBy,
+  limit
+} from 'firebase/firestore';
+import { Student, UserProfile, AttendanceLog, Library, Bill, PaymentRecord, Inquiry } from '../types';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from './ui/card';
 import { Badge } from './ui/badge';
 import { Button } from './ui/button';
 import { Input } from './ui/input';
 import { Label } from './ui/label';
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from './ui/select';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from './ui/table';
-import { format, differenceInMinutes } from 'date-fns';
+import { format } from 'date-fns';
 import QRCode from 'react-qr-code';
-import { QrCode as QrIcon, Armchair, CalendarCheck, Building2, CreditCard, IndianRupee, AlertCircle, CheckCircle2, Copy, ExternalLink, ShieldCheck, Clock, History } from 'lucide-react';
+import { 
+  QrCode as QrIcon, 
+  Armchair, 
+  CalendarCheck, 
+  Building2, 
+  CreditCard, 
+  IndianRupee, 
+  AlertCircle, 
+  CheckCircle2, 
+  Copy, 
+  ExternalLink, 
+  ShieldCheck, 
+  Clock, 
+  History,
+  User,
+  MessageSquare,
+  LogOut,
+  ChevronLeft,
+  ChevronRight,
+  Phone,
+  Share2,
+  Share,
+  AlertTriangle,
+  Info,
+  ArrowRight,
+  RefreshCw,
+  Search
+} from 'lucide-react';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogFooter, DialogTrigger } from './ui/dialog';
-import { toast } from 'sonner';
+import { toast } from './ui/sonner';
 import { copyToClipboard } from '../lib/utils';
-import { SkeletonDashboard, SkeletonCard } from './ui/skeletons';
+import { SkeletonDashboard } from './ui/skeletons';
 
-export function StudentDashboard({ user }: { user: UserProfile }) {
+const toJSDate = (val: any): Date | null => {
+  if (!val) return null;
+  if (val instanceof Date) return val;
+  if (typeof val?.toDate === 'function') return val.toDate();
+  if (val?.seconds) return new Date(val.seconds * 1000);
+  const parsed = new Date(val);
+  return isNaN(parsed.getTime()) ? null : parsed;
+};
+
+interface StudentDashboardProps {
+  user: UserProfile;
+  activeView?: string;
+  onViewChange?: (view: string) => void;
+}
+
+export function StudentDashboard({ user, activeView = 'dashboard', onViewChange }: StudentDashboardProps) {
   const [student, setStudent] = useState<Student | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [library, setLibrary] = useState<Library | null>(null);
   const [attendance, setAttendance] = useState<AttendanceLog[]>([]);
   const [bills, setBills] = useState<Bill[]>([]);
   const [payments, setPayments] = useState<PaymentRecord[]>([]);
+  const [inquiries, setInquiries] = useState<Inquiry[]>([]);
+
+  // Payment states
   const [payingBill, setPayingBill] = useState<Bill | null>(null);
   const [transactionId, setTransactionId] = useState('');
   const [screenshot, setScreenshot] = useState<string | null>(null);
-
   const [paymentMethod, setPaymentMethod] = useState<'manual' | 'automatic' | null>(null);
   const [isPaymentSimulating, setIsPaymentSimulating] = useState(false);
 
+  // Pagination for payment history
+  const [paymentPage, setPaymentPage] = useState(1);
+  const PAGE_SIZE = 5;
+
+  // Leave Library modal state
+  const [isLeaveModalOpen, setIsLeaveModalOpen] = useState(false);
+  const [isLeavingLibrary, setIsLeavingLibrary] = useState(false);
+
+  // Quick QR modal state
+  const [showQrModal, setShowQrModal] = useState(false);
+
+  // Unlinked student joining state
+  const [joinLibraryCode, setJoinLibraryCode] = useState('');
+  const [isSearchingLibrary, setIsSearchingLibrary] = useState(false);
+
+  // Inquiry states
+  const [inquirySubject, setInquirySubject] = useState('');
+  const [inquiryMessage, setInquiryMessage] = useState('');
+  const [inquiryCategory, setInquiryCategory] = useState('General');
+  const [isSubmittingInquiry, setIsSubmittingInquiry] = useState(false);
+  const [isInquiryModalOpen, setIsInquiryModalOpen] = useState(false);
+
+  // Main listener for student profile and library
   useEffect(() => {
     let unsubs: (() => void)[] = [];
 
@@ -40,8 +124,8 @@ export function StudentDashboard({ user }: { user: UserProfile }) {
         if (studentDoc.exists()) {
           const sData = { id: studentDoc.id, ...studentDoc.data() } as Student;
           setStudent(sData);
-          
-          // Fetch library info (realtime) to detect payment mode changes
+
+          // Listen to library if linked
           if (sData.libraryId) {
             const unsubLib = onSnapshot(doc(db, 'libraries', sData.libraryId), (lSnap) => {
               if (lSnap.exists()) {
@@ -51,26 +135,38 @@ export function StudentDashboard({ user }: { user: UserProfile }) {
             unsubs.push(unsubLib);
           }
 
-          // Fetch attendance logs (realtime)
+          // Modular data fetching based on activeView or Home view
+          // 1. Attendance logs
           const qA = query(collection(db, 'attendance_logs'), where('studentId', '==', sData.id));
           const unsubA = onSnapshot(qA, (aSnap) => {
             setAttendance(aSnap.docs.map(d => ({ id: d.id, ...d.data() } as AttendanceLog)));
           }, (err) => console.error("Attendance listener error:", err));
           unsubs.push(unsubA);
 
-          // Fetch bills (realtime)
+          // 2. Bills
           const qB = query(collection(db, 'bills'), where('studentUid', '==', sData.id));
           const unsubB = onSnapshot(qB, (bSnap) => {
             setBills(bSnap.docs.map(d => ({ id: d.id, ...d.data() } as Bill)));
           }, (err) => console.error("Bills listener error:", err));
           unsubs.push(unsubB);
 
-          // Fetch payments (realtime)
+          // 3. Payments
           const qP = query(collection(db, 'student_payments'), where('studentUid', '==', sData.id));
           const unsubP = onSnapshot(qP, (pSnap) => {
             setPayments(pSnap.docs.map(d => ({ id: d.id, ...d.data() } as PaymentRecord)));
           }, (err) => console.error("Payments listener error:", err));
           unsubs.push(unsubP);
+
+          // 4. Inquiries
+          if (sData.libraryId) {
+            const qI = query(collection(db, 'inquiries'), where('libraryId', '==', sData.libraryId));
+            const unsubI = onSnapshot(qI, (iSnap) => {
+              const allInq = iSnap.docs.map(d => ({ id: d.id, ...d.data() } as Inquiry));
+              // Filter inquiries matching student
+              setInquiries(allInq.filter(i => (i as any).studentUid === sData.id || i.phone === sData.phone || (sData.email && i.email === sData.email)));
+            }, (err) => console.error("Inquiries listener error:", err));
+            unsubs.push(unsubI);
+          }
         }
       } catch (error) {
         console.error("Error fetching student profile", error);
@@ -78,6 +174,7 @@ export function StudentDashboard({ user }: { user: UserProfile }) {
         setIsLoading(false);
       }
     };
+
     fetchStudent().catch(err => {
       console.error("fetchStudent error in useEffect:", err);
       setIsLoading(false);
@@ -92,17 +189,79 @@ export function StudentDashboard({ user }: { user: UserProfile }) {
     return <SkeletonDashboard />;
   }
 
-  if (!student) {
+  // Handle case where student has left library or profile is not found
+  if (!student || !student.libraryId || student.status === 'inactive' || (student as any).status === 'left_library') {
     return (
-      <div className="flex flex-col items-center justify-center py-20 text-center px-4">
-        <div className="p-4 bg-slate-100 rounded-2xl mb-4 text-slate-400">
-          <QrIcon className="h-12 w-12 text-slate-400" />
-        </div>
-        <h2 className="text-xl font-bold text-slate-800">No Student Profile Found</h2>
-        <p className="max-w-xs text-slate-500 text-sm mt-1">No active student record found attached to your account. Please contact your library administrator.</p>
+      <div className="max-w-4xl mx-auto space-y-6 py-8 px-4 animate-in fade-in duration-500">
+        <Card className="border-none shadow-2xl bg-white overflow-hidden text-center p-8">
+          <div className="mx-auto grid h-20 w-20 place-items-center rounded-3xl bg-amber-50 text-amber-600 mb-4 shadow-inner">
+            <Building2 className="h-10 w-10 text-amber-500" />
+          </div>
+          <Badge className="bg-amber-100 text-amber-700 border-none mb-3 px-3 py-1 rounded-lg font-bold text-[10px] uppercase tracking-widest">
+            {student?.status === 'inactive' || (student as any)?.status === 'left_library' ? 'Unlinked / Left Library' : 'No Active Enrollment'}
+          </Badge>
+          <h2 className="text-2xl font-black text-slate-900 tracking-tight">You are not currently enrolled in any library</h2>
+          <p className="max-w-md mx-auto text-slate-500 text-sm mt-2 font-medium">
+            {student?.status === 'inactive' || (student as any)?.status === 'left_library'
+              ? 'You have left your previous library. All your historical payment and attendance records have been safely archived.'
+              : 'No active student record is linked to your account. To enroll in a library, ask your library administrator for a registration link or enter your library code below.'}
+          </p>
+
+          <div className="mt-8 max-w-sm mx-auto p-6 bg-slate-50 rounded-2xl border border-slate-200/80 text-left space-y-4">
+            <h3 className="text-xs font-black uppercase tracking-wider text-slate-600">Join a New Library</h3>
+            <div className="space-y-2">
+              <Label htmlFor="libraryCode" className="text-xs font-bold text-slate-700">Enter Library Code or Slug</Label>
+              <div className="flex gap-2">
+                <Input 
+                  id="libraryCode"
+                  placeholder="e.g. LIB001"
+                  value={joinLibraryCode}
+                  onChange={(e) => setJoinLibraryCode(e.target.value)}
+                  className="rounded-xl border-slate-200 font-mono text-sm"
+                />
+                <Button 
+                  onClick={async () => {
+                    if (!joinLibraryCode.trim()) {
+                      toast.error('Please enter a library code');
+                      return;
+                    }
+                    setIsSearchingLibrary(true);
+                    try {
+                      const resp = await fetch(`/api/libraries/resolve/${joinLibraryCode.trim().toLowerCase()}`);
+                      if (resp.ok) {
+                        const data = await resp.json();
+                        if (data && (data.slug || data.code)) {
+                          window.location.href = `/s/${data.slug || data.code}`;
+                          return;
+                        }
+                      }
+                      toast.error('Library not found with that code.');
+                    } catch (err) {
+                      toast.error('Could not find library. Check the code and try again.');
+                    } finally {
+                      setIsSearchingLibrary(false);
+                    }
+                  }}
+                  disabled={isSearchingLibrary}
+                  className="rounded-xl font-bold bg-primary text-white"
+                >
+                  {isSearchingLibrary ? <RefreshCw className="w-4 h-4 animate-spin" /> : <Search className="w-4 h-4" />}
+                </Button>
+              </div>
+            </div>
+          </div>
+        </Card>
       </div>
     );
   }
+
+  // Active student status calculation using true active helper
+  const isStudentTrulyActive = (s: Student) => {
+    if (s.status !== 'active') return false;
+    if (!s.expiryDate) return true;
+    const expDate = typeof s.expiryDate.toDate === 'function' ? s.expiryDate.toDate() : new Date(s.expiryDate);
+    return expDate.getTime() > Date.now();
+  };
 
   const getExpiryDate = () => {
     if (!student.expiryDate) return null;
@@ -112,12 +271,66 @@ export function StudentDashboard({ user }: { user: UserProfile }) {
 
   const expiryDate = getExpiryDate();
   const daysRemaining = expiryDate ? Math.ceil((expiryDate.getTime() - new Date().getTime()) / (1000 * 3600 * 24)) : 0;
+  const daysExpired = expiryDate ? Math.floor((Date.now() - expiryDate.getTime()) / (1000 * 3600 * 24)) : 0;
+  const isSubscriptionExpired = daysRemaining <= 0;
+  
   const pendingBills = bills.filter(b => b.status === 'pending' || b.status === 'rejected');
   const verifyingBills = bills.filter(b => b.status === 'verifying');
+  const isTrulyActive = isStudentTrulyActive(student);
 
+  // Leave library eligibility check (Wait 2 days after subscription expiry AND no pending dues)
+  const isLeaveLibraryEligible = isSubscriptionExpired && daysExpired >= 2 && pendingBills.length === 0;
+
+  // Handle leaving library permanently
+  const handleLeaveLibrary = async () => {
+    if (!student || !student.id) return;
+    setIsLeavingLibrary(true);
+
+    try {
+      const batch = writeBatch(db);
+      const studentRef = doc(db, 'students', student.id);
+      const userRef = doc(db, 'users', user.uid);
+
+      // Save previous seat number before unlinking
+      const previousSeat = student.seatNumber || student.lastSeatNumber || null;
+
+      batch.update(studentRef, {
+        status: 'left',
+        seatNumber: deleteField(),
+        lastSeatNumber: previousSeat,
+        leftLibraryAt: serverTimestamp(),
+        unlinkedReason: 'Student requested Leave Library permanently'
+      });
+
+      batch.update(userRef, {
+        libraryId: deleteField(),
+        seatNumber: deleteField(),
+        status: 'unlinked',
+        updatedAt: serverTimestamp()
+      });
+
+      await batch.commit();
+
+      // Clear local storage & session storage so session ends immediately
+      localStorage.removeItem('libstack_user_profile');
+      localStorage.removeItem('libstack_active_view');
+      sessionStorage.clear();
+
+      toast.success('You have successfully left the library. Your historical data remains safely archived.');
+      setIsLeaveModalOpen(false);
+      setStudent(prev => prev ? { ...prev, status: 'left' } as any : null);
+      await signOut(auth);
+    } catch (err: any) {
+      console.error("Error leaving library:", err);
+      toast.error('Failed to leave library: ' + err.message);
+    } finally {
+      setIsLeavingLibrary(false);
+    }
+  };
+
+  // Payment submission handlers
   const handleSubmitManualPayment = async () => {
     if (!payingBill) return;
-    
     if (!transactionId.trim() && !screenshot) {
       toast.error('Please provide at least one proof: Transaction ID or Screenshot');
       return;
@@ -126,7 +339,6 @@ export function StudentDashboard({ user }: { user: UserProfile }) {
     setIsPaymentSimulating(true);
     
     try {
-      // 1. Fetch student_payments first to see if document exists
       const qP = query(
         collection(db, 'student_payments'), 
         where('billId', '==', payingBill.id),
@@ -145,7 +357,6 @@ export function StudentDashboard({ user }: { user: UserProfile }) {
 
       const batch = writeBatch(db);
 
-      // 2. Mark bill as verifying
       const billRef = doc(db, 'bills', payingBill.id);
       batch.update(billRef, {
         status: 'verifying',
@@ -154,13 +365,11 @@ export function StudentDashboard({ user }: { user: UserProfile }) {
         updatedAt: serverTimestamp()
       });
 
-      // 3. Mark student's paymentStatus as verifying
       const studentDocRef = doc(db, 'students', student.id);
       batch.update(studentDocRef, {
         paymentStatus: 'verifying'
       });
 
-      // 4. Update or create student_payments
       if (paymentDocId) {
         batch.update(finalPaymentRef, {
           status: 'verifying',
@@ -183,65 +392,21 @@ export function StudentDashboard({ user }: { user: UserProfile }) {
         });
       }
 
-      // Commit the batch atomically
       await batch.commit();
       
-      // 5. Notify library owner, admin and staff
-      const notifyUuids = new Set<string>();
-      
-      // Add owner explicitly
+      // Notify library owner and admins
       if (library?.ownerUid) {
-        notifyUuids.add(library.ownerUid);
-      }
-      
-      // Fetch all admins and staff for this library (filtering by role to satisfy security rules)
-      if (library?.id) {
-        try {
-          const qAdmins = query(
-            collection(db, 'users'), 
-            where('libraryId', '==', library.id),
-            where('role', 'in', ['library-admin', 'library-staff'])
-          );
-          const adminSnaps = await getDocs(qAdmins);
-          adminSnaps.docs.forEach(d => {
-            notifyUuids.add(d.id);
-          });
-        } catch (adminErr) {
-          console.warn("Could not fetch admin list for notifications:", adminErr);
-        }
-      }
-      
-      // Notification details
-      const notifData = {
-        title: 'New Payment Verification',
-        message: `${student.name} submitted ₹${payingBill.amount} for verification.`,
-        type: 'bill',
-        created_at: serverTimestamp(),
-        read: false,
-        billId: payingBill.id,
-        targetId: payingBill.id,
-        paymentId: finalPaymentRef.id
-      };
-
-      // Send notifications to collected UIDs
-      const notifPromises = Array.from(notifyUuids).map(targetUid => 
         addDoc(collection(db, 'notifications'), {
-          ...notifData,
-          user_uid: targetUid
-        })
-      );
-
-      // Also notify the student themselves for confirmation
-      notifPromises.push(addDoc(collection(db, 'notifications'), {
-        user_uid: student.id,
-        title: 'Payment Submitted',
-        message: `Your payment of ₹${payingBill.amount} is now under verification.`,
-        type: 'bill',
-        created_at: serverTimestamp(),
-        read: false
-      }));
-
-      await Promise.allSettled(notifPromises);
+          user_uid: library.ownerUid,
+          title: 'New Payment Verification',
+          message: `${student.name} submitted ₹${payingBill.amount} for verification.`,
+          type: 'bill',
+          created_at: serverTimestamp(),
+          read: false,
+          billId: payingBill.id,
+          targetId: payingBill.id
+        }).catch(err => console.warn("Failed to notify owner:", err));
+      }
 
       toast.success('Payment submitted successfully! Review pending with admin.');
       setPayingBill(null);
@@ -250,7 +415,7 @@ export function StudentDashboard({ user }: { user: UserProfile }) {
       setScreenshot(null);
     } catch (error: any) {
       console.error("Submission error:", error);
-      toast.error('Submission failed. ' + (error.message?.includes('permission') ? 'Insufficient permissions' : 'Try again.'));
+      toast.error('Submission failed. Try again.');
     } finally {
       setIsPaymentSimulating(false);
     }
@@ -258,7 +423,6 @@ export function StudentDashboard({ user }: { user: UserProfile }) {
 
   const handleRazorpayPayment = async () => {
     if (!payingBill || !library) return;
-    
     const razorpayKey = library.razorpayKeyId;
     
     if (!razorpayKey) {
@@ -268,7 +432,7 @@ export function StudentDashboard({ user }: { user: UserProfile }) {
 
     const options = {
       key: razorpayKey,
-      amount: payingBill.amount * 100, // in paise
+      amount: payingBill.amount * 100,
       currency: "INR",
       name: library.name,
       description: `Library Fee - ${format(new Date(), 'MMM yyyy')}`,
@@ -282,7 +446,6 @@ export function StudentDashboard({ user }: { user: UserProfile }) {
             paymentMethod: 'automatic'
           });
 
-          // Create or update payment record in student_payments
           const qP = query(
             collection(db, 'student_payments'), 
             where('billId', '==', payingBill.id),
@@ -311,11 +474,19 @@ export function StudentDashboard({ user }: { user: UserProfile }) {
             });
           }
           
-          await updateDoc(doc(db, 'students', student.id), {
+          // Re-allot seat if needed on payment success
+          const updateObj: any = {
             lastPayment: serverTimestamp(),
             paymentStatus: 'paid',
             status: 'active'
-          });
+          };
+
+          // Re-allot previous seat if currently unassigned
+          if (!student.seatNumber && student.lastSeatNumber) {
+            updateObj.seatNumber = student.lastSeatNumber;
+          }
+
+          await updateDoc(doc(db, 'students', student.id), updateObj);
 
           toast.success('Automatic Payment Successful!');
           setPayingBill(null);
@@ -328,635 +499,648 @@ export function StudentDashboard({ user }: { user: UserProfile }) {
       },
       prefill: {
         name: student.name,
-        email: student.email,
+        email: student.email || '',
         contact: student.phone
       },
-      theme: {
-        color: "#0f172a"
-      }
+      theme: { color: "#0f172a" }
     };
 
     const rzp = new (window as any).Razorpay(options);
     rzp.open();
   };
 
+  // Submit Inquiry handler
+  const handleSubmitInquiry = async () => {
+    if (!inquirySubject.trim() || !inquiryMessage.trim()) {
+      toast.error('Please enter both subject and message for your inquiry.');
+      return;
+    }
+    if (!student.libraryId) return;
+
+    setIsSubmittingInquiry(true);
+    try {
+      const inqRef = await addDoc(collection(db, 'inquiries'), {
+        libraryId: student.libraryId,
+        studentUid: student.id,
+        name: student.name,
+        phone: student.phone,
+        email: student.email || user.email || '',
+        notes: `[Category: ${inquiryCategory}] ${inquirySubject}\n\n${inquiryMessage}`,
+        source: 'Student Portal',
+        status: 'pending',
+        createdAt: serverTimestamp()
+      });
+
+      if (library?.ownerUid) {
+        addDoc(collection(db, 'notifications'), {
+          user_uid: library.ownerUid,
+          title: 'New Student Inquiry',
+          message: `${student.name} submitted an inquiry: ${inquirySubject}`,
+          type: 'inquiry',
+          targetId: inqRef.id,
+          read: false,
+          created_at: serverTimestamp()
+        }).catch(err => console.warn("Notif error:", err));
+      }
+
+      toast.success('Inquiry submitted to library admin successfully!');
+      setIsInquiryModalOpen(false);
+      setInquirySubject('');
+      setInquiryMessage('');
+    } catch (err: any) {
+      toast.error('Failed to submit inquiry: ' + err.message);
+    } finally {
+      setIsSubmittingInquiry(false);
+    }
+  };
+
+  // Pagination calculations for payments
+  const sortedPayments = [...payments].sort((a, b) => {
+    const getTime = (val: any) => {
+      if (!val) return 0;
+      if (typeof val.toMillis === 'function') return val.toMillis();
+      if (typeof val.toDate === 'function') return val.toDate().getTime();
+      return new Date(val).getTime() || 0;
+    };
+    return getTime(b.createdAt) - getTime(a.createdAt);
+  });
+  const totalPaymentPages = Math.max(1, Math.ceil(sortedPayments.length / PAGE_SIZE));
+  const safePaymentPage = Math.min(Math.max(1, paymentPage), totalPaymentPages);
+  const paginatedPayments = sortedPayments.slice((safePaymentPage - 1) * PAGE_SIZE, safePaymentPage * PAGE_SIZE);
+
+  // Today's attendance log preview
+  const todayAttendance = attendance.find(a => {
+    if (!a.loginTime) return false;
+    const loginDate = a.loginTime?.toDate ? a.loginTime.toDate() : new Date(a.loginTime);
+    return format(loginDate, 'yyyy-MM-dd') === format(new Date(), 'yyyy-MM-dd');
+  });
+
+  const currentModuleTab = activeView || 'dashboard';
+
   return (
-    <div className="space-y-8 animate-in fade-in duration-1000">
-      {/* Welcome Header */}
-      <div className="flex flex-col md:flex-row md:items-end justify-between gap-6 pb-2">
+    <div className="space-y-6 animate-in fade-in duration-500 max-w-7xl mx-auto pb-12">
+      {/* Top Header */}
+      <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 pb-2 border-b border-slate-200/80">
         <div>
-          <Badge className="bg-primary/10 text-primary border-none mb-3 px-3 py-1 rounded-lg font-bold text-[10px] uppercase tracking-widest">Student Portal</Badge>
-          <h1 className="text-4xl font-black tracking-tight text-slate-900">Welcome, {user.name?.split(' ')[0]}</h1>
-          <p className="text-slate-500 font-medium mt-1">Manage your library access and track your attendance.</p>
-        </div>
-        <div className="flex items-center gap-3 bg-white p-2 rounded-1xl shadow-sm border border-slate-100">
-          <div className="h-10 w-10 rounded-xl bg-slate-900 grid place-items-center text-white">
-            <Clock size={20} />
+          <div className="flex items-center gap-2 mb-1">
+            <Badge className="bg-primary/10 text-primary border-none px-2.5 py-0.5 rounded-md font-extrabold text-[10px] uppercase tracking-wider">
+              Student Portal
+            </Badge>
+            <Badge variant="outline" className="border-slate-200 text-slate-600 font-bold text-[10px]">
+              {library?.name || 'Library Member'}
+            </Badge>
           </div>
-          <div className="pr-4">
-            <p className="text-[10px] font-bold text-slate-400 uppercase tracking-wider leading-none mb-1">Current Session</p>
-            <p className="text-sm font-black text-slate-800 leading-none">{format(new Date(), 'hh:mm a')}</p>
+          <h1 className="text-3xl font-black tracking-tight text-slate-900">Welcome, {student.name.split(' ')[0]}</h1>
+          <p className="text-slate-500 font-medium text-xs mt-0.5">
+            Seat #{student.seatNumber || student.lastSeatNumber || 'Unassigned'} • Shift: {student.slotStartTime || 'Full Day'} {student.slotEndTime ? `- ${student.slotEndTime}` : ''}
+          </p>
+        </div>
+
+        <div className="flex items-center gap-3">
+          <Button 
+            onClick={() => setShowQrModal(true)}
+            variant="outline"
+            className="rounded-xl border-slate-200 font-bold text-slate-700 hover:bg-slate-50 shadow-sm gap-2 h-10 px-4 text-xs"
+          >
+            <QrIcon className="h-4 w-4 text-primary" /> QR Pass
+          </Button>
+
+          <div className="hidden sm:flex items-center gap-3 bg-white px-4 py-2 rounded-xl shadow-sm border border-slate-200/80">
+            <div className="h-8 w-8 rounded-lg bg-slate-900 grid place-items-center text-white">
+              <Clock size={16} />
+            </div>
+            <div>
+              <p className="text-[9px] font-bold text-slate-400 uppercase tracking-wider leading-none">Session Time</p>
+              <p className="text-xs font-black text-slate-800 leading-tight mt-0.5">{format(new Date(), 'hh:mm a')}</p>
+            </div>
           </div>
         </div>
       </div>
 
-      <div className="grid gap-8 lg:grid-cols-3">
-        <div className="space-y-8 lg:col-span-1">
-          {/* Identity Card */}
-          <Card className="overflow-hidden border-none shadow-2xl bg-white group">
-            <div className="bg-slate-900 p-8 text-center text-white relative overflow-hidden">
-              <div className="absolute top-0 right-0 p-4 opacity-10 group-hover:rotate-12 transition-transform duration-700">
-                <QrIcon size={100} />
-              </div>
-              <CardTitle className="text-xl font-black tracking-tight relative z-10">Your Entry Pass</CardTitle>
-              <CardDescription className="text-slate-400 font-bold text-[10px] uppercase tracking-widest mt-1 relative z-10">Scan at the entrance</CardDescription>
-            </div>
-            <CardContent className="flex flex-col items-center justify-center p-10 bg-gradient-to-b from-slate-900 to-white">
-              <div className="rounded-[40px] bg-white p-8 shadow-2xl shadow-slate-200 ring-8 ring-slate-50/50 transform group-hover:scale-105 transition-transform duration-500">
-                <QRCode value={user.uid} size={180} />
-              </div>
-              <div className="mt-10 text-center">
-                <p className="text-[10px] font-black uppercase tracking-[0.2em] text-slate-400 mb-2">Student Identity</p>
-                <div className="flex items-center gap-3">
-                  <span className="h-2 w-2 rounded-full bg-primary animate-pulse" />
-                  <p className="text-xl font-mono font-black text-slate-900 tracking-tighter">{user.uid.slice(0, 12).toUpperCase()}</p>
-                </div>
-              </div>
-            </CardContent>
-          </Card>
+      {/* Render Module specific view based on currentTab */}
 
-          {/* Status Card */}
-          <Card className="border-none shadow-xl bg-gradient-to-br from-primary to-primary-dark text-white relative overflow-hidden">
-            <div className="absolute -bottom-8 -right-8 opacity-10">
-              <ShieldCheck size={160} />
-            </div>
-            <CardHeader className="pb-2">
-              <CardTitle className="text-[10px] font-black uppercase tracking-[0.2em] opacity-70">Membership Status</CardTitle>
-            </CardHeader>
-            <CardContent className="relative z-10">
-              <div className="flex items-center justify-between">
-                <div>
-                  <p className="text-4xl font-black tracking-tight">{student.status === 'active' ? 'ACTIVE' : 'EXPIRED'}</p>
-                  <p className="mt-1 text-xs font-bold text-white/60">Expires {format(expiryDate || new Date(), 'MMM dd, yyyy')}</p>
-                </div>
-                <div className={`grid h-14 w-14 place-items-center rounded-1xl backdrop-blur-md shadow-inner ${student.status === 'active' ? 'bg-white/20 text-white' : 'bg-red-500/20 text-red-100'}`}>
-                  {student.status === 'active' ? <CalendarCheck size={28} /> : <AlertCircle size={28} />}
-                </div>
+      {/* ========================================================================================= */}
+      {/* MODULE 1: HOME (EXECUTIVE SUMMARY DASHBOARD) */}
+      {/* ========================================================================================= */}
+      {(currentModuleTab === 'dashboard' || currentModuleTab === 'home' || currentModuleTab === 'overview') && (
+        <div className="space-y-6">
+          {/* Executive Summary Cards Grid */}
+          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+            {/* 1. Membership Status Card */}
+            <Card className="border-none shadow-md bg-gradient-to-br from-slate-900 to-slate-800 text-white relative overflow-hidden">
+              <div className="absolute -bottom-6 -right-6 opacity-10">
+                <ShieldCheck size={120} />
               </div>
-              {student.status === 'active' && (
-                <div className="mt-8">
-                  <div className="flex justify-between text-[10px] font-black uppercase tracking-widest text-white/50 mb-3">
-                    <span>Subscription Progress</span>
-                    <span>{daysRemaining} Days Left</span>
+              <CardHeader className="pb-1 pt-5 px-5">
+                <CardTitle className="text-[10px] font-black uppercase tracking-[0.2em] text-slate-400">Membership</CardTitle>
+              </CardHeader>
+              <CardContent className="px-5 pb-5 pt-0 relative z-10">
+                <div className="flex items-center justify-between">
+                  <div>
+                    <p className="text-2xl font-black tracking-tight">{isTrulyActive ? 'ACTIVE' : 'EXPIRED'}</p>
+                    <p className="text-[11px] font-medium text-slate-300 mt-0.5">
+                      Expires {expiryDate ? format(expiryDate, 'MMM dd, yyyy') : 'No Date'}
+                    </p>
                   </div>
-                  <div className="h-3 w-full rounded-full bg-white/10 overflow-hidden backdrop-blur-sm p-0.5">
-                    <div 
-                      className="h-full bg-white rounded-full transition-all duration-1000 ease-out" 
-                      style={{ width: `${Math.max(5, Math.min(100, (daysRemaining / 30) * 100))}%` }}
-                    />
+                  <div className={`grid h-10 w-10 place-items-center rounded-xl backdrop-blur-md ${isTrulyActive ? 'bg-emerald-500/20 text-emerald-300' : 'bg-red-500/20 text-red-300'}`}>
+                    {isTrulyActive ? <CalendarCheck size={20} /> : <AlertCircle size={20} />}
                   </div>
                 </div>
-              )}
-            </CardContent>
-          </Card>
-        </div>
+                {isTrulyActive && (
+                  <div className="mt-4">
+                    <div className="flex justify-between text-[9px] font-bold uppercase tracking-wider text-slate-400 mb-1">
+                      <span>Progress</span>
+                      <span>{daysRemaining} Days Left</span>
+                    </div>
+                    <div className="h-2 w-full rounded-full bg-white/10 overflow-hidden">
+                      <div 
+                        className="h-full bg-primary rounded-full transition-all duration-500" 
+                        style={{ width: `${Math.max(5, Math.min(100, (daysRemaining / 30) * 100))}%` }}
+                      />
+                    </div>
+                  </div>
+                )}
+              </CardContent>
+            </Card>
 
-        <div className="space-y-8 lg:col-span-2">
-          {/* Quick Stats Grid */}
-          <div className="grid gap-6 sm:grid-cols-2 md:grid-cols-3">
-            <Card className="border-none shadow-xl bg-white hover:shadow-2xl transition-all duration-300 group">
-              <CardContent className="p-6">
-                <div className="flex items-center justify-between mb-4">
-                  <div className="p-3 bg-emerald-50 text-emerald-600 rounded-1xl group-hover:bg-emerald-600 group-hover:text-white transition-colors">
-                    <CreditCard size={20} />
+            {/* 2. Assigned Seat Card */}
+            <Card className="border-none shadow-md bg-white hover:shadow-lg transition-all group">
+              <CardContent className="p-5">
+                <div className="flex items-center justify-between mb-2">
+                  <div className="p-2.5 bg-primary/10 text-primary rounded-xl group-hover:bg-primary group-hover:text-white transition-colors">
+                    <Armchair size={18} />
                   </div>
+                  <Badge className="bg-slate-100 text-slate-600 border-none text-[9px] font-bold">ASSIGNED</Badge>
                 </div>
-                <h3 className="text-[10px] font-black text-slate-400 uppercase tracking-widest mb-1">Last Payment</h3>
-                <p className="text-xl font-black text-slate-900">
+                <h3 className="text-[10px] font-black text-slate-400 uppercase tracking-widest">Your Seat</h3>
+                <p className="text-3xl font-black text-slate-900 tracking-tight mt-0.5">#{student.seatNumber || student.lastSeatNumber || 'N/A'}</p>
+                <p className="text-[10px] font-bold text-slate-500 mt-1 truncate">
+                  Shift: {student.slotStartTime || 'Full Day'} {student.slotEndTime ? `- ${student.slotEndTime}` : ''}
+                </p>
+              </CardContent>
+            </Card>
+
+            {/* 3. Last Payment Summary */}
+            <Card className="border-none shadow-md bg-white hover:shadow-lg transition-all group">
+              <CardContent className="p-5">
+                <div className="flex items-center justify-between mb-2">
+                  <div className="p-2.5 bg-emerald-50 text-emerald-600 rounded-xl group-hover:bg-emerald-600 group-hover:text-white transition-colors">
+                    <CreditCard size={18} />
+                  </div>
+                  <Badge className="bg-emerald-50 text-emerald-700 border-none text-[9px] font-bold">VERIFIED</Badge>
+                </div>
+                <h3 className="text-[10px] font-black text-slate-400 uppercase tracking-widest">Last Payment</h3>
+                <p className="text-xl font-black text-slate-900 mt-1">
                   {student.lastPayment ? format(student.lastPayment.toDate(), 'MMM dd, yyyy') : 'No Record'}
                 </p>
-                <p className="text-[10px] font-bold text-emerald-600 uppercase tracking-wider mt-2">Verified Transaction</p>
+                <p className="text-[10px] font-bold text-emerald-600 mt-1">
+                  {payments.length > 0 ? `Latest: ₹${payments[0].amount}` : 'All caught up'}
+                </p>
               </CardContent>
             </Card>
 
-            <Card className="border-none shadow-xl bg-white hover:shadow-2xl transition-all duration-300 group">
-              <CardContent className="p-6">
-                <div className="flex items-center justify-between mb-4">
-                  <div className="p-3 bg-primary/5 text-primary rounded-1xl group-hover:bg-primary group-hover:text-white transition-colors">
-                    <Armchair size={20} />
+            {/* 4. Today's Attendance Preview */}
+            <Card className="border-none shadow-md bg-white hover:shadow-lg transition-all group">
+              <CardContent className="p-5">
+                <div className="flex items-center justify-between mb-2">
+                  <div className="p-2.5 bg-blue-50 text-blue-600 rounded-xl group-hover:bg-blue-600 group-hover:text-white transition-colors">
+                    <History size={18} />
                   </div>
-                  <Badge className="bg-primary/10 text-primary border-none text-[10px] font-black">FIXED</Badge>
+                  <Badge className={`border-none text-[9px] font-bold ${todayAttendance ? 'bg-emerald-100 text-emerald-700' : 'bg-slate-100 text-slate-500'}`}>
+                    {todayAttendance ? (todayAttendance.status === 'active' ? 'IN LIBRARY' : 'COMPLETED') : 'NOT LOGGED'}
+                  </Badge>
                 </div>
-                <h3 className="text-[10px] font-black text-slate-400 uppercase tracking-widest mb-1">Assigned Seat</h3>
-                <p className="text-4xl font-black text-slate-900 tracking-tighter">#{student.seatNumber}</p>
-                <p className="text-[10px] font-bold text-slate-400 uppercase tracking-wider mt-2">Library Zone A</p>
-              </CardContent>
-            </Card>
-
-            <Card className="border-none shadow-xl bg-slate-900 text-white hover:shadow-2xl transition-all duration-300 group">
-              <CardContent className="p-6">
-                <div className="flex items-center justify-between mb-4">
-                  <div className="p-3 bg-white/10 text-white rounded-1xl group-hover:bg-primary group-hover:text-white transition-colors">
-                    <Building2 size={20} />
-                  </div>
-                </div>
-                <h3 className="text-[10px] font-black text-slate-400 uppercase tracking-widest mb-1">Your Library</h3>
-                <p className="text-lg font-black text-white truncate leading-tight">{library?.name || 'Loading...'}</p>
-                <p className="text-[10px] font-bold text-slate-500 truncate mt-2">{library?.address || 'Member Campus'}</p>
+                <h3 className="text-[10px] font-black text-slate-400 uppercase tracking-widest">Today's Attendance</h3>
+                <p className="text-sm font-black text-slate-800 mt-1 truncate">
+                  {todayAttendance?.loginTime 
+                    ? `In: ${format(todayAttendance.loginTime.toDate ? todayAttendance.loginTime.toDate() : new Date(todayAttendance.loginTime), 'hh:mm a')}`
+                    : 'No check-in today'}
+                </p>
+                <p className="text-[10px] font-bold text-slate-500 mt-1">
+                  {todayAttendance?.logoutTime 
+                    ? `Out: ${format(todayAttendance.logoutTime.toDate ? todayAttendance.logoutTime.toDate() : new Date(todayAttendance.logoutTime), 'hh:mm a')}`
+                    : (todayAttendance ? 'Active Session' : 'Scan QR at entrance')}
+                </p>
               </CardContent>
             </Card>
           </div>
 
-          {/* Attendance Tracker */}
-          <Card className="border-none shadow-2xl bg-white overflow-hidden">
-            <CardHeader className="bg-slate-50/50 px-8 py-6 border-b border-slate-100 flex flex-row items-center justify-between">
+          {/* Pending Bills Quick Action Banner */}
+          {pendingBills.length > 0 && (
+            <Card className="border-none shadow-md bg-orange-50 border border-orange-200">
+              <CardContent className="flex items-center justify-between p-5">
+                <div className="flex items-center gap-4">
+                  <div className="grid h-10 w-10 place-items-center rounded-xl bg-orange-100 text-orange-600">
+                    <IndianRupee size={22} />
+                  </div>
+                  <div>
+                    <h4 className="text-sm font-bold text-slate-900">Pending Dues ({pendingBills.length})</h4>
+                    <p className="text-xs text-slate-600">Total amount due: ₹{pendingBills.reduce((acc, b) => acc + b.amount, 0)}</p>
+                  </div>
+                </div>
+                <Button 
+                  onClick={() => onViewChange?.('billing')}
+                  className="bg-orange-600 hover:bg-orange-700 text-white rounded-xl font-bold text-xs px-4"
+                >
+                  Pay Dues Now <ArrowRight className="w-4 h-4 ml-1" />
+                </Button>
+              </CardContent>
+            </Card>
+          )}
+
+
+        </div>
+      )}
+
+      {/* ========================================================================================= */}
+      {/* MODULE 2: STUDENTS / MY PROFILE & LEAVE LIBRARY WORKFLOW */}
+      {/* ========================================================================================= */}
+      {(currentModuleTab === 'students' || currentModuleTab === 'profile') && (
+        <div className="space-y-6">
+          <Card className="border-none shadow-xl bg-white overflow-hidden">
+            <CardHeader className="bg-slate-50/50 px-6 py-5 border-b border-slate-100 flex flex-row items-center justify-between">
               <div>
-                <CardTitle className="text-xl font-black text-slate-800">Attendance Log</CardTitle>
-                <CardDescription className="text-xs font-bold text-slate-400 uppercase tracking-wider mt-1">Your real-time history</CardDescription>
+                <CardTitle className="text-lg font-black text-slate-900">Student Profile & Membership Details</CardTitle>
+                <CardDescription className="text-xs font-medium text-slate-500">Your registered details at {library?.name || 'Library'}</CardDescription>
               </div>
-              <div className="h-10 w-10 rounded-full bg-white border border-slate-100 grid place-items-center shadow-sm">
-                <History className="h-5 w-5 text-slate-400" />
-              </div>
+              <Badge className={`border-none font-bold text-xs uppercase ${isTrulyActive ? 'bg-emerald-100 text-emerald-800' : 'bg-red-100 text-red-800'}`}>
+                {isTrulyActive ? 'ACTIVE MEMBER' : 'EXPIRED MEMBER'}
+              </Badge>
             </CardHeader>
-            <CardContent className="p-0">
-              {/* Desktop Table */}
-              <div className="hidden md:block overflow-x-auto">
-                <Table>
-                  <TableHeader>
-                    <TableRow className="hover:bg-transparent border-slate-100">
-                      <TableHead className="px-8 text-[10px] font-black uppercase tracking-widest py-5">Date</TableHead>
-                      <TableHead className="text-[10px] font-black uppercase tracking-widest py-5">Login</TableHead>
-                      <TableHead className="text-[10px] font-black uppercase tracking-widest py-5">Logout</TableHead>
-                      <TableHead className="text-[10px] font-black uppercase tracking-widest py-5 text-right px-8">Status</TableHead>
-                    </TableRow>
-                  </TableHeader>
-                  <TableBody>
-                    {attendance.sort((a, b) => {
-                      const timeA = a.loginTime?.toDate?.()?.getTime() || (typeof a.loginTime === 'string' ? new Date(a.loginTime).getTime() : 0);
-                      const timeB = b.loginTime?.toDate?.()?.getTime() || (typeof b.loginTime === 'string' ? new Date(b.loginTime).getTime() : 0);
-                      return timeB - timeA;
-                    }).map((log) => {
-                      const loginDate = log.loginTime?.toDate?.() || (typeof log.loginTime === 'string' ? new Date(log.loginTime) : null);
-                      const logoutDate = log.logoutTime?.toDate?.() || (typeof log.logoutTime === 'string' ? new Date(log.logoutTime) : null);
-                      
-                      return (
-                        <TableRow key={log.id} className="border-slate-50 hover:bg-slate-50/50 group transition-colors">
-                          <TableCell className="px-8 py-5">
-                            <p className="font-black text-slate-800">{loginDate ? format(loginDate, 'MMM dd, yyyy') : '...'}</p>
-                            <p className="text-[10px] font-bold text-slate-400 uppercase">{loginDate ? format(loginDate, 'EEEE') : '--'}</p>
-                          </TableCell>
-                          <TableCell className="py-5">
-                            <div className="flex items-center gap-2">
-                              <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
-                              <span className="text-sm font-bold text-slate-600">{loginDate ? format(loginDate, 'hh:mm a') : '...'}</span>
-                            </div>
-                          </TableCell>
-                          <TableCell className="py-5">
-                            <div className="flex items-center gap-2">
-                              <span className={`h-1.5 w-1.5 rounded-full ${logoutDate ? 'bg-slate-300' : 'bg-primary animate-pulse'}`} />
-                              <span className={`text-sm font-bold ${logoutDate ? 'text-slate-600' : 'text-primary'}`}>{logoutDate ? format(logoutDate, 'hh:mm a') : 'Active Now'}</span>
-                            </div>
-                          </TableCell>
-                          <TableCell className="px-8 py-5 text-right">
-                            <Badge variant="outline" className={`rounded-xl px-4 py-1 text-[10px] font-black uppercase border-none transition-all ${
-                              log.status === 'active' ? 'bg-primary/10 text-primary' : 'bg-slate-100 text-slate-500'
-                            }`}>
-                              {log.status === 'active' ? 'STILL IN' : 'COMPLETED'}
-                            </Badge>
-                          </TableCell>
-                        </TableRow>
-                      );
-                    })}
-                    {attendance.length === 0 && (
-                      <TableRow>
-                        <TableCell colSpan={4} className="h-48 text-center">
-                          <div className="flex flex-col items-center justify-center">
-                            <div className="h-16 w-16 rounded-3xl bg-slate-50 flex items-center justify-center mb-4">
-                              <CalendarCheck size={32} className="text-slate-200" />
-                            </div>
-                            <p className="text-[10px] font-black text-slate-400 uppercase tracking-widest">No attendance records found</p>
-                          </div>
-                        </TableCell>
-                      </TableRow>
+            <CardContent className="p-6 space-y-6">
+              <div className="grid gap-6 sm:grid-cols-2 md:grid-cols-3">
+                <div className="p-4 rounded-xl bg-slate-50 border border-slate-100">
+                  <p className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Full Name</p>
+                  <p className="text-sm font-black text-slate-800 mt-1">{student.name}</p>
+                </div>
+                <div className="p-4 rounded-xl bg-slate-50 border border-slate-100">
+                  <p className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Phone Number</p>
+                  <p className="text-sm font-black text-slate-800 mt-1">{student.phone}</p>
+                </div>
+                <div className="p-4 rounded-xl bg-slate-50 border border-slate-100">
+                  <p className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Email Address</p>
+                  <p className="text-sm font-black text-slate-800 mt-1">{student.email || 'Not Provided'}</p>
+                </div>
+                <div className="p-4 rounded-xl bg-slate-50 border border-slate-100">
+                  <p className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Library Name</p>
+                  <p className="text-sm font-black text-slate-800 mt-1">{library?.name || 'Library'}</p>
+                </div>
+                <div className="p-4 rounded-xl bg-slate-50 border border-slate-100">
+                  <p className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Joined Date</p>
+                  <p className="text-sm font-black text-slate-800 mt-1">
+                    {student.joiningDate ? format(student.joiningDate.toDate ? student.joiningDate.toDate() : new Date(student.joiningDate), 'MMM dd, yyyy') : '--'}
+                  </p>
+                </div>
+                <div className="p-4 rounded-xl bg-slate-50 border border-slate-100">
+                  <p className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Plan Duration</p>
+                  <p className="text-sm font-black text-slate-800 mt-1 capitalize">
+                    {(student.planType === 'custom_date' || student.planDuration === 'custom_date' || String(student.planType || '').toLowerCase().includes('custom')) ? (
+                      `cust - ${(student.expiryDate || student.endDate) && toJSDate(student.expiryDate || student.endDate) ? format(toJSDate(student.expiryDate || student.endDate)!, 'dd MMM yyyy') : '--'}`
+                    ) : (
+                      student.planType || student.planDuration || 'Monthly'
                     )}
-                  </TableBody>
-                </Table>
+                  </p>
+                </div>
+                <div className="p-4 rounded-xl bg-slate-50 border border-slate-100">
+                  <p className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Daily Shift Slot</p>
+                  <p className="text-sm font-black text-slate-800 mt-1">
+                    {student.slotStartTime || 'Full Day'} {student.slotEndTime ? `- ${student.slotEndTime}` : ''}
+                  </p>
+                </div>
               </div>
 
-              {/* Mobile View */}
-              <div className="md:hidden divide-y divide-slate-100">
-                {attendance.sort((a, b) => {
-                  const timeA = a.loginTime?.toDate?.()?.getTime() || (typeof a.loginTime === 'string' ? new Date(a.loginTime).getTime() : 0);
-                  const timeB = b.loginTime?.toDate?.()?.getTime() || (typeof b.loginTime === 'string' ? new Date(b.loginTime).getTime() : 0);
-                  return timeB - timeA;
-                }).map((log) => {
-                  const loginDate = log.loginTime?.toDate?.() || (typeof log.loginTime === 'string' ? new Date(log.loginTime) : null);
-                  const logoutDate = log.logoutTime?.toDate?.() || (typeof log.logoutTime === 'string' ? new Date(log.logoutTime) : null);
-                  
-                  return (
-                    <div key={log.id} className="p-6 space-y-4">
-                      <div className="flex items-center justify-between">
-                        <div>
-                          <p className="font-black text-slate-900">{loginDate ? format(loginDate, 'MMM dd, yyyy') : '...'}</p>
-                          <p className="text-[10px] font-bold text-slate-400 uppercase tracking-widest">{loginDate ? format(loginDate, 'EEEE') : '--'}</p>
-                        </div>
-                        <Badge variant="outline" className={`rounded-lg px-3 py-1 text-[10px] font-black uppercase border-none ${
-                          log.status === 'active' ? 'bg-primary/10 text-primary' : 'bg-slate-100 text-slate-500'
-                        }`}>
-                          {log.status === 'active' ? 'In' : 'Out'}
-                        </Badge>
-                      </div>
-                      <div className="grid grid-cols-2 gap-4">
-                        <div className="p-3 rounded-1xl bg-slate-50 border border-slate-100">
-                          <p className="text-[10px] font-black text-slate-400 uppercase tracking-widest mb-1">Login</p>
-                          <p className="text-sm font-bold text-slate-700">{loginDate ? format(loginDate, 'hh:mm a') : '...'}</p>
-                        </div>
-                        <div className="p-3 rounded-1xl bg-slate-50 border border-slate-100">
-                          <p className="text-[10px] font-black text-slate-400 uppercase tracking-widest mb-1">Logout</p>
-                          <p className={`text-sm font-bold ${logoutDate ? 'text-slate-700' : 'text-primary'}`}>
-                            {logoutDate ? format(logoutDate, 'hh:mm a') : 'Active'}
-                          </p>
-                        </div>
+              {/* Leave Library Workflow Container */}
+              <div className="mt-8 pt-6 border-t border-slate-100 space-y-4">
+                <div className="flex items-center gap-3">
+                  <div className="p-2 bg-amber-100 text-amber-700 rounded-xl">
+                    <LogOut className="h-5 w-5" />
+                  </div>
+                  <div>
+                    <h4 className="text-sm font-black text-slate-900">Leave Library & Switch Library Options</h4>
+                    <p className="text-xs text-slate-500">Manage your membership status with {library?.name}</p>
+                  </div>
+                </div>
+
+                {/* Eligibility status alert */}
+                {isLeaveLibraryEligible ? (
+                  <div className="p-4 bg-amber-50 rounded-2xl border border-amber-200 space-y-3">
+                    <div className="flex items-start gap-3">
+                      <AlertTriangle className="h-5 w-5 text-amber-600 shrink-0 mt-0.5" />
+                      <div>
+                        <p className="text-xs font-bold text-amber-900">Leave Library Option Available</p>
+                        <p className="text-xs text-amber-700 mt-0.5">
+                          Your subscription expired {daysExpired} days ago (more than 2 days). You have no pending dues and are eligible to leave this library permanently and join a new library with your account.
+                        </p>
                       </div>
                     </div>
-                  );
-                })}
-                {attendance.length === 0 && (
-                  <div className="p-12 text-center">
-                    <p className="text-[10px] font-black text-slate-400 uppercase tracking-widest">No records found</p>
+                    <Button 
+                      onClick={() => setIsLeaveModalOpen(true)}
+                      className="bg-amber-600 hover:bg-amber-700 text-white rounded-xl font-bold text-xs px-5 h-10 shadow-md"
+                    >
+                      Leave Library Permanently
+                    </Button>
+                  </div>
+                ) : (
+                  <div className="p-4 bg-slate-50 rounded-2xl border border-slate-200 text-xs space-y-2">
+                    <div className="flex items-center gap-2 text-slate-700 font-bold">
+                      <Info className="h-4 w-4 text-slate-500" /> Leave Library Rules:
+                    </div>
+                    <ul className="list-disc pl-5 text-slate-500 space-y-1">
+                      <li>Option becomes active <strong>2 days after subscription expiry</strong>.</li>
+                      <li>Current status: {isSubscriptionExpired ? `Subscription expired ${daysExpired} day(s) ago` : 'Active subscription'}.</li>
+                      <li>Pending dues: {pendingBills.length > 0 ? `${pendingBills.length} pending bill(s) must be paid first.` : 'None.'}</li>
+                      {!isSubscriptionExpired && <li>Once your subscription expires and 2 days pass, you can leave permanently to join another library.</li>}
+                      {isSubscriptionExpired && daysExpired < 2 && <li>Will be unlocked in {2 - daysExpired} day(s).</li>}
+                    </ul>
                   </div>
                 )}
               </div>
             </CardContent>
           </Card>
+        </div>
+      )}
 
-          {verifyingBills.length > 0 && (
-            <div className="space-y-4">
-              {verifyingBills.map(bill => (
-                <Card key={bill.id} className="border-none shadow-xl bg-blue-50 border border-blue-100 overflow-hidden">
-                  <div className="bg-blue-500 h-1 w-full" />
-                  <CardContent className="flex items-center gap-6 p-8">
-                    <div className="grid h-14 w-14 place-items-center rounded-1xl bg-blue-100 text-blue-600 shadow-sm border border-blue-200">
-                      <ShieldCheck size={28} />
-                    </div>
-                    <div className="flex-1">
-                      <h3 className="text-lg font-bold text-slate-900">Waiting for Verification</h3>
-                      <p className="text-sm font-medium text-slate-600">
-                        Amount: ₹{bill.amount} <br />
-                        Reference ID: <span className="font-mono text-xs font-bold text-slate-700 bg-slate-100 px-1 py-0.5 rounded">{bill.id.substring(0, 8)}</span> <br />
-                        Transaction ID: {bill.transactionId || '--'}
-                      </p>
-                    </div>
-                    <Badge className="bg-blue-500/10 text-blue-600 border-none px-4 py-2 rounded-xl font-bold uppercase tracking-wider">
-                      Pending Admin Review
-                    </Badge>
-                  </CardContent>
-                </Card>
-              ))}
-            </div>
-          )}
+      {/* ========================================================================================= */}
+      {/* MODULE 3: SEATS & RE-ALLOTMENT */}
+      {/* ========================================================================================= */}
+      {currentModuleTab === 'seats' && (
+        <div className="space-y-6">
+          <Card className="border-none shadow-xl bg-white overflow-hidden">
+            <CardHeader className="bg-slate-50/50 px-6 py-5 border-b border-slate-100 flex flex-row items-center justify-between">
+              <div>
+                <CardTitle className="text-lg font-black text-slate-900">Seat Allocation & Memory</CardTitle>
+                <CardDescription className="text-xs font-medium text-slate-500">Your allotted seat and renewal re-allotment rule</CardDescription>
+              </div>
+              <Badge className="bg-primary/10 text-primary border-none font-bold text-xs">
+                FIXED SEAT #{student.seatNumber || student.lastSeatNumber || 'N/A'}
+              </Badge>
+            </CardHeader>
+            <CardContent className="p-6 space-y-6">
+              <div className="grid gap-6 md:grid-cols-2">
+                <div className="p-6 rounded-2xl bg-gradient-to-br from-slate-900 to-slate-800 text-white space-y-4">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[10px] font-bold uppercase tracking-widest text-slate-400">Assigned Seat</span>
+                    <Armchair className="text-primary h-6 w-6" />
+                  </div>
+                  <div>
+                    <h3 className="text-4xl font-black tracking-tight">Seat #{student.seatNumber || student.lastSeatNumber || 'N/A'}</h3>
+                    <p className="text-xs text-slate-400 mt-1">Zone A • Main Reading Hall</p>
+                  </div>
+                  <div className="pt-4 border-t border-slate-800 text-xs space-y-1">
+                    <p className="text-slate-300"><strong>Daily Slot:</strong> {student.slotStartTime || 'Full Day'} {student.slotEndTime ? `- ${student.slotEndTime}` : ''}</p>
+                    <p className="text-slate-400"><strong>Status:</strong> {isTrulyActive ? 'Seat Occupied & Active' : 'Seat Vacant / Saved for Re-allotment'}</p>
+                  </div>
+                </div>
 
-          {pendingBills.length > 0 ? (
-            <div className="space-y-4">
-              {pendingBills.map(bill => (
-                <Card key={bill.id} className="border-none shadow-xl bg-orange-50 border border-orange-100 overflow-hidden">
-                  <div className="bg-orange-500 h-1 w-full" />
-                  <CardContent className="flex items-center gap-6 p-8">
-                    <div className="grid h-14 w-14 place-items-center rounded-1xl bg-orange-100 text-orange-600 shadow-sm border border-orange-200">
-                      <IndianRupee size={28} />
-                    </div>
-                    <div className="flex-1">
-                      <div className="flex items-center gap-2">
-                        <h3 className="text-lg font-bold text-slate-900">{bill.status === 'rejected' ? 'Payment Rejected' : 'Pending Bill'}</h3>
-                        {bill.status === 'rejected' && <Badge className="bg-red-500 text-white border-none">Action Required</Badge>}
-                      </div>
-                      <p className="text-sm font-medium text-slate-600">
-                        Amount Due: ₹{bill.amount} <br />
-                        Reference ID: <span className="font-mono text-xs font-bold text-slate-700 bg-slate-100 px-1 py-0.5 rounded">{bill.id.substring(0, 8)}</span> <br />
-                        {bill.status === 'rejected' ? (
-                          <div className="mt-1 space-y-1">
-                            <span className="text-red-500 font-bold block">Payment Rejected</span>
-                            {bill.rejectionReason && (
-                              <p className="text-xs font-medium text-red-600 bg-red-50 p-2 rounded-lg border border-red-100">
-                                <span className="font-bold">Reason:</span> {bill.rejectionReason}
-                              </p>
-                            )}
-                            <p className="text-[10px] text-slate-500 italic">Please re-verify your transaction or pay again.</p>
+                <div className="p-6 rounded-2xl bg-slate-50 border border-slate-200 space-y-4">
+                  <h4 className="text-sm font-black text-slate-900 flex items-center gap-2">
+                    <RefreshCw className="h-4 w-4 text-primary" /> Seat Re-allotment Policy
+                  </h4>
+                  <div className="text-xs text-slate-600 space-y-2 leading-relaxed">
+                    <p>
+                      • If your subscription expires, your seat automatically becomes vacant for public bookings.
+                    </p>
+                    <p>
+                      • When you pay for plan renewal, your seat (<strong>#{student.seatNumber || student.lastSeatNumber || 'N/A'}</strong>) will automatically be re-allotted to you if available.
+                    </p>
+                    <p>
+                      • The system retains memory of your previously selected seat to ensure seamless continuous seating.
+                    </p>
+                  </div>
+
+                  {!isTrulyActive && (
+                    <Button 
+                      onClick={() => onViewChange?.('billing')}
+                      className="w-full bg-primary hover:bg-primary/90 text-white font-bold rounded-xl text-xs h-10 mt-2"
+                    >
+                      Renew Subscription to Re-allot Seat
+                    </Button>
+                  )}
+                </div>
+              </div>
+            </CardContent>
+          </Card>
+        </div>
+      )}
+
+      {/* ========================================================================================= */}
+      {/* MODULE 4: BILLING & PAGINATED PAYMENT HISTORY */}
+      {/* ========================================================================================= */}
+      {currentModuleTab === 'billing' && (
+        <div className="space-y-6">
+          {/* Pending Bills */}
+          {pendingBills.length > 0 && (
+            <div className="space-y-3">
+              <h3 className="text-xs font-black uppercase tracking-wider text-orange-600">Pending Bills ({pendingBills.length})</h3>
+              <div className="grid gap-4">
+                {pendingBills.map(bill => (
+                  <Card key={bill.id} className="border-none shadow-md bg-orange-50/50 border border-orange-200 overflow-hidden">
+                    <CardContent className="flex flex-col sm:flex-row sm:items-center justify-between p-6 gap-4">
+                      <div className="flex items-center gap-4">
+                        <div className="grid h-12 w-12 place-items-center rounded-xl bg-orange-100 text-orange-600 shrink-0">
+                          <IndianRupee size={24} />
+                        </div>
+                        <div>
+                          <div className="flex items-center gap-2">
+                            <h4 className="font-bold text-slate-900 text-base">₹{bill.amount}</h4>
+                            <Badge className="bg-orange-500 text-white border-none text-[10px]">Action Required</Badge>
                           </div>
-                        ) : (
-                          `Date Generated: ${bill.createdAt ? format(bill.createdAt.toDate(), 'MMM dd, yyyy') : '...'}`
-                        )}
-                      </p>
-                    </div>
-                    
-                    <Dialog open={payingBill?.id === bill.id} onOpenChange={(open) => { if(!open) { setPayingBill(null); setPaymentMethod(null); } }}>
-                      <DialogTrigger render={
-                         <Button onClick={() => setPayingBill(bill)} className={`rounded-xl px-6 font-bold shadow-md ${bill.status === 'rejected' ? 'bg-red-500 hover:bg-red-600' : 'bg-orange-500 hover:bg-orange-600'} text-white`}>
-                           {bill.status === 'rejected' ? 'Pay / Re-verify' : 'Pay Now'}
-                         </Button>
-                       } />
-                       <DialogContent className="sm:max-w-md rounded-3xl p-0 overflow-hidden">
-                         <div className="max-h-[85vh] overflow-y-auto p-6">
-                          <DialogHeader className="text-center pb-4">
-                            <DialogTitle className="text-2xl font-bold">{payingBill?.status === 'rejected' ? 'Retry Payment' : 'Select Payment Method'}</DialogTitle>
-                            <DialogDescription>
-                              {payingBill?.status === 'rejected' ? 
-                                (
-                                  <div className="space-y-2">
-                                    <p className="text-red-500 font-bold uppercase text-[10px] tracking-widest">Action Required</p>
-                                    <p>Your previous proof was rejected. Please re-submit correctly.</p>
-                                    {payingBill.rejectionReason && (
-                                      <p className="text-xs p-2 bg-red-50 text-red-700 rounded-lg border border-red-100 italic">
-                                        Admin Reason: "{payingBill.rejectionReason}"
-                                      </p>
-                                    )}
-                                  </div>
-                                ) : 
-                                `Choose how you would like to pay ₹${payingBill?.amount}`
-                              }
-                            </DialogDescription>
-                            {payingBill?.status === 'rejected' && (
-                              <div className="mt-4 p-4 bg-red-50 rounded-1xl border border-red-100 text-left">
-                                <p className="text-xs font-bold text-red-700 uppercase tracking-wider mb-2">Options Available:</p>
-                                <ul className="text-xs text-red-600 space-y-1 list-disc pl-4 font-medium">
-                                  <li>Re-submit Transaction ID / Screenshot</li>
-                                  <li>Contact admin for manual walk-in verification</li>
-                                  <li>Retry payment via Online / UPI</li>
-                                </ul>
-                              </div>
-                            )}
+                          <p className="text-xs text-slate-600 mt-0.5">
+                            Ref: <span className="font-mono">{bill.id.substring(0, 8)}</span> • {bill.createdAt ? format(bill.createdAt.toDate ? bill.createdAt.toDate() : new Date(bill.createdAt), 'MMM dd, yyyy') : ''}
+                          </p>
+                          {bill.rejectionReason && (
+                            <p className="text-xs text-red-600 font-medium mt-1">Rejection reason: "{bill.rejectionReason}"</p>
+                          )}
+                        </div>
+                      </div>
+
+                      <Dialog open={payingBill?.id === bill.id} onOpenChange={(open) => { if(!open) { setPayingBill(null); setPaymentMethod(null); } }}>
+                        <DialogTrigger render={
+                          <Button onClick={() => setPayingBill(bill)} className="bg-orange-600 hover:bg-orange-700 text-white font-bold rounded-xl text-xs px-5 h-10 shadow-md">
+                            Pay / Submit Proof
+                          </Button>
+                        } />
+                        <DialogContent className="sm:max-w-md rounded-3xl p-6">
+                          <DialogHeader>
+                            <DialogTitle className="text-xl font-bold">Pay ₹{bill.amount}</DialogTitle>
+                            <DialogDescription className="text-xs">Choose payment method to complete bill payment</DialogDescription>
                           </DialogHeader>
 
                           {!paymentMethod ? (
-                           <div className="grid gap-4 p-4">
-                             {/* Manual UPI selection */}
-                             {library?.paymentMode !== 'automatic' && (
+                            <div className="grid gap-3 pt-4">
+                              {library?.paymentMode !== 'automatic' && (
                                 <Button 
                                   variant="outline"
                                   onClick={() => setPaymentMethod('manual')}
-                                  className="h-auto p-6 rounded-1xl flex flex-col items-center gap-2 border-2 hover:border-primary hover:bg-primary/5 transition-all w-full"
+                                  className="h-auto p-4 rounded-xl flex items-center gap-3 border-2 hover:border-primary hover:bg-primary/5 transition-all text-left w-full"
                                 >
-                                  <QrIcon className="h-8 w-8 text-primary" />
-                                  <div className="text-center">
-                                    <div className="font-bold text-slate-800">Scanner / UPI ID</div>
-                                    <div className="text-[10px] text-slate-500 uppercase tracking-wider font-bold">Manual Confirmation</div>
+                                  <QrIcon className="h-6 w-6 text-primary shrink-0" />
+                                  <div>
+                                    <div className="font-bold text-sm text-slate-900">Manual UPI / QR Scanner</div>
+                                    <div className="text-[10px] text-slate-500">Pay via UPI App and submit transaction ID</div>
                                   </div>
                                 </Button>
-                             )}
+                              )}
 
-                             {/* Automatic Razorpay selection: Show if keys are set OR mode is automatic/both */}
-                             {(library?.razorpayKeyId || library?.paymentMode === 'automatic' || library?.paymentMode === 'both') && (
+                              {(library?.razorpayKeyId || library?.paymentMode === 'automatic' || library?.paymentMode === 'both') && (
                                 <Button 
                                   variant="outline"
-                                  onClick={() => {
-                                    if (!library?.razorpayKeyId) {
-                                      toast.error('Automatic payment keys not configured by admin');
-                                      return;
-                                    }
-                                    if (typeof (window as any).Razorpay === 'undefined') {
-                                      toast.error('Razorpay SDK still loading... Please wait.');
-                                      return;
-                                    }
-                                    handleRazorpayPayment();
-                                  }}
-                                  className="h-auto p-6 rounded-1xl flex flex-col items-center gap-2 border-2 border-primary/20 hover:border-primary hover:bg-primary/5 transition-all text-primary w-full"
+                                  onClick={() => handleRazorpayPayment()}
+                                  className="h-auto p-4 rounded-xl flex items-center gap-3 border-2 border-primary/20 hover:border-primary hover:bg-primary/5 transition-all text-left w-full text-primary"
                                 >
-                                  <ShieldCheck className="h-8 w-8 text-primary" />
-                                  <div className="text-center">
-                                    <div className="font-bold">Pay Online (Razorpay)</div>
-                                    <div className="text-[10px] uppercase tracking-wider font-bold">Instant Confirmation</div>
+                                  <ShieldCheck className="h-6 w-6 text-primary shrink-0" />
+                                  <div>
+                                    <div className="font-bold text-sm">Pay Online (Razorpay)</div>
+                                    <div className="text-[10px] opacity-80">Instant automatic payment verification</div>
                                   </div>
                                 </Button>
-                             )}
-                           </div>
-                         ) : (
-                           paymentMethod === 'manual' ? (
-                           <>
-                             <div className="flex flex-col items-center justify-center p-6 space-y-6">
-                               <div className="w-full space-y-4">
-                                 {library?.upiId ? (
-                                   <>
-                                     <Button 
-                                       onClick={() => {
-                                         const cleanName = (library.paymentAccountName || library.name).replace(/[^a-zA-Z0-9 ]/g, '').trim();
-                                         const upiLink = `upi://pay?pa=${library.upiId}&pn=${encodeURIComponent(cleanName)}&am=${payingBill?.amount || bill.amount}&cu=INR`;
-                                         window.location.href = upiLink;
-                                         toast.info('Opening UPI app...');
-                                       }}
-                                       className="w-full flex items-center justify-center gap-3 p-4 bg-primary hover:bg-primary/90 text-white rounded-1xl font-bold transition-all shadow-lg shadow-primary/20 group h-auto py-4"
-                                     >
-                                       <ExternalLink className="w-5 h-5 group-hover:scale-110 transition-transform" />
-                                       Pay Now (Open UPI App)
-                                     </Button>
-
-                                     <div className="relative py-2">
-                                       <div className="absolute inset-0 flex items-center"><span className="w-full border-t border-slate-100" /></div>
-                                       <div className="relative flex justify-center text-xs uppercase"><span className="bg-white px-4 text-slate-400 font-bold tracking-widest">or scan QR</span></div>
-                                     </div>
-
-                                     <div className="flex justify-center">
-                                       <div className="bg-white p-4 rounded-3xl shadow-xl ring-8 ring-slate-50 border border-slate-100">
-                                         <QRCode 
-                                           value={`upi://pay?pa=${library.upiId}&pn=${encodeURIComponent((library.paymentAccountName || library.name).replace(/[^a-zA-Z0-9 ]/g, '').trim())}&am=${payingBill?.amount || bill.amount}&cu=INR`} 
-                                           size={180} 
-                                         />
-                                       </div>
-                                     </div>
-
-                                     <div className="w-full bg-slate-50 p-4 rounded-1xl border border-slate-100 flex items-center justify-between group">
-                                       <div className="overflow-hidden">
-                                         <p className="text-[10px] font-bold uppercase text-slate-400 tracking-wider">UPI ID</p>
-                                         <p className="font-mono text-sm font-bold text-slate-600 truncate">{library.upiId}</p>
-                                       </div>
-                                       <Button 
-                                         variant="ghost" 
-                                         size="icon" 
-                                         className="rounded-xl hover:bg-white hover:shadow-sm h-8 w-8"
-                                         onClick={async () => {
-                                           try {
-                                             const success = await copyToClipboard(library.upiId || "");
-                                             if (success) toast.success('UPI ID copied to clipboard');
-                                           } catch (err) {
-                                             console.error("Copy error:", err);
-                                           }
-                                         }}
-                                       >
-                                         <Copy className="w-4 h-4 text-slate-400" />
-                                       </Button>
-                                     </div>
-                                   </>
-                                 ) : (
-                                   <div className="bg-slate-50 p-4 rounded-1xl border border-slate-100 text-center">
-                                     <p className="text-xs font-medium text-slate-600">Please pay ₹{payingBill?.amount || bill.amount} manually and submit the transaction reference details below for verification.</p>
-                                   </div>
-                                 )}
-                               </div>
-                               <Button variant="link" size="sm" onClick={() => setPaymentMethod(null)} className="text-slate-400 text-[10px] uppercase font-bold">← Back to methods</Button>
-                               
-                                 <div className="w-full space-y-4 px-2 pt-4">
-                                   <div className="space-y-2">
-                                     <Label htmlFor="transactionId" className="text-sm font-bold text-slate-700">Transaction ID / UTR Number</Label>
-                                     <Input 
-                                       id="transactionId"
-                                       placeholder="e.g. 123456789012"
-                                       value={transactionId}
-                                       onChange={(e) => setTransactionId(e.target.value)}
-                                       className="rounded-xl border-slate-200"
-                                     />
-                                   </div>
-                                   <div className="space-y-2">
-                                     <Label htmlFor="screenshot" className="text-sm font-bold text-slate-700">Payment Screenshot (Optional if ID provided)</Label>
-                                     <Input 
-                                       id="screenshot"
-                                       type="file"
-                                       accept="image/*"
-                                       onChange={(e) => {
-                                         const file = e.target.files?.[0];
-                                         if (file) {
-                                           const reader = new FileReader();
-                                           reader.onloadend = () => {
-                                             const img = new Image();
-                                             img.onload = () => {
-                                                const canvas = document.createElement('canvas');
-                                                const MAX_WIDTH = 800;
-                                                const MAX_HEIGHT = 800;
-                                                let width = img.width;
-                                                let height = img.height;
-
-                                                if (width > height) {
-                                                  if (width > MAX_WIDTH) {
-                                                    height *= MAX_WIDTH / width;
-                                                    width = MAX_WIDTH;
-                                                  }
-                                                } else {
-                                                  if (height > MAX_HEIGHT) {
-                                                    width *= MAX_HEIGHT / height;
-                                                    height = MAX_HEIGHT;
-                                                  }
-                                                }
-                                                canvas.width = width;
-                                                canvas.height = height;
-                                                const ctx = canvas.getContext('2d');
-                                                if (ctx) {
-                                                  ctx.drawImage(img, 0, 0, width, height);
-                                                  setScreenshot(canvas.toDataURL('image/jpeg', 0.6));
-                                                }
-                                             };
-                                             img.src = reader.result as string;
-                                           };
-                                           reader.readAsDataURL(file);
-                                         }
-                                       }}
-                                       className="rounded-xl border-slate-200 cursor-pointer"
-                                     />
-                                     {screenshot && (
-                                       <p className="text-[10px] text-success font-bold mt-1">Image selected successfully!</p>
-                                     )}
-                                   </div>
-                                 </div>
-                               </div>
-
-                             <DialogFooter className="bg-slate-50 rounded-b-3xl -mx-6 -mb-6 p-6 mt-2 flex-col sm:flex-col gap-3">
-                                 <p className="text-center text-[11px] text-slate-500 font-medium leading-relaxed">
-                                   Once you provide the transaction details, the admin will verify and mark your payment as completed.
-                                 </p>
-                                 <Button 
-                                   onClick={handleSubmitManualPayment} 
-                                   disabled={isPaymentSimulating}
-                                   className="w-full rounded-1xl h-14 font-extrabold text-base shadow-xl bg-slate-900 hover:bg-slate-800 text-white"
-                                 >
-                                   {isPaymentSimulating ? (
-                                     <span className="flex items-center gap-2">Submitting...</span>
-                                   ) : (
-                                     <span className="flex items-center gap-2"><CheckCircle2 className="w-5 h-5 text-success" /> Confirm and Submit</span>
-                                   )}
-                                 </Button>
-                             </DialogFooter>
-                           </>
-                           ) : (
-                            <div className="flex flex-col items-center p-10 gap-4">
-                              <AlertCircle className="w-12 h-12 text-orange-500" />
-                              <p className="text-center font-medium text-slate-600">Online payments are currently disabled. Please contact the library administrator to pay your dues directly at the desk.</p>
-                              <Button variant="link" size="sm" onClick={() => setPaymentMethod(null)}>Back</Button>
+                              )}
                             </div>
-                           )
-                         )}
-                       </div>
-                      </DialogContent>
-                    </Dialog>
-                  </CardContent>
-                </Card>
-              ))}
-            </div>
-          ) : (
-            <Card className="border-none shadow-xl bg-success/5 border 2 border-success/10">
-              <CardContent className="flex items-center gap-6 p-8">
-                <div className="grid h-14 w-14 place-items-center rounded-1xl bg-success text-white shadow-lg">
-                  <CheckCircle2 size={28} />
-                </div>
-                <div className="flex-1">
-                  <h3 className="text-lg font-bold text-slate-900">All caught up!</h3>
-                  <p className="text-sm font-medium text-slate-600">You have no pending bills. Your next renewal is on {student.expiryDate ? format(student.expiryDate.toDate(), 'MMM dd') : '...'}.</p>
-                </div>
-              </CardContent>
-            </Card>
-          )}
-        </div>
+                          ) : (
+                            <div className="space-y-4 pt-2">
+                              {library?.upiId ? (
+                                <div className="space-y-3 text-center bg-slate-50 p-4 rounded-2xl border border-slate-200">
+                                  <p className="text-xs font-bold text-slate-700">Scan QR or Pay to UPI ID</p>
+                                  <div className="flex justify-center p-2 bg-white rounded-xl shadow-inner w-fit mx-auto">
+                                    <QRCode 
+                                      value={`upi://pay?pa=${library.upiId}&pn=${encodeURIComponent(library.name)}&am=${bill.amount}&cu=INR`} 
+                                      size={140} 
+                                    />
+                                  </div>
+                                  <div className="flex items-center justify-between bg-white px-3 py-1.5 rounded-lg border text-xs">
+                                    <span className="font-mono text-slate-700">{library.upiId}</span>
+                                    <Button size="icon" variant="ghost" className="h-6 w-6" onClick={() => { copyToClipboard(library.upiId || ''); toast.success('UPI ID copied'); }}>
+                                      <Copy className="h-3 w-3" />
+                                    </Button>
+                                  </div>
+                                </div>
+                              ) : null}
 
-        <div className="lg:col-span-3">
-          <Card className="border-none shadow-xl rounded-3xl overflow-hidden">
-            <CardHeader className="bg-slate-50/50 border-b border-slate-100">
-              <div className="flex items-center gap-3">
-                <div className="p-2 bg-indigo-500/10 rounded-xl">
-                  <CalendarCheck className="h-5 w-5 text-indigo-500" />
-                </div>
-                <div>
-                  <CardTitle className="text-lg">Payment History</CardTitle>
-                  <CardDescription>Records of your previous transactions</CardDescription>
-                </div>
+                              <div className="space-y-2">
+                                <Label htmlFor="txId" className="text-xs font-bold text-slate-700">Transaction ID / UTR Number</Label>
+                                <Input 
+                                  id="txId"
+                                  placeholder="e.g. 123456789012"
+                                  value={transactionId}
+                                  onChange={(e) => setTransactionId(e.target.value)}
+                                  className="rounded-xl border-slate-200 text-xs"
+                                />
+                              </div>
+
+                              <DialogFooter className="pt-2 flex flex-row justify-between gap-2">
+                                <Button variant="outline" size="sm" onClick={() => setPaymentMethod(null)} className="rounded-xl text-xs">
+                                  Back
+                                </Button>
+                                <Button onClick={handleSubmitManualPayment} disabled={isPaymentSimulating} className="bg-slate-900 text-white rounded-xl text-xs font-bold px-4">
+                                  {isPaymentSimulating ? 'Submitting...' : 'Submit Proof'}
+                                </Button>
+                              </DialogFooter>
+                            </div>
+                          )}
+                        </DialogContent>
+                      </Dialog>
+                    </CardContent>
+                  </Card>
+                ))}
               </div>
+            </div>
+          )}
+
+          {verifyingBills.length > 0 && (
+            <div className="p-4 bg-blue-50 rounded-2xl border border-blue-200 text-xs text-blue-900 font-medium">
+              You have {verifyingBills.length} payment(s) currently under verification by the admin.
+            </div>
+          )}
+
+          {/* Paginated Payment History */}
+          <Card className="border-none shadow-xl bg-white overflow-hidden">
+            <CardHeader className="bg-slate-50/50 px-5 sm:px-6 py-4 sm:py-5 border-b border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <div>
+                <CardTitle className="text-base sm:text-lg font-black text-slate-900">Payment History</CardTitle>
+                <CardDescription className="text-xs font-medium text-slate-500">
+                  Showing {payments.length === 0 ? '0' : `${(safePaymentPage - 1) * PAGE_SIZE + 1} - ${Math.min(safePaymentPage * PAGE_SIZE, payments.length)}`} of {payments.length} records
+                </CardDescription>
+              </div>
+
+              {totalPaymentPages > 1 && (
+                <div className="flex items-center gap-2">
+                  <span className="text-xs text-slate-500 font-bold">
+                    Page {safePaymentPage} of {totalPaymentPages}
+                  </span>
+                </div>
+              )}
             </CardHeader>
-            <CardContent className="p-0 sm:p-6">
-              <div className="hidden lg:block overflow-x-auto">
+            <CardContent className="p-4 sm:p-0">
+              {/* Mobile Card View (Visible on mobile screens) */}
+              <div className="block sm:hidden space-y-3">
+                {paginatedPayments.length > 0 ? (
+                  paginatedPayments.map((p) => (
+                    <div key={p.id} className="p-4 rounded-2xl border border-slate-200/80 bg-slate-50/50 space-y-2.5 shadow-sm">
+                      <div className="flex items-center justify-between">
+                        <div className="flex items-center gap-2">
+                          <span className="text-xs font-bold text-slate-800">
+                            {p.createdAt ? format(p.createdAt.toDate ? p.createdAt.toDate() : new Date(p.createdAt), 'MMM dd, yyyy') : '--'}
+                          </span>
+                          <Badge className={`border-none text-[9px] font-bold uppercase ${p.status === 'paid' ? 'bg-emerald-100 text-emerald-800' : p.status === 'verifying' ? 'bg-blue-100 text-blue-800' : 'bg-orange-100 text-orange-800'}`}>
+                            {p.status}
+                          </Badge>
+                        </div>
+                        <span className="text-sm font-black text-slate-900">₹{p.amount}</span>
+                      </div>
+
+                      <div className="flex items-center justify-between pt-2 border-t border-slate-200/60 text-xs">
+                        <div className="flex items-center gap-1.5 text-slate-600">
+                          <span className="text-[10px] uppercase font-bold text-slate-400">Method:</span>
+                          <span className="font-semibold capitalize text-slate-700">{p.method || 'Cash'}</span>
+                        </div>
+                        <div className="flex items-center gap-1.5">
+                          <span className="text-[10px] uppercase font-bold text-slate-400">Ref ID:</span>
+                          <span className="font-mono text-[11px] text-slate-600">{p.billId?.substring(0, 8) || p.id.substring(0, 8)}</span>
+                        </div>
+                      </div>
+                    </div>
+                  ))
+                ) : (
+                  <div className="text-center py-8 text-xs text-slate-400 font-medium">
+                    No payment records found.
+                  </div>
+                )}
+              </div>
+
+              {/* Desktop Table View (Hidden on mobile) */}
+              <div className="hidden sm:block overflow-x-auto">
                 <Table>
                   <TableHeader>
-                    <TableRow className="hover:bg-transparent border-slate-100">
-                      <TableHead className="font-bold text-slate-500 uppercase text-[10px] tracking-wider pl-6">Date</TableHead>
-                      <TableHead className="font-bold text-slate-500 uppercase text-[10px] tracking-wider">Amount</TableHead>
-                      <TableHead className="font-bold text-slate-500 uppercase text-[10px] tracking-wider">Method</TableHead>
-                      <TableHead className="font-bold text-slate-500 uppercase text-[10px] tracking-wider">Status</TableHead>
-                      <TableHead className="font-bold text-slate-500 uppercase text-[10px] tracking-wider pr-6">Ref ID</TableHead>
+                    <TableRow className="bg-slate-50/50">
+                      <TableHead className="px-6 text-[10px] font-black uppercase tracking-wider">Date</TableHead>
+                      <TableHead className="text-[10px] font-black uppercase tracking-wider">Amount</TableHead>
+                      <TableHead className="text-[10px] font-black uppercase tracking-wider">Method</TableHead>
+                      <TableHead className="text-[10px] font-black uppercase tracking-wider">Status</TableHead>
+                      <TableHead className="px-6 text-right text-[10px] font-black uppercase tracking-wider">Ref ID</TableHead>
                     </TableRow>
                   </TableHeader>
                   <TableBody>
-                    {payments.sort((a, b) => (b.createdAt?.toMillis() || 0) - (a.createdAt?.toMillis() || 0)).map((payment) => (
-                      <TableRow key={payment.id} className="hover:bg-slate-50/50 transition-colors border-slate-50">
-                        <TableCell className="font-medium text-slate-600 pl-6">
-                          {payment.createdAt ? format(payment.createdAt.toDate(), 'MMM dd, yyyy') : '--'}
+                    {paginatedPayments.map((p) => (
+                      <TableRow key={p.id} className="border-slate-100">
+                        <TableCell className="px-6 py-4 text-xs font-bold text-slate-800">
+                          {p.createdAt ? format(p.createdAt.toDate ? p.createdAt.toDate() : new Date(p.createdAt), 'MMM dd, yyyy') : '--'}
                         </TableCell>
-                        <TableCell className="font-bold text-slate-900">₹{payment.amount}</TableCell>
+                        <TableCell className="text-xs font-black text-slate-900">₹{p.amount}</TableCell>
+                        <TableCell className="text-xs font-medium capitalize">{p.method}</TableCell>
                         <TableCell>
-                          <Badge variant="outline" className="rounded-lg text-[10px] uppercase border-slate-200">
-                            {payment.method}
+                          <Badge className={`border-none text-[9px] font-bold uppercase ${p.status === 'paid' ? 'bg-emerald-100 text-emerald-800' : p.status === 'verifying' ? 'bg-blue-100 text-blue-800' : 'bg-orange-100 text-orange-800'}`}>
+                            {p.status}
                           </Badge>
                         </TableCell>
-                        <TableCell>
-                          <Badge className={`border-none text-[10px] uppercase font-bold ${
-                            payment.status === 'paid' ? 'bg-success/10 text-success' : 
-                            payment.status === 'verifying' ? 'bg-blue-500/10 text-blue-600' : 
-                            'bg-orange-500/10 text-orange-600'
-                          }`}>
-                            {payment.status === 'verifying' ? 'Waiting for Verification' : payment.status}
-                          </Badge>
-                        </TableCell>
-                        <TableCell className="text-slate-400 font-mono text-[10px] pr-6">
-                          {payment.billId?.substring(0, 8) || payment.id.substring(0, 8)}
+                        <TableCell className="px-6 py-4 text-right font-mono text-[10px] text-slate-500">
+                          {p.billId?.substring(0, 8) || p.id.substring(0, 8)}
                         </TableCell>
                       </TableRow>
                     ))}
+
                     {payments.length === 0 && (
                       <TableRow>
-                        <TableCell colSpan={5} className="text-center py-10 text-slate-400 font-medium">
+                        <TableCell colSpan={5} className="text-center py-8 text-xs text-slate-400 font-medium">
                           No payment records found.
                         </TableCell>
                       </TableRow>
@@ -965,47 +1149,227 @@ export function StudentDashboard({ user }: { user: UserProfile }) {
                 </Table>
               </div>
 
-              <div className="lg:hidden grid gap-3 p-4">
-                {payments.sort((a, b) => (b.createdAt?.toMillis() || 0) - (a.createdAt?.toMillis() || 0)).map((payment) => (
-                  <div key={payment.id} className="p-4 rounded-xl border border-slate-100 bg-white shadow-sm flex flex-col gap-3">
-                    <div className="flex items-start justify-between">
-                      <div>
-                        <div className="font-bold text-slate-900 border-b border-slate-100 pb-1 mb-1">
-                          ₹{payment.amount}
-                        </div>
-                        <div className="text-[10px] text-slate-500">
-                          {payment.createdAt ? format(payment.createdAt.toDate(), 'MMM dd, yyyy') : '--'}
-                        </div>
-                      </div>
-                      <div className="flex flex-col items-end gap-1">
-                        <Badge variant="outline" className={`rounded-full px-2.5 py-0.5 text-[9px] font-bold uppercase tracking-wider border-none ${
-                          payment.status === 'paid' ? 'bg-success/10 text-success' :
-                          payment.status === 'verifying' ? 'bg-blue-100 text-blue-700' :
-                          'bg-orange-100 text-orange-700'
-                        }`}>
-                          {payment.status === 'verifying' ? 'Waiting for Verification' : payment.status}
-                        </Badge>
-                        <Badge variant="outline" className="capitalize text-[8px] bg-slate-50 text-slate-500 border-none font-bold">
-                          {payment.method}
-                        </Badge>
-                      </div>
-                    </div>
-                    <div className="bg-slate-50 p-2 rounded-lg border border-slate-100 text-[10px] font-mono text-slate-500 break-all">
-                      <span className="font-bold uppercase tracking-wider text-[8px] mr-1 block text-slate-400">Ref ID</span>
-                      {payment.billId?.substring(0, 8) || payment.id.substring(0, 8)}
-                    </div>
+              {/* Pagination Controls */}
+              {totalPaymentPages > 1 && (
+                <div className="flex items-center justify-between px-4 sm:px-6 py-3 sm:py-4 border-t border-slate-100 bg-slate-50/50">
+                  <span className="text-xs text-slate-500 font-medium">
+                    Page {safePaymentPage} of {totalPaymentPages}
+                  </span>
+                  <div className="flex items-center gap-2">
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      onClick={() => setPaymentPage(p => Math.max(1, p - 1))}
+                      disabled={safePaymentPage === 1}
+                      className="rounded-xl h-8 text-xs font-bold px-3"
+                    >
+                      <ChevronLeft className="h-4 w-4 mr-1" /> Prev
+                    </Button>
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      onClick={() => setPaymentPage(p => Math.min(totalPaymentPages, p + 1))}
+                      disabled={safePaymentPage === totalPaymentPages}
+                      className="rounded-xl h-8 text-xs font-bold px-3"
+                    >
+                      Next <ChevronRight className="h-4 w-4 ml-1" />
+                    </Button>
                   </div>
-                ))}
-                {payments.length === 0 && (
-                  <div className="p-8 text-center text-slate-400 bg-slate-50 rounded-xl border border-slate-100">
-                    <p className="text-sm">No payment records found.</p>
-                  </div>
-                )}
-              </div>
+                </div>
+              )}
             </CardContent>
           </Card>
         </div>
-      </div>
+      )}
+
+      {/* ========================================================================================= */}
+      {/* MODULE 5: INQUIRIES & SUPPORT - WHATSAPP ADMISSION LINK SHARE */}
+      {/* ========================================================================================= */}
+      {(currentModuleTab === 'inquiries' || currentModuleTab === 'inquiry_group') && (
+        <div className="space-y-6">
+          <Card className="border-none shadow-xl bg-white overflow-hidden">
+            <CardHeader className="bg-slate-900 text-white px-6 py-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+              <div>
+                <div className="flex items-center gap-2 mb-1">
+                  <Badge className="bg-emerald-500/20 text-emerald-300 border-none font-bold text-[10px] uppercase tracking-wider">
+                    WhatsApp Share & Admission
+                  </Badge>
+                </div>
+                <CardTitle className="text-xl font-black text-white">Share Library Inquiry Form</CardTitle>
+                <CardDescription className="text-xs text-slate-300 mt-1 max-w-xl">
+                  Share {library?.name || 'our library'}'s admission inquiry form directly with your friends on WhatsApp!
+                </CardDescription>
+              </div>
+
+              <Button 
+                onClick={() => {
+                  const inquiryUrl = `${window.location.origin}/inquire/${library?.slug || library?.code || library?.id || ''}`;
+                  const shareText = `Hi! Check out ${library?.name || 'our Library'} for a peaceful study environment and modern facilities. Fill out the admission inquiry form here: ${inquiryUrl}`;
+                  window.open(`https://api.whatsapp.com/send?text=${encodeURIComponent(shareText)}`, '_blank');
+                }}
+                className="bg-emerald-600 hover:bg-emerald-500 text-white font-black rounded-xl text-xs px-5 h-11 shadow-lg gap-2 shrink-0"
+              >
+                <Share2 className="h-4 w-4" /> Share on WhatsApp
+              </Button>
+            </CardHeader>
+
+            <CardContent className="p-6 space-y-6">
+              {/* Public Link Box */}
+              <div className="p-5 bg-slate-50 rounded-2xl border border-slate-200 space-y-3">
+                <div className="flex items-center justify-between">
+                  <p className="text-xs font-bold text-slate-700 uppercase tracking-wider">Public Admission & Inquiry Link</p>
+                  <Badge variant="outline" className="text-[10px] text-emerald-700 border-emerald-300 bg-emerald-50 font-bold">
+                    Official Link
+                  </Badge>
+                </div>
+
+                <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
+                  <div className="flex-1 bg-white px-4 py-2.5 rounded-xl border border-slate-200 text-xs font-mono text-slate-700 truncate shadow-inner">
+                    {`${window.location.origin}/inquire/${library?.slug || library?.code || library?.id || ''}`}
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <Button 
+                      onClick={() => {
+                        const inquiryUrl = `${window.location.origin}/inquire/${library?.slug || library?.code || library?.id || ''}`;
+                        copyToClipboard(inquiryUrl);
+                        toast.success('Inquiry form link copied to clipboard!');
+                      }}
+                      variant="outline"
+                      className="rounded-xl border-slate-300 font-bold text-xs h-10 px-4 gap-2 hover:bg-slate-100"
+                    >
+                      <Copy className="h-4 w-4 text-slate-600" /> Copy Link
+                    </Button>
+                    <Button 
+                      onClick={() => {
+                        const inquiryUrl = `${window.location.origin}/inquire/${library?.slug || library?.code || library?.id || ''}`;
+                        window.open(inquiryUrl, '_blank');
+                      }}
+                      variant="ghost"
+                      className="rounded-xl font-bold text-xs h-10 px-3 text-slate-600 hover:text-primary"
+                    >
+                      <ExternalLink className="h-4 w-4" /> Open
+                    </Button>
+                  </div>
+                </div>
+              </div>
+
+              {/* Steps overview */}
+              <div className="grid gap-4 sm:grid-cols-3 pt-2">
+                <div className="p-4 rounded-2xl bg-emerald-50/60 border border-emerald-100 space-y-2">
+                  <div className="h-8 w-8 rounded-xl bg-emerald-600 text-white grid place-items-center font-bold text-xs">
+                    1
+                  </div>
+                  <h4 className="text-xs font-bold text-slate-900">Share with Friends</h4>
+                  <p className="text-[11px] text-slate-600 leading-relaxed">
+                    Send the admission inquiry form link to your friends or study circles on WhatsApp.
+                  </p>
+                </div>
+
+                <div className="p-4 rounded-2xl bg-emerald-50/60 border border-emerald-100 space-y-2">
+                  <div className="h-8 w-8 rounded-xl bg-emerald-600 text-white grid place-items-center font-bold text-xs">
+                    2
+                  </div>
+                  <h4 className="text-xs font-bold text-slate-900">Friend Fills Form</h4>
+                  <p className="text-[11px] text-slate-600 leading-relaxed">
+                    Your friend submits their details and preferred shift time on the public form.
+                  </p>
+                </div>
+
+                <div className="p-4 rounded-2xl bg-emerald-50/60 border border-emerald-100 space-y-2">
+                  <div className="h-8 w-8 rounded-xl bg-emerald-600 text-white grid place-items-center font-bold text-xs">
+                    3
+                  </div>
+                  <h4 className="text-xs font-bold text-slate-900">Seat Allotment</h4>
+                  <p className="text-[11px] text-slate-600 leading-relaxed">
+                    Library management contacts them immediately for seat confirmation and admission!
+                  </p>
+                </div>
+              </div>
+
+              {/* Direct Admin Contact */}
+              {library?.phone && (
+                <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200/80 flex items-center justify-between">
+                  <div className="flex items-center gap-3">
+                    <div className="p-2.5 bg-primary/10 text-primary rounded-xl">
+                      <Phone className="h-5 w-5" />
+                    </div>
+                    <div>
+                      <h4 className="text-xs font-bold text-slate-900">Library Admin Contact</h4>
+                      <p className="text-[11px] text-slate-500">Need help? Connect with library management directly</p>
+                    </div>
+                  </div>
+                  <Button 
+                    onClick={() => window.open(`https://wa.me/91${(library?.phone || '').replace(/\D/g, '')}`, '_blank')}
+                    variant="outline"
+                    className="rounded-xl border-emerald-500 text-emerald-700 font-bold text-xs px-4 h-9 hover:bg-emerald-50 gap-2"
+                  >
+                    <MessageSquare className="h-3.5 w-3.5 text-emerald-600" /> WhatsApp Admin
+                  </Button>
+                </div>
+              )}
+            </CardContent>
+          </Card>
+        </div>
+      )}
+
+      {/* ========================================================================================= */}
+      {/* DIALOGS & MODALS */}
+      {/* ========================================================================================= */}
+
+      {/* 1. Leave Library Confirmation Dialog */}
+      <Dialog open={isLeaveModalOpen} onOpenChange={setIsLeaveModalOpen}>
+        <DialogContent className="sm:max-w-md rounded-3xl p-6">
+          <DialogHeader>
+            <DialogTitle className="text-xl font-black text-red-600 flex items-center gap-2">
+              <AlertTriangle className="h-6 w-6 text-red-600" /> Leave Library Permanently?
+            </DialogTitle>
+            <DialogDescription className="text-xs text-slate-600 mt-2 space-y-2 leading-relaxed">
+              <p>
+                Are you sure you want to leave <strong>{library?.name}</strong>?
+              </p>
+              <ul className="list-disc pl-5 text-slate-500 space-y-1">
+                <li>Your active seat reservation will be unlinked and vacated.</li>
+                <li>Your membership with this library will be closed.</li>
+                <li>All your past payment history, attendance logs, and student profile records will remain safely archived as historical data.</li>
+                <li>You can immediately register with another library using your credentials.</li>
+              </ul>
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter className="pt-4 flex flex-row justify-end gap-3">
+            <Button variant="outline" onClick={() => setIsLeaveModalOpen(false)} className="rounded-xl text-xs font-bold">
+              Cancel
+            </Button>
+            <Button 
+              onClick={handleLeaveLibrary} 
+              disabled={isLeavingLibrary}
+              className="bg-red-600 hover:bg-red-700 text-white rounded-xl text-xs font-bold px-5"
+            >
+              {isLeavingLibrary ? 'Leaving Library...' : 'Confirm & Leave Library'}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* 3. Quick QR Entry Pass Modal */}
+      <Dialog open={showQrModal} onOpenChange={setShowQrModal}>
+        <DialogContent className="sm:max-w-sm rounded-3xl p-6 text-center">
+          <DialogHeader>
+            <DialogTitle className="text-xl font-black">Digital Entry Pass</DialogTitle>
+            <DialogDescription className="text-xs">Scan at the library entrance scanner</DialogDescription>
+          </DialogHeader>
+
+          <div className="my-6 flex justify-center">
+            <div className="p-6 bg-white rounded-3xl shadow-xl ring-8 ring-slate-100 border border-slate-200">
+              <QRCode value={user.uid} size={200} />
+            </div>
+          </div>
+
+          <div className="space-y-1">
+            <p className="text-[10px] font-bold text-slate-400 uppercase tracking-widest">Student ID</p>
+            <p className="font-mono text-sm font-black text-slate-900">{user.uid.slice(0, 14).toUpperCase()}</p>
+          </div>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }
