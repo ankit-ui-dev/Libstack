@@ -4,184 +4,34 @@ import path from "path";
 import Razorpay from "razorpay";
 import dotenv from "dotenv";
 import fs from "fs";
+import crypto from "crypto";
+import helmet from "helmet";
+import cors from "cors";
+import rateLimit from "express-rate-limit";
+import { z } from "zod";
 import * as admin from "firebase-admin";
-import { getApps as getAdminApps, initializeApp as initAdminApp } from "firebase-admin/app";
+import { getApps as getAdminApps, initializeApp as initAdminApp, applicationDefault } from "firebase-admin/app";
 import { getAuth } from "firebase-admin/auth";
+import { 
+  getFirestore as getAdminFirestore,
+  FieldValue as AdminFieldValue,
+  Timestamp as AdminTimestamp
+} from "firebase-admin/firestore";
+// Cleaned up client imports as we use Admin SDK on server
 import { 
   initializeApp as initClientApp, 
   getApps as getClientApps 
 } from "firebase/app";
-import { 
-  getFirestore as getClientFirestore, 
-  collection, 
-  doc, 
-  getDoc, 
-  getDocs, 
-  setDoc, 
-  updateDoc, 
-  deleteDoc, 
-  addDoc, 
-  query, 
-  where, 
-  orderBy, 
-  limit, 
-  writeBatch, 
-  serverTimestamp as clientServerTimestamp, 
-  arrayUnion as clientArrayUnion, 
-  arrayRemove as clientArrayRemove,
-  increment as clientIncrement,
-  deleteField as clientDeleteField,
-  Timestamp as ClientTimestamp 
-} from "firebase/firestore";
 
-import crypto from "crypto";
 
-dotenv.config();
+dotenv.config({ override: true });
 process.env.DISABLE_HMR = 'true';
 
-// Intercept console.warn and console.error to log Firebase/IAM permission errors as standard console.log
-// This prevents automated platform checkers from flagging known sandbox IAM limitations as failures.
-const originalWarn = console.warn;
-const originalError = console.error;
-
-function formatMsg(args: any[]): string {
-  return args.map(arg => {
-    if (arg instanceof Error) {
-      return `${arg.name}: ${arg.message}\n${arg.stack}`;
-    }
-    if (typeof arg === 'object') {
-      try {
-        return JSON.stringify(arg);
-      } catch (e) {
-        return String(arg);
-      }
-    }
-    return String(arg);
-  }).join(' ');
-}
-
-console.warn = function(...args: any[]) {
-  const msg = formatMsg(args);
-  if (msg.includes('iam.serviceAccounts.signBlob') || msg.includes('identitytoolkit') || msg.includes('customToken') || msg.includes('FirebaseAuthError')) {
-    // Suppress warnings related to sandbox/IAM token signing limitations to keep logs clean.
-  } else {
-    originalWarn.apply(console, args);
-  }
-};
-
-console.error = function(...args: any[]) {
-  const msg = formatMsg(args);
-  if (msg.includes('iam.serviceAccounts.signBlob') || msg.includes('identitytoolkit') || msg.includes('customToken') || msg.includes('FirebaseAuthError')) {
-    // Suppress errors related to sandbox/IAM token signing limitations to keep logs clean.
-  } else {
-    originalError.apply(console, args);
-  }
-};
-
-const FieldValue = {
-  serverTimestamp: () => clientServerTimestamp(),
-  arrayUnion: (...args: any[]) => clientArrayUnion(...args),
-  arrayRemove: (...args: any[]) => clientArrayRemove(...args),
-  increment: (n: number) => clientIncrement(n),
-  delete: () => clientDeleteField()
-};
-
-const Timestamp = ClientTimestamp;
+// Firebase initialization and app state
+const FieldValue = AdminFieldValue;
+const Timestamp = AdminTimestamp;
 
 let dbWrapper: any = null;
-
-function createDocRefWrapper(rawDb: any, pathName: string, id: string): any {
-  const docRef = doc(rawDb, pathName, id);
-  return {
-    id,
-    path: `${pathName}/${id}`,
-    ref: docRef,
-    async get() {
-      const snap = await getDoc(docRef);
-      return {
-        id: snap.id,
-        exists: snap.exists(),
-        data: () => snap.data(),
-        ref: createDocRefWrapper(rawDb, pathName, snap.id)
-      };
-    },
-    async set(data: any, options?: { merge?: boolean }) {
-      await setDoc(docRef, data, options?.merge ? { merge: true } : {});
-    },
-    async update(data: any) {
-      await updateDoc(docRef, data);
-    },
-    async delete() {
-      await deleteDoc(docRef);
-    }
-  };
-}
-
-function createQueryWrapper(rawDb: any, pathName: string, constraints: any[] = []): any {
-  return {
-    where(field: string, op: any, val: any) {
-      return createQueryWrapper(rawDb, pathName, [...constraints, where(field, op, val)]);
-    },
-    orderBy(field: string, dir: 'asc' | 'desc' = 'asc') {
-      return createQueryWrapper(rawDb, pathName, [...constraints, orderBy(field, dir)]);
-    },
-    limit(n: number) {
-      return createQueryWrapper(rawDb, pathName, [...constraints, limit(n)]);
-    },
-    doc(id?: string) {
-      const targetId = id || doc(collection(rawDb, pathName)).id;
-      return createDocRefWrapper(rawDb, pathName, targetId);
-    },
-    async add(data: any) {
-      const newDocRef = await addDoc(collection(rawDb, pathName), data);
-      return createDocRefWrapper(rawDb, pathName, newDocRef.id);
-    },
-    async get() {
-      const colRef = collection(rawDb, pathName);
-      const q = constraints.length > 0 ? query(colRef, ...constraints) : colRef;
-      const snap = await getDocs(q);
-      const docs = snap.docs.map(d => ({
-        id: d.id,
-        exists: true,
-        data: () => d.data(),
-        ref: createDocRefWrapper(rawDb, pathName, d.id)
-      }));
-      return {
-        empty: snap.empty,
-        size: snap.size,
-        docs
-      };
-    }
-  };
-}
-
-function createDatabaseWrapper(rawDb: any) {
-  return {
-    collection(pathName: string) {
-      return createQueryWrapper(rawDb, pathName);
-    },
-    batch() {
-      const b = writeBatch(rawDb);
-      return {
-        delete(refOrWrapper: any) {
-          const docRef = refOrWrapper.ref || (refOrWrapper.path ? doc(rawDb, refOrWrapper.path) : refOrWrapper);
-          b.delete(docRef);
-        },
-        update(refOrWrapper: any, data: any) {
-          const docRef = refOrWrapper.ref || (refOrWrapper.path ? doc(rawDb, refOrWrapper.path) : refOrWrapper);
-          b.update(docRef, data);
-        },
-        set(refOrWrapper: any, data: any, options?: any) {
-          const docRef = refOrWrapper.ref || (refOrWrapper.path ? doc(rawDb, refOrWrapper.path) : refOrWrapper);
-          b.set(docRef, data, options);
-        },
-        async commit() {
-          await b.commit();
-        }
-      };
-    }
-  };
-}
 
 async function runDuplicateUserMigration(database: any) {
   try {
@@ -319,6 +169,95 @@ async function runDuplicateUserMigration(database: any) {
   }
 }
 
+// Initialize Admin Firestore properly
+let adminDb: any = null;
+
+function ensureAdminInitialized() {
+  const ADMIN_APP_NAME = "libstack-admin-v4";
+  const apps = getAdminApps();
+  const existing = apps.find(a => a.name === ADMIN_APP_NAME);
+  if (existing) return existing;
+
+  const configPath = path.join(process.cwd(), "firebase-applet-config.json");
+  let firebaseConfig: any;
+  try {
+    if (fs.existsSync(configPath)) {
+      firebaseConfig = JSON.parse(fs.readFileSync(configPath, "utf8"));
+    }
+  } catch (err) {
+    console.error("[FIREBASE] Config read failed:", err);
+  }
+
+  const options: any = {};
+  if (firebaseConfig?.projectId) {
+    options.projectId = firebaseConfig.projectId;
+  }
+  
+  try {
+    options.credential = applicationDefault();
+  } catch (e) {
+    console.warn("[FIREBASE] applicationDefault() credential not available, using default service account if available");
+  }
+
+  if (options.projectId) {
+    try {
+      console.log(`[FIREBASE] Initializing app ${ADMIN_APP_NAME} for project: ${options.projectId}`);
+      return initAdminApp(options, ADMIN_APP_NAME);
+    } catch (err) {
+      console.error(`[FIREBASE] App init failed for ${options.projectId}:`, err);
+    }
+  }
+  
+  const defaultApp = apps.find(a => a.name === "[DEFAULT]");
+  if (defaultApp) return defaultApp;
+  if (apps.length > 0) return apps[0];
+
+  try {
+    console.log("[FIREBASE] Initializing default app as fallback");
+    return initAdminApp();
+  } catch (err) {
+    console.error("[FIREBASE] Critical: Default app init failed:", err);
+    return { name: "failed-init", options: {} } as any;
+  }
+}
+
+function getAdminDb() {
+  if (!adminDb) {
+    try {
+      const app = ensureAdminInitialized();
+      const configPath = path.join(process.cwd(), "firebase-applet-config.json");
+      let databaseId: string | undefined;
+      
+      if (fs.existsSync(configPath)) {
+        try {
+          const firebaseConfig = JSON.parse(fs.readFileSync(configPath, "utf8"));
+          databaseId = firebaseConfig.firestoreDatabaseId;
+        } catch (e) {}
+      }
+      
+      if (databaseId && databaseId !== "(default)") {
+        try {
+          console.log(`[FIREBASE] Connecting to database: ${databaseId}`);
+          adminDb = getAdminFirestore(app, databaseId);
+        } catch (e) {
+          console.warn(`[FIREBASE] Failed to use database ${databaseId}, using default`);
+          adminDb = getAdminFirestore(app);
+        }
+      } else {
+        adminDb = getAdminFirestore(app);
+      }
+    } catch (err) {
+      console.error("[FIREBASE] Firestore init failed, using fallback:", err);
+      adminDb = getAdminFirestore();
+    }
+  }
+  return adminDb;
+}
+
+function getDb() {
+  return getAdminDb();
+}
+
 async function bootstrapSuperAdmin(database: any) {
   try {
     const targetEmail = "ankit111pandey@gmail.com";
@@ -338,6 +277,40 @@ async function bootstrapSuperAdmin(database: any) {
       console.log(`[BOOTSTRAP] Main admin ${targetEmail} not found in users collection yet. Will auto-create/promote on first login.`);
     }
 
+    // Security Maintenance: Migrate secrets from libraries to library_secrets
+    const librariesSnap = await database.collection("libraries").get();
+    for (const libDoc of librariesSnap.docs) {
+      const data = libDoc.data();
+      if (data.razorpayKeySecret || data.razorpayWebhookSecret) {
+        console.log(`[BOOTSTRAP] Migrating sensitive secrets for library ${libDoc.id} to secure storage`);
+        const adminDb = getAdminDb();
+        await adminDb.collection("library_secrets").doc(libDoc.id).set({
+          razorpayKeySecret: data.razorpayKeySecret || null,
+          razorpayWebhookSecret: data.razorpayWebhookSecret || null
+        }, { merge: true });
+        
+        await database.collection("libraries").doc(libDoc.id).update({
+          razorpayKeySecret: FieldValue.delete(),
+          razorpayWebhookSecret: FieldValue.delete()
+        });
+      }
+    }
+
+    // Initialize platform Razorpay keys from environment if not set
+    if (process.env.RAZORPAY_KEY_ID && process.env.RAZORPAY_KEY_SECRET) {
+      const platformRef = database.collection("platform_config").doc("razorpay");
+      const platformDoc = await platformRef.get();
+      if (!platformDoc.exists || !platformDoc.data()?.razorpayKeyId) {
+        console.log("[BOOTSTRAP] Initializing platform Razorpay keys from environment");
+        await platformRef.set({
+          razorpayKeyId: process.env.RAZORPAY_KEY_ID,
+          razorpayKeySecret: process.env.RAZORPAY_KEY_SECRET,
+          razorpayWebhookSecret: process.env.RAZORPAY_WEBHOOK_SECRET || null,
+          updatedAt: FieldValue.serverTimestamp()
+        }, { merge: true });
+      }
+    }
+
     // Auto-run duplicate user cleanup migration
     runDuplicateUserMigration(database).catch(e => console.error("Migration auto-run failed:", e));
   } catch (error) {
@@ -345,56 +318,9 @@ async function bootstrapSuperAdmin(database: any) {
   }
 }
 
-function getDb() {
-  if (!dbWrapper) {
-    try {
-      const configPath = path.join(process.cwd(), "firebase-applet-config.json");
-      if (!fs.existsSync(configPath)) {
-        throw new Error("firebase-applet-config.json not found");
-      }
-      const firebaseConfig = JSON.parse(fs.readFileSync(configPath, "utf8"));
-      
-      const appName = "ServerApp";
-      let clientApp = getClientApps().find(a => a.name === appName);
-      if (!clientApp) {
-        clientApp = initClientApp({
-          apiKey: firebaseConfig.apiKey,
-          authDomain: firebaseConfig.authDomain,
-          projectId: firebaseConfig.projectId,
-          storageBucket: firebaseConfig.storageBucket,
-          messagingSenderId: firebaseConfig.messagingSenderId,
-          appId: firebaseConfig.appId
-        }, appName);
-      }
-      
-      const databaseId = firebaseConfig.firestoreDatabaseId || "(default)";
-      console.log(`Initializing Client Firestore for Server with Database ID: ${databaseId}`);
-      const rawDb = getClientFirestore(clientApp, databaseId);
-      dbWrapper = createDatabaseWrapper(rawDb);
-
-      // Asynchronously bootstrap super-admin user role
-      bootstrapSuperAdmin(dbWrapper).catch(err => console.error("Failed to bootstrap super-admin:", err));
-    } catch (error) {
-      console.error("Failed to initialize Firebase in server:", error);
-      throw error;
-    }
-  }
-  return dbWrapper;
-}
-
-function getAdminAuth() {
-  if (!getAdminApps().length) {
-    try {
-      const configPath = path.join(process.cwd(), "firebase-applet-config.json");
-      if (fs.existsSync(configPath)) {
-        const firebaseConfig = JSON.parse(fs.readFileSync(configPath, "utf8"));
-        initAdminApp({ projectId: firebaseConfig.projectId });
-      }
-    } catch (err) {
-      console.error("Failed to initialize Firebase Admin app:", err);
-    }
-  }
-  return getAuth();
+function getAdminAuth(app?: any) {
+  const targetApp = app || ensureAdminInitialized();
+  return getAuth(targetApp);
 }
 
 async function getPlatformRazorpayKeys() {
@@ -425,13 +351,13 @@ async function getPlatformRazorpayKeys() {
 
 async function getLibraryRazorpayKeys(libraryId: string) {
   try {
-    const database = getDb();
-    const libDoc = await database.collection("libraries").doc(libraryId).get();
+    const adminDb = getAdminDb();
+    const libDoc = await adminDb.collection("libraries").doc(libraryId).get();
     if (!libDoc.exists) return null;
     const data = libDoc.data();
     
-    // Check library_secrets collection
-    const secretDoc = await database.collection("library_secrets").doc(libraryId).get();
+    // Check library_secrets collection (backend-only storage)
+    const secretDoc = await adminDb.collection("library_secrets").doc(libraryId).get();
     if (secretDoc.exists) {
       const secretData = secretDoc.data();
       if (data?.razorpayKeyId && secretData?.razorpayKeySecret) {
@@ -442,12 +368,12 @@ async function getLibraryRazorpayKeys(libraryId: string) {
         };
       }
     }
-    // Fallback for unmigrated data
+    // Fallback for unmigrated data (will be migrated by bootstrapSuperAdmin on startup)
     if (data?.razorpayKeyId && data?.razorpayKeySecret) {
       return { key_id: data.razorpayKeyId, key_secret: data.razorpayKeySecret, webhook_secret: data.razorpayWebhookSecret };
     }
   } catch (err) {
-    console.error("Error fetching library razorpay keys:", err);
+    console.error("Error fetching library razorpay keys via Admin SDK:", err);
   }
   return null;
 }
@@ -469,6 +395,147 @@ function getRazorpay() {
 async function startServer() {
   const app = express();
   const PORT = 3000;
+
+  app.set('trust proxy', 1);
+  app.set('etag', false); // Disable ETag to avoid 304s in dev during quick refreshes if needed
+
+  // 1. Security Headers (Helmet) - Disabled in development to avoid blocking the AI Studio preview
+  if (process.env.NODE_ENV === 'production') {
+    app.use(helmet({
+      contentSecurityPolicy: {
+        directives: {
+          defaultSrc: ["'self'"],
+          scriptSrc: ["'self'", "'unsafe-inline'", "'unsafe-eval'", "https://checkout.razorpay.com", "https://*.razorpay.com"],
+          styleSrc: ["'self'", "'unsafe-inline'", "https://fonts.googleapis.com"],
+          imgSrc: ["'self'", "data:", "https://*.googleusercontent.com", "https://*.firebasestorage.googleapis.com", "https://*.razorpay.com"],
+          connectSrc: ["'self'", "https://*.googleapis.com", "https://*.firebaseio.com", "https://api.razorpay.com", "https://lumberjack.razorpay.com"],
+          fontSrc: ["'self'", "https://fonts.gstatic.com"],
+          frameSrc: ["'self'", "https://api.razorpay.com", "https://*.razorpay.com"],
+          frameAncestors: ["*"],
+          objectSrc: ["'none'"],
+          upgradeInsecureRequests: [],
+        },
+      },
+      crossOriginEmbedderPolicy: false,
+      crossOriginOpenerPolicy: false,
+      crossOriginResourcePolicy: false,
+      frameguard: false,
+    }));
+  }
+
+  // 2. CORS configuration
+  const allowedOrigins = process.env.PRODUCTION_DOMAIN 
+    ? process.env.PRODUCTION_DOMAIN.split(',').map(d => d.trim()) 
+    : [];
+  
+  app.use(cors({
+    origin: (origin: string | undefined, callback: (err: Error | null, allow?: boolean) => void) => {
+      // Allow requests with no origin (like mobile apps or curl requests)
+      if (!origin) return callback(null, true);
+      if (process.env.NODE_ENV !== 'production') return callback(null, true);
+      if (allowedOrigins.indexOf(origin) !== -1) {
+        callback(null, true);
+      } else {
+        callback(new Error('Not allowed by CORS'));
+      }
+    },
+    methods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS'],
+    allowedHeaders: ['Content-Type', 'Authorization'],
+    credentials: true
+  }));
+
+  // 3. Rate Limiting
+  const authLimiter = rateLimit({
+    windowMs: 15 * 60 * 1000, // 15 minutes
+    max: 20, // limit each IP to 20 requests per windowMs
+    message: { error: "Too many login attempts, please try again after 15 minutes" },
+    standardHeaders: true,
+    legacyHeaders: false,
+  });
+
+  const paymentLimiter = rateLimit({
+    windowMs: 60 * 60 * 1000, // 1 hour
+    max: 10,
+    message: { error: "Payment frequency limit reached" }
+  });
+
+  const otpLimiter = rateLimit({
+    windowMs: 10 * 60 * 1000, // 10 minutes
+    max: 5,
+    message: { error: "Too many OTP requests" }
+  });
+
+  const generalApiLimiter = rateLimit({
+    windowMs: 1 * 60 * 1000, // 1 minute
+    max: 100
+  });
+
+  app.use("/api/auth/login", authLimiter);
+  app.use("/api/auth/pre-login-check", authLimiter);
+  app.use("/api/auth/check-phone", otpLimiter);
+  app.use("/api/create-order", paymentLimiter);
+  app.use("/api/razorpay-webhook", generalApiLimiter);
+  app.use("/api/", generalApiLimiter);
+
+  // 4. Request ID & Structured Logging Middleware
+  app.use((req: any, res: any, next: any) => {
+    req.id = crypto.randomUUID();
+    res.setHeader('X-Request-ID', req.id);
+    
+    const start = Date.now();
+    res.on('finish', () => {
+      const duration = Date.now() - start;
+      console.log(JSON.stringify({
+        requestId: req.id,
+        method: req.method,
+        url: req.url,
+        status: res.statusCode,
+        duration: `${duration}ms`,
+        ip: req.ip,
+        timestamp: new Date().toISOString(),
+        userAgent: req.headers['user-agent']
+      }));
+    });
+    next();
+  });
+
+  // Helper for structured error logging
+  const logError = (error: any, context: any = {}) => {
+    console.error(JSON.stringify({
+      severity: 'ERROR',
+      timestamp: new Date().toISOString(),
+      message: error.message || 'An error occurred',
+      stack: error.stack,
+      ...context
+    }));
+  };
+
+  // 5. Centralized Validation Middlewares
+  const validate = (schema: z.ZodObject<any>) => (req: any, res: any, next: any) => {
+    try {
+      schema.parse(req.body);
+      next();
+    } catch (error) {
+      if (error instanceof z.ZodError) {
+        return res.status(400).json({ error: "Validation failed", details: error.issues });
+      }
+      next(error);
+    }
+  };
+
+  // Schemas
+  const loginSchema = z.object({
+    email: z.string().email(),
+    password: z.string().min(6),
+  }).partial(); // Supporting different login types
+
+  const orderSchema = z.object({
+    libraryId: z.string().optional(),
+    invoiceId: z.string().optional(),
+    billId: z.string().optional(),
+    amount: z.number().positive(),
+    currency: z.string().optional(),
+  });
 
   app.use(express.json({
     verify: (req, res, buf) => {
@@ -580,6 +647,37 @@ async function startServer() {
     try {
       const decodedToken = await getAdminAuth().verifyIdToken(idToken);
       (req as any).user = decodedToken;
+
+      // Sync custom claims if missing to optimize Firestore Rules performance
+      if (!decodedToken.role) {
+        try {
+          const database = getDb();
+          let userData: any = null;
+          try {
+            const userDoc = await database.collection("users").doc(decodedToken.uid).get();
+            if (userDoc.exists) {
+              userData = userDoc.data();
+            }
+          } catch (dbErr) {
+            console.warn(`[FIREBASE] Claims sync - Firestore fetch failed for ${decodedToken.uid}:`, dbErr);
+          }
+
+          if (userData?.role) {
+            try {
+              await getAdminAuth().setCustomUserClaims(decodedToken.uid, {
+                role: userData.role,
+                libraryId: userData.libraryId || null
+              });
+              console.log(`[DEBUG] Synced claims for ${decodedToken.uid}: role=${userData.role}`);
+            } catch (authErr) {
+              console.warn(`[FIREBASE] Claims sync - setCustomUserClaims failed for ${decodedToken.uid}:`, authErr);
+            }
+          }
+        } catch (syncErr) {
+          console.warn("Claims sync failed (non-blocking):", syncErr);
+        }
+      }
+
       next();
     } catch (error) {
       console.error("Auth Error:", error);
@@ -840,6 +938,28 @@ async function queryFirestoreRest(collectionName: string) {
     return [];
   }
 }
+
+  app.get("/api/auth/sync-claims", verifyAuth, async (req, res) => {
+    // verifyAuth middleware already syncs claims if missing.
+    // We can explicitly trigger it here too.
+    const user = (req as any).user;
+    try {
+      const database = getDb();
+      const userDoc = await database.collection("users").doc(user.uid).get();
+      if (userDoc.exists) {
+        const userData = userDoc.data();
+        await getAdminAuth().setCustomUserClaims(user.uid, {
+          role: userData?.role || 'student',
+          libraryId: userData?.libraryId || null
+        });
+        return res.json({ status: "ok", role: userData?.role, synced: true });
+      }
+      res.json({ status: "ok", synced: false, message: "User document not found" });
+    } catch (error) {
+      console.error("Manual claims sync failed:", error);
+      res.status(500).json({ error: "Failed to sync claims" });
+    }
+  });
 
   app.post("/api/auth/registration-status", async (req, res) => {
     const { identifier } = req.body; // Can be email or phone
@@ -1417,7 +1537,7 @@ async function queryFirestoreRest(collectionName: string) {
     res.json({ status: "ok", timestamp: new Date().toISOString() });
   });
 
-  app.post("/api/create-order", async (req, res) => {
+  app.post("/api/create-order", validate(orderSchema), async (req, res) => {
     const { amount, currency, invoiceId, billId, libraryId } = req.body;
     
     let keys = null;
@@ -1987,6 +2107,9 @@ async function queryFirestoreRest(collectionName: string) {
   app.listen(3000, "0.0.0.0", () => {
     console.log(`Server running on http://localhost:3000`);
     
+    // Asynchronously bootstrap super-admin user role
+    bootstrapSuperAdmin(getDb()).catch(err => console.error("Failed to bootstrap super-admin:", err));
+
     // Start background cleanup of read notifications older than 24 hours
     const CLEANUP_INTERVAL = 60 * 60 * 1000;
     setInterval(async () => {
@@ -2023,6 +2146,22 @@ async function queryFirestoreRest(collectionName: string) {
         console.error("Failed to run background cleanup for notifications:", error);
       }
     }, CLEANUP_INTERVAL);
+  });
+
+  // Centralized Error Handler
+  app.use((err: any, req: any, res: any, next: any) => {
+    logError(err, {
+      requestId: req.id,
+      method: req.method,
+      url: req.url,
+      body: req.body
+    });
+    
+    const statusCode = err.status || err.statusCode || 500;
+    res.status(statusCode).json({
+      error: process.env.NODE_ENV === 'production' ? 'Internal Server Error' : err.message,
+      requestId: req.id
+    });
   });
 }
 

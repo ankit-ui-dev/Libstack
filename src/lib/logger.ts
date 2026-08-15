@@ -127,7 +127,14 @@ export function initGlobalErrorLogging() {
   };
 }
 
-export async function logAudit(action: string, details: any) {
+export async function logAudit(
+  action: string, 
+  details: any, 
+  entityType?: string, 
+  entityId?: string, 
+  oldData?: any, 
+  newData?: any
+) {
   try {
     let userData = null;
     try {
@@ -136,18 +143,23 @@ export async function logAudit(action: string, details: any) {
         userData = userDoc.exists() ? userDoc.data() : null;
       }
     } catch (readErr) {
-      // Ignore read errors for user doc during audit logging
       console.warn("Could not fetch user data for audit log:", readErr);
     }
 
     const entry = {
       action,
-      details: deepClean(details) || {},
-      timestamp: serverTimestamp(),
-      userId: auth.currentUser?.uid || 'anonymous',
-      userEmail: auth.currentUser?.email || null,
+      who: auth.currentUser?.uid || 'anonymous',
+      whoEmail: auth.currentUser?.email || null,
       userRole: userData?.role || 'guest',
+      when: serverTimestamp(),
+      timestamp: serverTimestamp(), // Keep for legacy
+      userId: auth.currentUser?.uid || 'anonymous', // Keep for legacy
       libraryId: (details?.libraryId || userData?.libraryId || null) as string | null,
+      entityType: entityType || null,
+      entityId: entityId || null,
+      oldData: deepClean(oldData) || null,
+      newData: deepClean(newData) || null,
+      details: deepClean(details) || {},
     };
     await addDoc(collection(db, 'audit_logs'), entry);
   } catch (err) {

@@ -1,3 +1,4 @@
+import { DEFAULT_ROLE_PERMISSIONS } from '../lib/auth/authService';
 import { SeatOccupancyChartCard } from "./SeatOccupancyChartCard";
 import { useState, useEffect, useRef, useContext, useMemo, useCallback } from 'react';
 import { ThemeContext } from '../App';
@@ -961,7 +962,8 @@ export function LibraryAdminDashboard({
                       message: `${student.name}'s membership is expiring in 3 days.`,
                       type: 'reminder',
                       read: false,
-                      created_at: serverTimestamp()
+                      created_at: serverTimestamp(),
+                      libraryId: library?.id
                   });
               }
           }
@@ -1870,7 +1872,11 @@ export function LibraryAdminDashboard({
     }
     try {
       setIsSubmitting(true);
-      await updateDoc(doc(db, 'libraries', library.id), {
+      const libRef = doc(db, 'libraries', library.id);
+      const libSnap = await getDoc(libRef);
+      const oldData = libSnap.exists() ? libSnap.data() : null;
+      
+      const newData = {
         seatLayout: {
           rows: seatRows,
           cols: seatCols,
@@ -1880,7 +1886,18 @@ export function LibraryAdminDashboard({
           matrixMap: seatMatrixMap,
           updatedAt: serverTimestamp()
         }
-      });
+      };
+
+      await updateDoc(libRef, newData);
+      
+      await logAudit(
+        'UPDATE_SEAT_LAYOUT', 
+        { libraryId: library.id }, 
+        'library', 
+        library.id, 
+        oldData?.seatLayout, 
+        newData.seatLayout
+      );
       setSavedLayout({
         rows: seatRows,
         cols: seatCols,
@@ -2543,31 +2560,68 @@ export function LibraryAdminDashboard({
         setConfirmationModal({
           isOpen: true,
           title: 'Add Existing User',
-          description: `${existingUser.name || 'User'} already has an account on LibStack. Add them directly to this library as ${activeRoleLabel}?`,
+          description: `${existingUser.name || 'User'} already has an account on LibStack. Add them to this library? Note: They will be de-associated from any previous library membership.`,
           confirmText: `Add as ${activeRoleLabel}`,
           onConfirm: async () => {
             setConfirmationModal(prev => ({ ...prev, isLoading: true }));
             try {
+              // Strictly Enforce Single Library Rule:
+              // 1. Clear ALL existing memberships for this user
+              const membershipsQ = query(collection(db, 'memberships'), where('userId', '==', existingUser.uid));
+              const membershipsSnap = await getDocs(membershipsQ);
+              const batch = writeBatch(db);
+              membershipsSnap.docs.forEach(mDoc => {
+                batch.delete(mDoc.ref);
+              });
+              
+              // 2. Create the NEW membership
+              const newMemRef = doc(db, 'memberships', `${existingUser.uid}_${library.id}`);
+              batch.set(newMemRef, {
+                userId: existingUser.uid,
+                libraryId: library.id,
+                libraryName: library.name,
+                role: activeRole,
+                status: 'active',
+                joinedAt: serverTimestamp(),
+                permissions: DEFAULT_ROLE_PERMISSIONS[activeRole] || []
+              });
+
+              // 3. Update the user profile
               const userRef = doc(db, 'users', existingUser.uid);
-              await setDoc(userRef, {
+              batch.update(userRef, {
                 libraryId: library.id,
                 role: activeRole,
                 memberships: {
-                  ...(existingUser.memberships || {}),
                   [library.id]: {
                     role: activeRole,
                     status: 'active',
                     libraryName: library?.name
                   }
                 }
-              }, { merge: true });
+              });
 
-              toast.success(`User added to library as ${activeRoleLabel} successfully.`);
+              await batch.commit();
+
+              // Audit logging
+              await logAudit(
+                'STAFF_TRANSFERRED', 
+                { 
+                  libraryId: library.id, 
+                  prevLibraryId: existingUser.libraryId || null,
+                  role: activeRole 
+                }, 
+                'user', 
+                existingUser.uid, 
+                { libraryId: existingUser.libraryId, role: existingUser.role },
+                { libraryId: library.id, role: activeRole }
+              );
+
+              toast.success(`User transferred and added to library as ${activeRoleLabel} successfully.`);
               setIsSubmitting(false);
               setNewStaff({ name: '', email: '', role: 'library-staff', phone: '' });
               setIsAddingStaff(false);
             } catch (err) {
-              toast.error('Failed to add user');
+              toast.error('Failed to transfer user');
             } finally {
               setConfirmationModal(prev => ({ ...prev, isOpen: false, isLoading: false }));
             }
@@ -2692,7 +2746,8 @@ export function LibraryAdminDashboard({
               message: `Your membership at ${library?.name} is expiring soon (within ${expiryDaysFilter} days). Please renew it to continue using our services.`,
               type: 'reminder',
               created_at: serverTimestamp(),
-              read: false
+              read: false,
+              libraryId: library?.id
             });
           }
           toast.success(`Reminders sent to ${expiringStudents.length} students`);
@@ -2717,7 +2772,8 @@ export function LibraryAdminDashboard({
         message: `Your membership at ${library?.name} is expiring soon. Please renew it to continue using the services.`,
         type: 'reminder',
         created_at: serverTimestamp(),
-        read: false
+        read: false,
+        libraryId: library?.id
       });
       toast.success(`Reminder sent to ${student.name}`);
     } catch (e) {
@@ -2766,7 +2822,8 @@ export function LibraryAdminDashboard({
             message: `Please pay your bill.`,
             type: 'bill',
             created_at: serverTimestamp(),
-            read: false
+            read: false,
+            libraryId: library.id
           });
 
           createdCount++;
@@ -2835,7 +2892,8 @@ export function LibraryAdminDashboard({
                         message: 'Please pay your renewal bill.',
                         type: 'bill',
                         created_at: serverTimestamp(),
-                        read: false
+                        read: false,
+                        libraryId: library.id
                     });
                     createdCount++;
                 }
@@ -2977,13 +3035,18 @@ export function LibraryAdminDashboard({
         const qP = query(collection(db, 'student_payments'), where('billId', '==', currentBillId));
         const pSnap = await getDocs(qP);
         if (!pSnap.empty) {
-          await updateDoc(doc(db, 'student_payments', pSnap.docs[0].id), {
+          const pRef = doc(db, 'student_payments', pSnap.docs[0].id);
+          const pSnapDoc = await getDoc(pRef);
+          const oldPayment = pSnapDoc.exists() ? pSnapDoc.data() : null;
+          const pUpdate = {
             amount: payableAmount,
             method: renewalForm.paymentMethod,
             status: 'paid',
             paidAt: serverTimestamp(),
             updatedAt: serverTimestamp()
-          });
+          };
+          await updateDoc(pRef, pUpdate);
+          await logAudit('UPDATE_PAYMENT', { billId: currentBillId }, 'payment', pRef.id, oldPayment, pUpdate);
         } else {
           await addDoc(collection(db, 'student_payments'), {
             studentUid: renewingStudent.id || renewingStudent.uid,
@@ -3007,7 +3070,8 @@ export function LibraryAdminDashboard({
         message: renewalForm.paymentStatus === 'paid' ? 'Your membership has been renewed.' : 'Please pay your renewal bill.',
         type: 'bill',
         created_at: serverTimestamp(),
-        read: false
+        read: false,
+        libraryId: library.id
       });
       
       setRenewingStudent(null);
@@ -3171,14 +3235,27 @@ export function LibraryAdminDashboard({
       }
       
       // Update staff doc instead of deleting
-      await updateDoc(doc(db, 'users', staffUid), {
+      const staffRef = doc(db, 'users', staffUid);
+      const staffSnap = await getDoc(staffRef);
+      const oldData = staffSnap.exists() ? staffSnap.data() : null;
+
+      const updates = {
         libraryId: deleteField(),
         accountStatus: 'released',
         approvalStatus: 'disabled',
         updatedAt: serverTimestamp()
-      });
+      };
 
-      await logAction('RELEASE_STAFF', { staffUid, name: staffName });
+      await updateDoc(staffRef, updates);
+
+      await logAudit(
+        'RELEASE_STAFF', 
+        { staffUid, name: staffName }, 
+        'user', 
+        staffUid, 
+        oldData, 
+        updates
+      );
       setStaffToDelete(null);
       toast.success('Staff removed successfully');
     } catch (error) {
@@ -3281,8 +3358,21 @@ export function LibraryAdminDashboard({
         }
       }
 
+      const studentDoc = await getDoc(doc(db, 'students', id));
+      const oldData = studentDoc.exists() ? studentDoc.data() : null;
+
       await updateDoc(doc(db, 'students', id), updateData);
       
+      // Audit logging for student update
+      await logAudit(
+        'UPDATE_STUDENT', 
+        { studentId: id, name: editingStudent.name }, 
+        'student', 
+        id, 
+        oldData, 
+        updateData
+      );
+
       // Sync with users collection if linked
       if (uid) {
         await updateDoc(doc(db, 'users', uid), {
@@ -3436,7 +3526,8 @@ export function LibraryAdminDashboard({
         type: 'inquiry',
         targetId: inquiryRef.id,
         read: false,
-        created_at: serverTimestamp()
+        created_at: serverTimestamp(),
+        libraryId: library.id
       });
 
       setIsAddingInquiry(false);
@@ -3453,7 +3544,21 @@ export function LibraryAdminDashboard({
   const handleUpdateInquiry = async (id: string, updates: Partial<Inquiry>) => {
     setUpdatingInquiryId(id);
     try {
-      await updateDoc(doc(db, 'inquiries', id), updates);
+      const inquiryRef = doc(db, 'inquiries', id);
+      const inquirySnap = await getDoc(inquiryRef);
+      const oldData = inquirySnap.exists() ? inquirySnap.data() : null;
+
+      await updateDoc(inquiryRef, updates);
+
+      await logAudit(
+        'UPDATE_INQUIRY', 
+        { inquiryId: id }, 
+        'inquiry', 
+        id, 
+        oldData, 
+        updates
+      );
+
       toast.success('Inquiry updated');
     } catch (error) {
       toast.error('Failed to update inquiry');
@@ -3624,11 +3729,26 @@ export function LibraryAdminDashboard({
         }
         const duration = differenceInMinutes(logoutTime, loginTime);
 
-        await updateDoc(doc(db, 'attendance_logs', activeRecord.id), {
+        const attendanceRef = doc(db, 'attendance_logs', activeRecord.id);
+        const attendanceSnap = await getDoc(attendanceRef);
+        const oldAttendance = attendanceSnap.exists() ? attendanceSnap.data() : null;
+        
+        const attendanceUpdates = {
           logoutTime: logoutTime,
           status: 'completed',
           durationMinutes: duration
-        });
+        };
+
+        await updateDoc(attendanceRef, attendanceUpdates);
+        
+        await logAudit(
+          'STUDENT_LOGOUT', 
+          { studentId: student.id, name: student.name }, 
+          'attendance', 
+          activeRecord.id, 
+          oldAttendance, 
+          attendanceUpdates
+        );
 
         const planLimitHours = parsePlanLimitHours(student.planDuration);
         if (planLimitHours > 0) {
@@ -3985,7 +4105,8 @@ export function LibraryAdminDashboard({
               targetId: payingInvoice.id,
               read: false,
               created_at: serverTimestamp(),
-              createdAt: serverTimestamp()
+              createdAt: serverTimestamp(),
+              libraryId: library?.id
             })
           );
           await Promise.all(notifPromises);
@@ -11498,11 +11619,18 @@ export function LibraryAdminDashboard({
                   onClick={async () => {
                     setIsProcessingApprove(true);
                     try {
-                      await updateDoc(doc(db, 'bills', verifyingBill.bill.id), { 
+                      const billRef = doc(db, 'bills', verifyingBill.bill.id);
+                      const billSnap = await getDoc(billRef);
+                      const oldBill = billSnap.exists() ? billSnap.data() : null;
+                      
+                      const billUpdates = { 
                         status: 'paid', 
                         paidAt: serverTimestamp(),
                         rejectionReason: null 
-                      });
+                      };
+                      await updateDoc(billRef, billUpdates);
+                      
+                      await logAudit('APPROVE_BILL', { billId: verifyingBill.bill.id }, 'bill', verifyingBill.bill.id, oldBill, billUpdates);
 
                       const studentObj = verifyingBill.student || students.find(s => s.id === verifyingBill.bill.studentUid || s.uid === verifyingBill.bill.studentUid);
                       const studentId = studentObj?.id || verifyingBill.bill.studentUid;
@@ -11515,13 +11643,20 @@ export function LibraryAdminDashboard({
                       );
                       const pSnap = await getDocs(q);
                       if (!pSnap.empty) {
-                        await updateDoc(doc(db, 'student_payments', pSnap.docs[0].id), { 
+                        const paymentRef = doc(db, 'student_payments', pSnap.docs[0].id);
+                        const paymentSnap = await getDoc(paymentRef);
+                        const oldPayment = paymentSnap.exists() ? paymentSnap.data() : null;
+                        
+                        const paymentUpdates = { 
                           status: 'paid', 
                           paidAt: serverTimestamp() 
-                        });
+                        };
+                        await updateDoc(paymentRef, paymentUpdates);
+                        
+                        await logAudit('APPROVE_PAYMENT', { paymentId: pSnap.docs[0].id }, 'student_payment', pSnap.docs[0].id, oldPayment, paymentUpdates);
                       } else {
                         // Create payment record if it doesn't exist (e.g. cash walk-in)
-                        await addDoc(collection(db, 'student_payments'), {
+                        const newPaymentData = {
                           studentUid: studentId,
                           studentName: studentName,
                           libraryId: library?.id,
@@ -11531,7 +11666,10 @@ export function LibraryAdminDashboard({
                           paidAt: serverTimestamp(),
                           billId: verifyingBill.bill.id,
                           createdAt: serverTimestamp()
-                        });
+                        };
+                        const paymentRef = await addDoc(collection(db, 'student_payments'), newPaymentData);
+                        
+                        await logAudit('CREATE_PAYMENT', { paymentId: paymentRef.id }, 'student_payment', paymentRef.id, null, newPaymentData);
                       }
 
                       if (studentId) {
@@ -11544,12 +11682,19 @@ export function LibraryAdminDashboard({
                           newExpiry = addMonths(new Date(), 1);
                         }
 
-                        await updateDoc(doc(db, 'students', studentId), { 
+                        const studentRef = doc(db, 'students', studentId);
+                        const studentSnap = await getDoc(studentRef);
+                        const oldStudent = studentSnap.exists() ? studentSnap.data() : null;
+                        
+                        const studentUpdates = { 
                           lastPayment: serverTimestamp(), 
                           status: 'active',
                           paymentStatus: 'paid',
                           expiryDate: newExpiry 
-                        });
+                        };
+                        await updateDoc(studentRef, studentUpdates);
+                        
+                        await logAudit('UPDATE_STUDENT_STATUS', { studentId }, 'student', studentId, oldStudent, studentUpdates);
 
                         // Send notification within same scope where newExpiry is available
                         await addDoc(collection(db, 'notifications'), {
@@ -11558,7 +11703,8 @@ export function LibraryAdminDashboard({
                           message: `Payment verified successfully.`,
                           type: 'bill',
                           created_at: serverTimestamp(),
-                          read: false
+                          read: false,
+                          libraryId: library.id
                         }).catch(err => console.error("Notification failed:", err));
                       }
 

@@ -2026,6 +2026,24 @@ function MainApp() {
 
           // Single library membership or Super Admin
           const session = await createAuthSession(userProfile, memberships);
+          
+          // Sync claims with backend to ensure Firestore Rules performance
+          try {
+            const token = await firebaseUser.getIdToken();
+            const syncResp = await fetch('/api/auth/sync-claims', {
+              headers: { 'Authorization': `Bearer ${token}` }
+            });
+            if (syncResp.ok) {
+              const syncData = await syncResp.json();
+              if (syncData.synced) {
+                // Force token refresh to pick up new claims immediately
+                await firebaseUser.getIdToken(true);
+              }
+            }
+          } catch (syncErr) {
+            console.warn("Silent claims sync failed:", syncErr);
+          }
+
           updateUserState({
             ...session.userProfile,
             role: session.role,

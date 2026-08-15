@@ -3,8 +3,10 @@
   "appId": "1:2185411235:web:16f4a6fd467029bc015d16",
   "apiKey": "AIzaSyCcedVwqSDDBKinEhUpvkLwtIEaF81AsYA",
   "authDomain": "subtle-presence-200406.firebaseapp.com",
-  "firestoreDatabaseId": "ai-studio-db4fb652-2c4b-45f2-a9ed-700d575f45eb",
+  "firestoreDatabaseId": "ai-studio-libsaasmultitena-db4fb652-2c4b-45f2-a9ed-700d575f45eb",
   "storageBucket": "subtle-presence-200406.firebasestorage.app",
   "messagingSenderId": "2185411235",
-  "measurementId": ""
+  "measurementId": "",
+  "oAuthClientId": "2185411235-2fm0lvjq6u07tl0qdgtjb6j8vb2q90s9.apps.googleusercontent.com",
+  "recaptchaSiteKey": ""
 }

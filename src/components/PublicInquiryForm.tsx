@@ -140,7 +140,8 @@ export function PublicInquiryForm() {
             type: 'inquiry',
             targetId: inquiryRef.id,
             read: false,
-            created_at: serverTimestamp()
+            created_at: serverTimestamp(),
+            libraryId: library.id || libraryId
           });
         } catch (notifyError) {
           console.error("Failed to create notification:", notifyError);

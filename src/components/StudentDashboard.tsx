@@ -405,7 +405,8 @@ export function StudentDashboard({ user, activeView = 'dashboard', onViewChange 
           created_at: serverTimestamp(),
           read: false,
           billId: payingBill.id,
-          targetId: payingBill.id
+          targetId: payingBill.id,
+          libraryId: library.id
         }).catch(err => console.warn("Failed to notify owner:", err));
       }
 
@@ -519,7 +520,8 @@ export function StudentDashboard({ user, activeView = 'dashboard', onViewChange 
           type: 'inquiry',
           targetId: inqRef.id,
           read: false,
-          created_at: serverTimestamp()
+          created_at: serverTimestamp(),
+          libraryId: student.libraryId
         }).catch(err => console.warn("Notif error:", err));
       }
 

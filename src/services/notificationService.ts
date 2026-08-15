@@ -175,6 +175,14 @@ export interface SendNotificationParams {
 }
 
 export async function sendNotification(params: SendNotificationParams): Promise<string> {
+  if (!params.libraryId) {
+    console.error('sendNotification: libraryId is required');
+    // We throw in dev to catch missing libraryIds early
+    if (process.env.NODE_ENV !== 'production') {
+      throw new Error('libraryId is required for notifications');
+    }
+  }
+
   try {
     const docRef = await addDoc(collection(db, 'notifications'), {
       user_uid: params.userUid,
@@ -186,6 +194,7 @@ export async function sendNotification(params: SendNotificationParams): Promise<
       libraryId: params.libraryId || '',
       imageUrl: params.imageUrl || '',
       read: false,
+      is_read: false, // For interface compatibility
       created_at: serverTimestamp(),
       createdAt: serverTimestamp(),
     });

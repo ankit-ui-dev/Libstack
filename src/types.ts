@@ -97,6 +97,7 @@ export interface Library {
   paymentMode?: 'manual' | 'automatic' | 'both';
   razorpayKeyId?: string;
   razorpayKeySecret?: string;
+  razorpayWebhookSecret?: string;
   is24Hours?: boolean;
   openTime?: string | null;
   closeTime?: string | null;
@@ -247,6 +248,7 @@ export interface Inquiry {
 export interface AppNotification {
   id: string;
   user_uid: string;
+  libraryId: string;
   title: string;
   message: string;
   type: 'bill' | 'reminder' | 'system' | 'payment' | 'student' | 'inquiry' | 'follow_up' | 'platform_billing';
@@ -260,6 +262,21 @@ export interface AppNotification {
   attachment?: string;
   avatar?: string;
   screenshotUrl?: string;
+}
+
+export interface AuditLog {
+  id?: string;
+  action: string;
+  who: string;
+  whoEmail?: string;
+  userRole?: string;
+  when: any; // Timestamp
+  libraryId: string;
+  entityType?: string;
+  entityId?: string;
+  oldData?: any;
+  newData?: any;
+  details?: any;
 }
 
 export interface OTPTracker {

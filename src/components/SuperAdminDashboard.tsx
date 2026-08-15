@@ -1,8 +1,11 @@
+import { DEFAULT_ROLE_PERMISSIONS } from '../lib/auth/authService';
 import React, { useState, useEffect, useContext, useMemo } from 'react';
 import { ThemeContext } from '../App';
 import { themes } from '../constants';
 import { db, auth, handleFirestoreError, OperationType } from '../lib/firebase';
 import { logAudit } from '../lib/logger';
+import JSZip from 'jszip';
+import { saveAs } from 'file-saver';
 import { 
   collection, 
   onSnapshot, 
@@ -301,6 +304,62 @@ export function SuperAdminDashboard({ user, activeView: propActiveView = 'dashbo
     });
   };
 
+  const [isExporting, setIsExporting] = useState(false);
+
+  const handleExportLibraryData = async (libId: string) => {
+    const lib = libraries.find(l => l.id === libId);
+    if (!lib) {
+      toast.error("Library not found");
+      return;
+    }
+
+    setIsExporting(true);
+    toast.info(`Preparing data export for ${lib.name}...`);
+
+    try {
+      const zip = new JSZip();
+      const collectionsToExport = [
+        'students', 
+        'users', // Staff
+        'seats', 
+        'student_payments', 
+        'invoices', 
+        'attendance_logs', 
+        'expenses', 
+        'bills', 
+        'inquiries', 
+        'notifications', 
+        'audit_logs'
+      ];
+
+      for (const colName of collectionsToExport) {
+        const q = query(collection(db, colName), where('libraryId', '==', libId));
+        const snap = await getDocs(q);
+        const data = snap.docs.map(d => ({ id: d.id, ...d.data() }));
+        
+        // Add to ZIP as JSON
+        zip.file(`${colName}.json`, JSON.stringify(data, null, 2));
+      }
+
+      // Add library profile
+      zip.file('library_profile.json', JSON.stringify(lib, null, 2));
+
+      // Generate ZIP
+      const content = await zip.generateAsync({ type: 'blob' });
+      saveAs(content, `LibStack_Export_${lib.name.replace(/\s+/g, '_')}_${format(new Date(), 'yyyyMMdd')}.zip`);
+
+      // Audit Log for Export
+      await logAudit('EXPORT_LIBRARY_DATA', { libraryId: libId, libraryName: lib.name }, 'library', libId);
+
+      toast.success(`Export completed for ${lib.name}`);
+    } catch (error) {
+      console.error("Export failed:", error);
+      toast.error("Failed to export library data");
+    } finally {
+      setIsExporting(false);
+    }
+  };
+
   useEffect(() => {
     const runSystemMaintenance = async () => {
       if (user.role !== 'super-admin') return;
@@ -350,13 +409,12 @@ export function SuperAdminDashboard({ user, activeView: propActiveView = 'dashbo
             });
 
             if (newSubStatus === "suspended") {
-              await addDoc(collection(db, "audit_logs"), {
-                action: "AUTO_SUSPENSION",
-                details: { libraryId: lib.id, reason: "Payment overdue beyond grace period" },
-                timestamp: serverTimestamp(),
-                userId: user.uid,
-                userRole: "super-admin"
-              });
+            await logAudit(
+              "AUTO_SUSPENSION", 
+              { libraryId: lib.id, reason: "Payment overdue beyond grace period" },
+              'library',
+              lib.id
+            );
             }
             updatesCount++;
           }
@@ -841,8 +899,17 @@ export function SuperAdminDashboard({ user, activeView: propActiveView = 'dashbo
         console.warn("Consolidation before approval error:", consolidationErr);
       }
 
-      // 1. Approve User
-      await updateDoc(doc(db, 'users', uid), { 
+      // 1. Clear existing memberships to enforce SINGLE LIBRARY rule for staff/admin
+      const membershipsQ = query(collection(db, 'memberships'), where('userId', '==', uid));
+      const membershipsSnap = await getDocs(membershipsQ);
+      const batch = writeBatch(db);
+      membershipsSnap.docs.forEach(mDoc => {
+        batch.delete(mDoc.ref);
+      });
+
+      // 2. Approve User
+      const userRef = doc(db, 'users', uid);
+      batch.update(userRef, { 
         approvalStatus: 'approved',
         verificationStatus: 'approved',
         accountStatus: 'active'
@@ -903,10 +970,51 @@ export function SuperAdminDashboard({ user, activeView: propActiveView = 'dashbo
         ownerUid: uid,
         createdAt: serverTimestamp(),
       };
-      const libRef = await addDoc(collection(db, 'libraries'), libData);
+      const libRef = doc(collection(db, 'libraries'));
+      batch.set(libRef, {
+        ...libData,
+        id: libRef.id,
+        ownerUid: uid
+      });
 
       // 3. Link Library to User
-      await updateDoc(doc(db, 'users', uid), { libraryId: libRef.id });
+      batch.update(userRef, { 
+        libraryId: libRef.id,
+        role: 'library-admin',
+        memberships: {
+          [libRef.id]: {
+            role: 'library-admin',
+            status: 'active',
+            libraryName: libData.name
+          }
+        }
+      });
+
+      // 4. Create NEW Membership
+      const memRef = doc(db, 'memberships', `${uid}_${libRef.id}`);
+      batch.set(memRef, {
+        userId: uid,
+        libraryId: libRef.id,
+        libraryName: libData.name,
+        role: 'library-admin',
+        status: 'active',
+        joinedAt: serverTimestamp(),
+        permissions: DEFAULT_ROLE_PERMISSIONS['library-admin']
+      });
+
+      await batch.commit();
+
+      // Audit Logging
+      await logAudit(
+        'LIBRARY_APPROVED', 
+        { 
+          libraryId: libRef.id, 
+          libraryName: libData.name, 
+          adminUid: uid 
+        }, 
+        'library', 
+        libRef.id
+      );
 
       // 4. Immediately Generate the First Invoice for this library corresponding to the chosen plan, duration, discount, and taxes
       const invoiceData = {
@@ -942,7 +1050,8 @@ export function SuperAdminDashboard({ user, activeView: propActiveView = 'dashbo
         message: `Your library "${libData.name}" has been approved. You can now access your dashboard in Trial mode.`,
         type: 'system',
         read: false,
-        created_at: serverTimestamp()
+        created_at: serverTimestamp(),
+        libraryId: libRef.id
       });
 
       await addDoc(collection(db, 'notifications'), {
@@ -952,17 +1061,17 @@ export function SuperAdminDashboard({ user, activeView: propActiveView = 'dashbo
         type: "platform_billing",
         targetId: invoiceRef.id,
         read: false,
-        created_at: serverTimestamp()
+        created_at: serverTimestamp(),
+        libraryId: libRef.id
       });
 
       // Audit Log
-      await addDoc(collection(db, 'audit_logs'), {
-        action: 'APPROVE_LIBRARY',
-        details: { libraryId: libRef.id, libraryName: libData.name, adminUid: uid },
-        timestamp: serverTimestamp(),
-        userId: user.uid,
-        userRole: 'super-admin'
-      });
+      await logAudit(
+        'APPROVE_LIBRARY', 
+        { libraryId: libRef.id, libraryName: libData.name, adminUid: uid }, 
+        'library', 
+        libRef.id
+      );
 
       toast.success('Admin approved and library created successfully.');
     } catch (error) {
@@ -1081,6 +1190,10 @@ export function SuperAdminDashboard({ user, activeView: propActiveView = 'dashbo
   const handleDeleteLibrary = async (libId: string) => {
     setIsDeleting(true);
     try {
+      const libRef = doc(db, 'libraries', libId);
+      const libSnap = await getDoc(libRef);
+      const oldLibData = libSnap.exists() ? libSnap.data() : null;
+
       const collections = ["students", "attendance_logs", "student_payments", "inquiries", "bills", "invoices", "users", "expenses", "discount_requests"];
       
       for (const col of collections) {
@@ -1120,13 +1233,14 @@ export function SuperAdminDashboard({ user, activeView: propActiveView = 'dashbo
       
       await deleteDoc(doc(db, "libraries", libId));
       
-      await addDoc(collection(db, "audit_logs"), {
-        action: "DELETE_LIBRARY",
-        details: { libraryId: libId },
-        timestamp: serverTimestamp(),
-        userId: user.uid,
-        userRole: "super-admin"
-      });
+      await logAudit(
+        "DELETE_LIBRARY", 
+        { libraryId: libId },
+        'library',
+        libId,
+        oldLibData,
+        null
+      );
 
       setIsDeleting(false);
       setLibToDelete(null);
@@ -1400,28 +1514,58 @@ export function SuperAdminDashboard({ user, activeView: propActiveView = 'dashbo
     
     setIsUpdatingStatus(true);
     try {
-      await updateDoc(doc(db, 'invoices', invoiceToUpdate.id), { 
+      const invRef = doc(db, 'invoices', invoiceToUpdate.id);
+      const invSnap = await getDoc(invRef);
+      const oldInvoiceData = invSnap.exists() ? invSnap.data() : null;
+
+      const invoiceUpdates = { 
         status: 'paid',
         paidAt: serverTimestamp()
-      });
+      };
+
+      await updateDoc(invRef, invoiceUpdates);
+
+      // Audit Log for invoice update
+      await logAudit(
+        'VERIFY_PLATFORM_INVOICE', 
+        { invoiceId: invoiceToUpdate.id }, 
+        'invoice', 
+        invoiceToUpdate.id, 
+        oldInvoiceData, 
+        invoiceUpdates
+      );
 
       // Send verification success notification to library admin/staff
       try {
-        const invDoc = await getDoc(doc(db, 'invoices', invoiceToUpdate.id));
-        if (invDoc.exists()) {
-          const invData = invDoc.data();
+        const invData = oldInvoiceData; // Use captured data
+        if (invData) {
           const libraryId = invData.libraryId;
           
+          const libRef = doc(db, 'libraries', libraryId);
+          const libSnap = await getDoc(libRef);
+          const oldLibData = libSnap.exists() ? libSnap.data() : null;
+
           // Transition the library subscription status to Active and billingMode to paid
-          await updateDoc(doc(db, 'libraries', libraryId), {
+          const libUpdates = {
             subscriptionStatus: 'active',
             billingMode: 'paid',
             lastPaidInvoiceId: invoiceToUpdate.id,
             lastPaymentDate: serverTimestamp()
-          });
+          };
 
-          const libDoc = await getDoc(doc(db, 'libraries', libraryId));
-          const libData = libDoc.exists() ? libDoc.data() : null;
+          await updateDoc(libRef, libUpdates);
+          
+          // Audit Log for library status update
+          await logAudit(
+            'ACTIVATE_LIBRARY_SUBSCRIPTION', 
+            { libraryId }, 
+            'library', 
+            libraryId, 
+            oldLibData, 
+            libUpdates
+          );
+
+          const libData = oldLibData;
           
           const staffQ = query(collection(db, 'users'), where('libraryId', '==', libraryId));
           const staffSnap = await getDocs(staffQ);
@@ -1446,7 +1590,8 @@ export function SuperAdminDashboard({ user, activeView: propActiveView = 'dashbo
               targetId: invoiceToUpdate.id,
               read: false,
               created_at: serverTimestamp(),
-              createdAt: serverTimestamp()
+              createdAt: serverTimestamp(),
+              libraryId: libraryId
             })
           );
           await Promise.all(notifPromises);
@@ -1486,13 +1631,18 @@ export function SuperAdminDashboard({ user, activeView: propActiveView = 'dashbo
       const gst = Math.round((taxable * (inv.gstPercentage || 18)) / 100);
       const final = taxable + gst;
 
-      await updateDoc(doc(db, 'invoices', inv.id), {
+      const invoiceRef = doc(db, 'invoices', inv.id);
+      const invUpdates = {
         discountAmount: discAmt,
         gstAmount: gst,
         finalAmount: final,
         version: (inv.version || 1) + 1,
         updatedAt: serverTimestamp()
-      });
+      };
+
+      await updateDoc(invoiceRef, invUpdates);
+
+      await logAudit('UPDATE_INVOICE_DISCOUNT', { invoiceId: inv.id, discount: discAmt }, 'invoice', inv.id, inv, invUpdates);
 
       await updateDoc(doc(db, 'discount_requests', req.id), {
         status: 'approved',
@@ -1512,7 +1662,8 @@ export function SuperAdminDashboard({ user, activeView: propActiveView = 'dashbo
             message: `Your discount request for ${inv.billingMonth} has been approved! New amount: ₹${final.toFixed(2)}`,
             type: 'bill',
             read: false,
-            created_at: serverTimestamp()
+            created_at: serverTimestamp(),
+            libraryId: inv.libraryId
           })
         );
         
@@ -1526,7 +1677,8 @@ export function SuperAdminDashboard({ user, activeView: propActiveView = 'dashbo
               message: `Your discount request for ${inv.billingMonth} has been approved! New amount: ₹${final.toFixed(2)}`,
               type: 'bill',
               read: false,
-              created_at: serverTimestamp()
+              created_at: serverTimestamp(),
+              libraryId: inv.libraryId
             })
           );
         }
@@ -2602,6 +2754,16 @@ export function SuperAdminDashboard({ user, activeView: propActiveView = 'dashbo
                             <Button 
                               variant="ghost" 
                               size="icon"
+                              className="rounded-xl h-8 w-8 text-slate-400 hover:text-emerald-500 hover:bg-emerald-50"
+                              onClick={() => handleExportLibraryData(lib.id)}
+                              disabled={isExporting}
+                              title="Export All Data (ZIP)"
+                            >
+                              {isExporting ? <Loader2 size={14} className="animate-spin" /> : <Download size={14} />}
+                            </Button>
+                            <Button 
+                              variant="ghost" 
+                              size="icon"
                               className="rounded-xl h-8 w-8 text-slate-400 hover:text-red-500 hover:bg-red-50"
                               onClick={() => setLibToDelete(lib)}
                               title="Delete Library"
@@ -2662,16 +2824,25 @@ export function SuperAdminDashboard({ user, activeView: propActiveView = 'dashbo
                               <SelectItem value="suspended">Suspended</SelectItem>
                             </SelectContent>
                           </Select>
-                          {user.role === 'super-admin' && (
-                            <Button 
+                           <Button 
                               variant="ghost" 
                               size="sm" 
-                              className="rounded-xl h-8 text-red-500 hover:text-red-600 hover:bg-red-50" 
-                              onClick={() => setLibToDelete(lib)}
+                              className="rounded-xl h-8 text-emerald-600 hover:bg-emerald-50" 
+                              onClick={() => handleExportLibraryData(lib.id)}
+                              disabled={isExporting}
                             >
-                              <Trash2 size={14} />
+                              <Download size={14} className="mr-1" /> Export
                             </Button>
-                          )}
+                            {user.role === 'super-admin' && (
+                              <Button 
+                                variant="ghost" 
+                                size="sm" 
+                                className="rounded-xl h-8 text-red-500 hover:text-red-600 hover:bg-red-50" 
+                                onClick={() => setLibToDelete(lib)}
+                              >
+                                <Trash2 size={14} />
+                              </Button>
+                            )}
                         </div>
                       </div>
                     )}
@@ -4003,18 +4174,32 @@ export function SuperAdminDashboard({ user, activeView: propActiveView = 'dashbo
                   if (invoiceToUpdate?.currentStatus === 'verifying') {
                     setIsUpdatingStatus(true);
                     try {
-                      await updateDoc(doc(db, 'invoices', invoiceToUpdate.id), { 
+                      const invoiceRef = doc(db, 'invoices', invoiceToUpdate.id);
+                      const invSnap = await getDoc(invoiceRef);
+                      const oldInv = invSnap.exists() ? invSnap.data() : null;
+                      
+                      const invUpdates = { 
                         status: 'pending', 
                         transactionId: null, 
                         screenshotUrl: null 
-                      });
-
+                      };
+                      await updateDoc(invoiceRef, invUpdates);
+                      
                       // Send rejection notification to library admin/staff
                       try {
                         const invDoc = await getDoc(doc(db, 'invoices', invoiceToUpdate.id));
                         if (invDoc.exists()) {
                           const invData = invDoc.data();
                           const libraryId = invData.libraryId;
+
+                          await logAudit(
+                            'REJECT_INVOICE_PAYMENT', 
+                            { invoiceId: invoiceToUpdate.id, libraryId: libraryId },
+                            'invoice',
+                            invoiceToUpdate.id,
+                            oldInv,
+                            invUpdates
+                          );
                           
                           const libDoc = await getDoc(doc(db, 'libraries', libraryId));
                           const libData = libDoc.exists() ? libDoc.data() : null;
@@ -4042,7 +4227,8 @@ export function SuperAdminDashboard({ user, activeView: propActiveView = 'dashbo
                               targetId: invoiceToUpdate.id,
                               read: false,
                               created_at: serverTimestamp(),
-                              createdAt: serverTimestamp()
+                              createdAt: serverTimestamp(),
+                              libraryId: libraryId
                             })
                           );
                           await Promise.all(notifPromises);

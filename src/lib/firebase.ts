@@ -1,11 +1,40 @@
 import { initializeApp } from 'firebase/app';
 import { getAuth } from 'firebase/auth';
 import { getFirestore, doc, getDocFromServer, collection, addDoc, serverTimestamp } from 'firebase/firestore';
+import { initializeAppCheck, ReCaptchaEnterpriseProvider } from 'firebase/app-check';
 import firebaseConfig from '../../firebase-applet-config.json';
 
 const app = initializeApp(firebaseConfig);
-export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
-export const auth = getAuth(app);
+
+// Initialize App Check for production
+if (typeof window !== 'undefined' && (import.meta as any).env.PROD) {
+  // Use VITE_RECAPTCHA_SITE_KEY from environment variables
+  const siteKey = (import.meta as any).env.VITE_RECAPTCHA_SITE_KEY;
+  if (siteKey) {
+    initializeAppCheck(app, {
+      provider: new ReCaptchaEnterpriseProvider(siteKey),
+      isTokenAutoRefreshEnabled: true
+    });
+  }
+}
+
+let db: any;
+let auth: any;
+
+try {
+  db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
+} catch (err) {
+  console.error("Firestore initialization failed:", err);
+  db = getFirestore(app); // Fallback to default
+}
+
+try {
+  auth = getAuth(app);
+} catch (err) {
+  console.error("Auth initialization failed:", err);
+}
+
+export { db, auth };
 
 // Secondary app for creating accounts without logging out the active admin
 export const secondaryApp = initializeApp(firebaseConfig, 'SecondaryApp');
@@ -52,7 +81,7 @@ export function handleFirestoreError(error: unknown, operationType: OperationTyp
       emailVerified: auth.currentUser?.emailVerified,
       isAnonymous: auth.currentUser?.isAnonymous,
       tenantId: auth.currentUser?.tenantId,
-      providerInfo: auth.currentUser?.providerData?.map(provider => ({
+      providerInfo: auth.currentUser?.providerData?.map((provider: any) => ({
         providerId: provider.providerId,
         email: provider.email,
       })) || []

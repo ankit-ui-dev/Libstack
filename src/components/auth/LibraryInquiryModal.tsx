@@ -207,7 +207,8 @@ export const LibraryInquiryModal: React.FC<LibraryInquiryModalProps> = ({ isOpen
             type: 'inquiry',
             targetId: inqRef.id,
             read: false,
-            created_at: serverTimestamp()
+            created_at: serverTimestamp(),
+            libraryId: selectedLibrary.id
           });
         } catch (notifyErr) {
           console.warn("Notification send warning:", notifyErr);
