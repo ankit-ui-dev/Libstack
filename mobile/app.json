@@ -1,0 +1,44 @@
+{
+  "expo": {
+    "name": "LibStack",
+    "slug": "libstack-mobile",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "icon": "./assets/icon.png",
+    "userInterfaceStyle": "light",
+    "splash": {
+      "image": "./assets/splash.png",
+      "resizeMode": "contain",
+      "backgroundColor": "#2563eb"
+    },
+    "assetBundlePatterns": [
+      "**/*"
+    ],
+    "ios": {
+      "supportsTablet": true,
+      "bundleIdentifier": "in.libstack.mobile",
+      "infoPlist": {
+        "NSCameraUsageDescription": "LibStack requires camera access for QR code scanning during student check-in."
+      }
+    },
+    "android": {
+      "adaptiveIcon": {
+        "foregroundImage": "./assets/adaptive-icon.png",
+        "backgroundColor": "#2563eb"
+      },
+      "package": "in.libstack.mobile",
+      "permissions": [
+        "INTERNET",
+        "CAMERA"
+      ]
+    },
+    "web": {
+      "favicon": "./assets/favicon.png"
+    },
+    "extra": {
+      "eas": {
+        "projectId": "libstack-mobile-app"
+      }
+    }
+  }
+}
