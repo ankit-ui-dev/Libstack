@@ -43,7 +43,7 @@ export const LibraryTabNavigator: React.FC = () => {
         component={LibraryHomeScreen}
         options={{
           tabBarLabel: 'Home',
-          tabBarIcon: ({ focused }) => <TabIcon icon="🏠" focused={focused} />
+          tabBarIcon: ({ focused }: { focused: boolean }) => <TabIcon icon="🏠" focused={focused} />
         }}
       />
       <Tab.Screen
@@ -51,7 +51,7 @@ export const LibraryTabNavigator: React.FC = () => {
         component={LibraryStudentsScreen}
         options={{
           tabBarLabel: 'Students',
-          tabBarIcon: ({ focused }) => <TabIcon icon="👥" focused={focused} />
+          tabBarIcon: ({ focused }: { focused: boolean }) => <TabIcon icon="👥" focused={focused} />
         }}
       />
       <Tab.Screen
@@ -59,7 +59,7 @@ export const LibraryTabNavigator: React.FC = () => {
         component={LibrarySeatsScreen}
         options={{
           tabBarLabel: 'Seats',
-          tabBarIcon: ({ focused }) => <TabIcon icon="🪑" focused={focused} />
+          tabBarIcon: ({ focused }: { focused: boolean }) => <TabIcon icon="🪑" focused={focused} />
         }}
       />
       <Tab.Screen
@@ -67,7 +67,7 @@ export const LibraryTabNavigator: React.FC = () => {
         component={LibraryAttendanceScreen}
         options={{
           tabBarLabel: 'Attendance',
-          tabBarIcon: ({ focused }) => <TabIcon icon="📅" focused={focused} />
+          tabBarIcon: ({ focused }: { focused: boolean }) => <TabIcon icon="📅" focused={focused} />
         }}
       />
       <Tab.Screen
@@ -75,7 +75,7 @@ export const LibraryTabNavigator: React.FC = () => {
         component={LibraryFeesScreen}
         options={{
           tabBarLabel: 'Fees',
-          tabBarIcon: ({ focused }) => <TabIcon icon="💳" focused={focused} />
+          tabBarIcon: ({ focused }: { focused: boolean }) => <TabIcon icon="💳" focused={focused} />
         }}
       />
       <Tab.Screen
@@ -83,7 +83,7 @@ export const LibraryTabNavigator: React.FC = () => {
         component={LibraryMoreScreen}
         options={{
           tabBarLabel: 'More',
-          tabBarIcon: ({ focused }) => <TabIcon icon="⚙️" focused={focused} />
+          tabBarIcon: ({ focused }: { focused: boolean }) => <TabIcon icon="⚙️" focused={focused} />
         }}
       />
     </Tab.Navigator>

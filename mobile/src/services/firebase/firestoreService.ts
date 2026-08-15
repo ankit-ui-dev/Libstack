@@ -40,6 +40,7 @@ export const DEFAULT_ROLE_PERMISSIONS: Record<UserRole, string[]> = {
 };
 
 export const firestoreService = {
+  DEFAULT_ROLE_PERMISSIONS,
   /**
    * Resolves User Profile and Memberships cleanly by Firebase UID
    */

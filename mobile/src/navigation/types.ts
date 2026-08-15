@@ -26,6 +26,12 @@ export type StudentStackParamList = {
 };
 
 export type LibraryTabParamList = {
+  TabHome: undefined;
+  TabStudents: undefined;
+  TabSeats: undefined;
+  TabAttendance: undefined;
+  TabFees: undefined;
+  TabMore: undefined;
   LibraryHomeTab: undefined;
   LibraryStudentsTab: undefined;
   LibrarySeatsTab: undefined;
@@ -46,6 +52,9 @@ export type LibraryStackParamList = {
   LibraryFees: undefined;
   LibraryBillDetails: { billId: string };
   CreateBill: { studentUid?: string; studentName?: string };
+  Inquiries: undefined;
+  Notifications: undefined;
+  Profile: undefined;
   LibraryInquiries: undefined;
   LibraryNotifications: undefined;
   LibrarySettings: undefined;

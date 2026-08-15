@@ -21,6 +21,7 @@ import {
   PaymentRecord, 
   Inquiry, 
   AppNotification, 
+  LibraryNotification,
   Library, 
   Seat 
 } from '../../types';
@@ -78,7 +79,8 @@ export const libraryOpsService = {
       const seatsSnap = await getDocs(seatsQ);
       let occupiedSeats = 0;
       seatsSnap.docs.forEach(docSnap => {
-        if (docSnap.data().isOccupied) occupiedSeats++;
+        const data = docSnap.data();
+        if (data.isOccupied || data.status === 'occupied' || data.assignedStudentId) occupiedSeats++;
       });
       const availableSeats = Math.max(0, totalSeats - occupiedSeats);
 
@@ -247,7 +249,7 @@ export const libraryOpsService = {
       name: string;
       phone: string;
       email?: string;
-      seatNumber?: number;
+      seatNumber?: number | string;
       planName?: string;
       planType?: 'monthly' | 'weekly' | 'quarterly' | 'custom_date';
       amount?: number;
@@ -266,13 +268,14 @@ export const libraryOpsService = {
       planName: data.planName || 'Full Day',
       planType: data.planType || 'monthly',
       amount: Number(data.amount || 0),
+      monthlyFee: Number(data.amount || 0),
       joiningDate: data.joiningDate ? new Date(data.joiningDate) : new Date(),
       expiryDate: data.expiryDate ? new Date(data.expiryDate) : new Date(Date.now() + 30 * 24 * 60 * 60 * 1000),
       createdAt: serverTimestamp()
     };
 
-    if (data.seatNumber && Number(data.seatNumber) > 0) {
-      newStudentData.seatNumber = Number(data.seatNumber);
+    if (data.seatNumber && String(data.seatNumber).trim()) {
+      newStudentData.seatNumber = String(data.seatNumber);
     }
 
     const docRef = await addDoc(collection(db, 'students'), newStudentData);
@@ -311,8 +314,8 @@ export const libraryOpsService = {
       if (oldSeatNumber) {
         await this.releaseSeat(libraryId, oldSeatNumber, studentId);
       }
-      if (newSeatNumber && Number(newSeatNumber) > 0) {
-        await this.assignSeat(libraryId, Number(newSeatNumber), studentId, student.name);
+      if (newSeatNumber && String(newSeatNumber).trim()) {
+        await this.assignSeat(libraryId, newSeatNumber, studentId, student.name);
       }
     }
   },
@@ -353,24 +356,31 @@ export const libraryOpsService = {
     // Get recorded seats from 'seats' collection
     const seatsQ = query(collection(db, 'seats'), where('libraryId', '==', libraryId));
     const seatsSnap = await getDocs(seatsQ);
-    const existingSeatsMap = new Map<number, Seat>();
+    const existingSeatsMap = new Map<string, Seat>();
 
     seatsSnap.docs.forEach(docSnap => {
-      const s = { id: docSnap.id, ...docSnap.data() } as Seat;
-      existingSeatsMap.set(s.seatNumber, s);
+      const data = docSnap.data();
+      const s = { 
+        id: docSnap.id, 
+        ...data,
+        isOccupied: data.isOccupied ?? (data.status === 'occupied' || Boolean(data.assignedStudentId)),
+        assignedStudentUid: data.assignedStudentUid || data.assignedStudentId
+      } as Seat;
+      existingSeatsMap.set(String(s.seatNumber), s);
     });
 
     // Generate full seat list (1 to totalSeats)
     const result: Seat[] = [];
     for (let i = 1; i <= totalSeats; i++) {
-      if (existingSeatsMap.has(i)) {
-        result.push(existingSeatsMap.get(i)!);
+      const numStr = String(i);
+      if (existingSeatsMap.has(numStr)) {
+        result.push(existingSeatsMap.get(numStr)!);
       } else {
         result.push({
-          id: `seat_${libraryId}_${i}`,
+          id: `seat_${libraryId}_${numStr}`,
           libraryId,
-          seatNumber: i,
-          slot: 'full_day',
+          seatNumber: numStr,
+          status: 'available',
           isOccupied: false
         });
       }
@@ -381,7 +391,7 @@ export const libraryOpsService = {
 
   async assignSeat(
     libraryId: string, 
-    seatNumber: number, 
+    seatNumber: number | string, 
     studentId: string, 
     studentName?: string
   ): Promise<void> {
@@ -389,7 +399,8 @@ export const libraryOpsService = {
       throw new Error("Invalid parameters for seat assignment");
     }
 
-    const seatDocId = `seat_${libraryId}_${seatNumber}`;
+    const seatNumStr = String(seatNumber);
+    const seatDocId = `seat_${libraryId}_${seatNumStr}`;
     const seatRef = doc(db, 'seats', seatDocId);
 
     // Perform atomic transaction to prevent double allocation
@@ -398,16 +409,18 @@ export const libraryOpsService = {
 
       if (seatSnap.exists()) {
         const data = seatSnap.data();
-        if (data.isOccupied && data.assignedStudentUid && data.assignedStudentUid !== studentId) {
-          throw new Error(`Seat #${seatNumber} is already occupied by another student.`);
+        const currentStudentId = data.assignedStudentId || data.assignedStudentUid;
+        if ((data.isOccupied || data.status === 'occupied') && currentStudentId && currentStudentId !== studentId) {
+          throw new Error(`Seat #${seatNumStr} is already occupied by another student.`);
         }
       }
 
       transaction.set(seatRef, {
         libraryId,
-        seatNumber,
-        slot: 'full_day',
+        seatNumber: seatNumStr,
+        status: 'occupied',
         isOccupied: true,
+        assignedStudentId: studentId,
         assignedStudentUid: studentId,
         assignedStudentName: studentName || 'Student',
         updatedAt: serverTimestamp()
@@ -416,20 +429,23 @@ export const libraryOpsService = {
       // Update student record
       const studentRef = doc(db, 'students', studentId);
       transaction.update(studentRef, {
-        seatNumber,
+        seatNumber: seatNumStr,
         updatedAt: serverTimestamp()
       });
     });
   },
 
-  async releaseSeat(libraryId: string, seatNumber: number, studentId?: string): Promise<void> {
+  async releaseSeat(libraryId: string, seatNumber: number | string, studentId?: string): Promise<void> {
     if (!libraryId || !seatNumber) return;
 
-    const seatDocId = `seat_${libraryId}_${seatNumber}`;
+    const seatNumStr = String(seatNumber);
+    const seatDocId = `seat_${libraryId}_${seatNumStr}`;
     const seatRef = doc(db, 'seats', seatDocId);
 
     await updateDoc(seatRef, {
+      status: 'available',
       isOccupied: false,
+      assignedStudentId: null,
       assignedStudentUid: null,
       assignedStudentName: null,
       updatedAt: serverTimestamp()
@@ -718,9 +734,27 @@ export const libraryOpsService = {
     const notifs = snap.docs.map(d => ({ id: d.id, ...d.data() } as AppNotification));
 
     return notifs.sort((a, b) => {
-      const tA = a.created_at?.toDate ? a.created_at.toDate().getTime() : 0;
-      const tB = b.created_at?.toDate ? b.created_at.toDate().getTime() : 0;
+      const tA = a.created_at?.toDate ? a.created_at.toDate().getTime() : (a.createdAt?.toDate ? a.createdAt.toDate().getTime() : 0);
+      const tB = b.created_at?.toDate ? b.created_at.toDate().getTime() : (b.createdAt?.toDate ? b.createdAt.toDate().getTime() : 0);
       return tB - tA;
+    });
+  },
+
+  async getLibraryNotifications(libraryId: string, userUid?: string): Promise<AppNotification[]> {
+    return this.getNotifications(libraryId, userUid || '');
+  },
+
+  async sendBroadcastNotification(libraryId: string, title: string, message: string, type: string = 'general'): Promise<void> {
+    if (!libraryId || !title || !message) throw new Error("Library ID, title, and message are required");
+    await addDoc(collection(db, 'notifications'), {
+      libraryId,
+      user_uid: 'all',
+      title: title.trim(),
+      message: message.trim(),
+      type,
+      read: false,
+      createdAt: serverTimestamp(),
+      created_at: serverTimestamp()
     });
   },
 
@@ -734,11 +768,22 @@ export const libraryOpsService = {
   /**
    * LIBRARY SETTINGS & PROFILE
    */
+  async getLibraryDetails(libraryId: string): Promise<Library | null> {
+    if (!libraryId) return null;
+    const libSnap = await getDoc(doc(db, 'libraries', libraryId));
+    if (!libSnap.exists()) return null;
+    return { id: libSnap.id, ...libSnap.data() } as Library;
+  },
+
+  async updateLibraryProfile(libraryId: string, updateData: Partial<Library>): Promise<void> {
+    return this.updateLibrarySettings(libraryId, updateData);
+  },
+
   async updateLibrarySettings(libraryId: string, updateData: Partial<Library>): Promise<void> {
     if (!libraryId) throw new Error("Library ID is required");
 
-    // Clean sensitive secret fields from client payload
-    const safePayload = { ...updateData };
+    // Clean sensitive secret fields from client payload to maintain strict security
+    const safePayload: Record<string, any> = { ...updateData };
     delete safePayload.razorpayKeySecret;
     delete safePayload.razorpayWebhookSecret;
 

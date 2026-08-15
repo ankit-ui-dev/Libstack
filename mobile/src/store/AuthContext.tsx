@@ -13,6 +13,7 @@ interface AuthContextType {
   error: string | null;
   loginWithEmail: (email: string, pass: string) => Promise<void>;
   logout: () => Promise<void>;
+  signOut: () => Promise<void>;
   switchLibrary: (libraryId: string) => Promise<void>;
   clearError: () => void;
   refreshSession: () => Promise<void>;
@@ -119,6 +120,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         error,
         loginWithEmail,
         logout,
+        signOut: logout,
         switchLibrary,
         clearError,
         refreshSession

@@ -355,7 +355,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     borderTopWidth: 1,
     borderTopColor: COLORS.border,
-    pt: SPACING.sm,
+    paddingTop: SPACING.sm,
     marginTop: SPACING.xs
   },
   amountLabel: {

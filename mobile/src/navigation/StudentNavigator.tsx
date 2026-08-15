@@ -41,7 +41,7 @@ const StudentTabNavigator: React.FC = () => {
         component={StudentHomeScreen}
         options={{
           tabBarLabel: 'Home',
-          tabBarIcon: ({ focused }) => <TabIcon icon="🏠" focused={focused} />
+          tabBarIcon: ({ focused }: { focused: boolean }) => <TabIcon icon="🏠" focused={focused} />
         }}
       />
       <Tab.Screen
@@ -49,7 +49,7 @@ const StudentTabNavigator: React.FC = () => {
         component={StudentAttendanceScreen}
         options={{
           tabBarLabel: 'Attendance',
-          tabBarIcon: ({ focused }) => <TabIcon icon="📅" focused={focused} />
+          tabBarIcon: ({ focused }: { focused: boolean }) => <TabIcon icon="📅" focused={focused} />
         }}
       />
       <Tab.Screen
@@ -57,7 +57,7 @@ const StudentTabNavigator: React.FC = () => {
         component={StudentFeesScreen}
         options={{
           tabBarLabel: 'Fees',
-          tabBarIcon: ({ focused }) => <TabIcon icon="💳" focused={focused} />
+          tabBarIcon: ({ focused }: { focused: boolean }) => <TabIcon icon="💳" focused={focused} />
         }}
       />
       <Tab.Screen
@@ -65,7 +65,7 @@ const StudentTabNavigator: React.FC = () => {
         component={StudentNotificationsScreen}
         options={{
           tabBarLabel: 'Alerts',
-          tabBarIcon: ({ focused }) => <TabIcon icon="🔔" focused={focused} />
+          tabBarIcon: ({ focused }: { focused: boolean }) => <TabIcon icon="🔔" focused={focused} />
         }}
       />
       <Tab.Screen
@@ -73,7 +73,7 @@ const StudentTabNavigator: React.FC = () => {
         component={StudentProfileScreen}
         options={{
           tabBarLabel: 'Profile',
-          tabBarIcon: ({ focused }) => <TabIcon icon="👤" focused={focused} />
+          tabBarIcon: ({ focused }: { focused: boolean }) => <TabIcon icon="👤" focused={focused} />
         }}
       />
     </Tab.Navigator>

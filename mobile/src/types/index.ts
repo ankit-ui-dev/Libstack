@@ -1,3 +1,9 @@
+import type { Persistence } from 'firebase/auth';
+
+declare module 'firebase/auth' {
+  export function getReactNativePersistence(storage: any): Persistence;
+}
+
 export type UserRole = 'super-admin' | 'library-admin' | 'library-staff' | 'student';
 
 export interface UserProfile {
@@ -54,7 +60,9 @@ export interface Library {
 
 export interface Student {
   id: string;
+  uid?: string;
   studentUid?: string;
+  studentCustomId?: string;
   libraryId: string;
   name: string;
   email: string;
@@ -63,6 +71,7 @@ export interface Student {
   shift?: string;
   status: 'active' | 'deactivated' | 'left' | 'left_library' | 'inactive';
   monthlyFee?: number;
+  amount?: number;
   joinDate?: string;
   joiningDate?: string;
   dueDate?: string;
@@ -101,7 +110,9 @@ export interface Seat {
   section?: string;
   isFlexi?: boolean;
   status: 'available' | 'occupied' | 'reserved' | 'maintenance';
+  isOccupied?: boolean;
   assignedStudentId?: string;
+  assignedStudentUid?: string;
   assignedStudentName?: string;
   shift?: string;
 }
@@ -143,6 +154,22 @@ export interface StudentPayment {
   razorpayPaymentId?: string;
 }
 
+export type PaymentRecord = StudentPayment;
+
+export interface Inquiry {
+  id: string;
+  libraryId: string;
+  name: string;
+  phone: string;
+  email?: string;
+  status: 'new' | 'contacted' | 'visited' | 'converted' | 'closed' | 'pending' | 'rejected';
+  notes?: string;
+  createdAt?: string | any;
+  created_at?: string | any;
+  updatedAt?: string | any;
+  preferredShift?: string;
+}
+
 export interface NotificationItem {
   id: string;
   user_uid: string;
@@ -157,8 +184,13 @@ export interface NotificationItem {
   targetId?: string;
 }
 
+export type AppNotification = NotificationItem;
+export type LibraryNotification = NotificationItem;
+
 export interface AuthSession {
   uid: string;
+  email?: string;
+  phone?: string;
   userProfile: UserProfile;
   libraryId: string | null;
   activeLibrary: Library | null;

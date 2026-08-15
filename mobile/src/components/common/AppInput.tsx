@@ -1,10 +1,12 @@
 import React from 'react';
-import { StyleSheet, View, Text, TextInput, TextInputProps } from 'react-native';
+import { StyleSheet, View, Text, TextInput, TextInputProps, StyleProp, TextStyle } from 'react-native';
 import { COLORS, SPACING, TYPOGRAPHY } from '../../constants/theme';
 
-interface AppInputProps extends TextInputProps {
+export interface AppInputProps extends TextInputProps {
   label?: string;
   error?: string;
+  placeholder?: string;
+  style?: StyleProp<TextStyle>;
 }
 
 export const AppInput: React.FC<AppInputProps> = ({ label, error, style, ...props }) => {
