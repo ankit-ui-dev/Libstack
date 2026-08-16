@@ -71,7 +71,11 @@ export const StudentNotificationsScreen: React.FC = () => {
       const targetId = item.targetId || item.link;
       if (item.type === 'bill' || item.type === 'fee_due') {
         navigation.navigate('BillDetails', { billId: targetId! });
+      } else {
+        navigation.navigate('NotificationDetails', { notificationId: item.id });
       }
+    } else {
+      navigation.navigate('NotificationDetails', { notificationId: item.id });
     }
   };
 

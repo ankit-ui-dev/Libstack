@@ -12,6 +12,7 @@ import { BillDetailsScreen } from '../screens/student/BillDetailsScreen';
 import { PaymentScreen } from '../screens/student/PaymentScreen';
 import { PaymentHistoryScreen } from '../screens/student/PaymentHistoryScreen';
 import { SeatDetailsScreen } from '../screens/student/SeatDetailsScreen';
+import { NotificationDetailsScreen } from '../screens/student/NotificationDetailsScreen';
 import { COLORS, TYPOGRAPHY } from '../constants/theme';
 
 const Tab = createBottomTabNavigator<StudentTabParamList>();
@@ -93,6 +94,7 @@ export const StudentNavigator: React.FC = () => {
       <Stack.Screen name="Payment" component={PaymentScreen} />
       <Stack.Screen name="PaymentHistory" component={PaymentHistoryScreen} />
       <Stack.Screen name="SeatDetails" component={SeatDetailsScreen} />
+      <Stack.Screen name="NotificationDetails" component={NotificationDetailsScreen} />
     </Stack.Navigator>
   );
 };
