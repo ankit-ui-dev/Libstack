@@ -50,6 +50,12 @@ export function LoginScreen({ navigation }: LoginScreenProps) {
   const [inquiryMessage, setInquiryMessage] = useState('');
   const [isInquirySubmitting, setIsInquirySubmitting] = useState(false);
 
+  // Inquiry Inline Validation Errors
+  const [inquiryNameError, setInquiryNameError] = useState<string | null>(null);
+  const [inquiryPhoneError, setInquiryPhoneError] = useState<string | null>(null);
+  const [inquiryLibraryError, setInquiryLibraryError] = useState<string | null>(null);
+  const [libraryFetchError, setLibraryFetchError] = useState<string | null>(null);
+
   // Search & Select Library Autocomplete States
   const [selectedLibrary, setSelectedLibrary] = useState<any | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
@@ -67,6 +73,8 @@ export function LoginScreen({ navigation }: LoginScreenProps) {
     if (!isInquiryModalOpen) return;
     const fetchLibraries = async () => {
       try {
+        setIsLoadingLibraries(false);
+        setLibraryFetchError(null);
         setIsLoadingLibraries(true);
         const querySnap = await getDocs(collection(db, 'libraries'));
         const libs: any[] = [];
@@ -74,21 +82,16 @@ export function LoginScreen({ navigation }: LoginScreenProps) {
           const data = docSnap.data();
           const libItem = { id: docSnap.id, ...data };
           
-          // Filter only active / approved libraries (same as web)
-          const isActive = libItem.isActive !== false;
-          const statusVal = libItem.status || libItem.accountStatus || 'active';
-          const isNotSuspended = statusVal !== 'suspended' && statusVal !== 'inactive' && statusVal !== 'deleted' && statusVal !== 'closed';
-          const verificationVal = libItem.verificationStatus || 'approved';
-          const isApproved = verificationVal !== 'rejected';
-
-          if (isActive && isNotSuspended && isApproved) {
+          // Relax filter on mobile so we always suggest valid, existing study centers
+          if (libItem.name && libItem.isActive !== false) {
             libs.push(libItem);
           }
         });
         setAllLibraries(libs);
         setFilteredLibraries(libs);
-      } catch (err) {
+      } catch (err: any) {
         console.error("Error fetching libraries:", err);
+        setLibraryFetchError("Could not fetch library listings. Please check internet connection.");
       } finally {
         setIsLoadingLibraries(false);
       }
@@ -170,17 +173,28 @@ export function LoginScreen({ navigation }: LoginScreenProps) {
   };
 
   const handleSubmitInquiry = async () => {
+    // Clear previous errors
+    setInquiryNameError(null);
+    setInquiryPhoneError(null);
+    setInquiryLibraryError(null);
+
+    let hasError = false;
     const cleanPhone = inquiryPhone.replace(/\D/g, '');
+
     if (!inquiryName.trim()) {
-      Alert.alert('Incomplete Fields', 'Please enter your full name.');
-      return;
+      setInquiryNameError('Please enter your full name.');
+      hasError = true;
     }
     if (cleanPhone.length < 10) {
-      Alert.alert('Incomplete Fields', 'Please enter a valid 10-digit mobile number.');
-      return;
+      setInquiryPhoneError('Please enter a valid 10-digit mobile number.');
+      hasError = true;
     }
     if (!selectedLibrary) {
-      Alert.alert('Selection Required', 'Please search and select a valid library study center.');
+      setInquiryLibraryError('Please search and select a valid library study center.');
+      hasError = true;
+    }
+
+    if (hasError) {
       return;
     }
 
@@ -245,7 +259,7 @@ export function LoginScreen({ navigation }: LoginScreenProps) {
       setSelectedLibrary(null);
       setSearchQuery('');
     } catch (err: any) {
-      Alert.alert('Submission Error', err.message || 'Failed to submit inquiry. Please try again.');
+      setLocalError(err.message || 'Failed to submit inquiry. Please try again.');
     } finally {
       setIsInquirySubmitting(false);
     }
@@ -326,12 +340,17 @@ export function LoginScreen({ navigation }: LoginScreenProps) {
                     label="Mobile Number"
                     placeholder="10-digit mobile number"
                     value={phone}
-                    onChangeText={setPhone}
+                    onChangeText={(txt) => {
+                      let clean = txt.replace(/[^0-9]/g, '');
+                      while (clean.startsWith('0')) {
+                        clean = clean.substring(1);
+                      }
+                      setPhone(clean);
+                    }}
                     keyboardType="phone-pad"
                     autoCapitalize="none"
                     maxLength={10}
                     editable={!isLoading}
-                    icon="📱"
                   />
                   <AppButton
                     title={isLoading ? "SENDING OTP..." : "SEND OTP"}
@@ -350,7 +369,6 @@ export function LoginScreen({ navigation }: LoginScreenProps) {
                     keyboardType="number-pad"
                     maxLength={6}
                     editable={!isLoading}
-                    icon="🔑"
                     style={{ textAlign: 'center', letterSpacing: 4, fontSize: 18 }}
                   />
                   <View style={styles.otpActions}>
@@ -380,7 +398,6 @@ export function LoginScreen({ navigation }: LoginScreenProps) {
                 keyboardType="email-address"
                 autoCapitalize="none"
                 editable={!isLoading}
-                icon="✉️"
               />
               <AppInput
                 label="Password"
@@ -389,7 +406,6 @@ export function LoginScreen({ navigation }: LoginScreenProps) {
                 onChangeText={setPassword}
                 secureTextEntry
                 editable={!isLoading}
-                icon="🔒"
               />
               
               <TouchableOpacity 
@@ -477,17 +493,27 @@ export function LoginScreen({ navigation }: LoginScreenProps) {
                 label="Full Name"
                 placeholder="e.g. John Doe"
                 value={inquiryName}
-                onChangeText={setInquiryName}
-                icon="👤"
+                onChangeText={(txt) => {
+                  setInquiryName(txt.replace(/[0-9]/g, ''));
+                  setInquiryNameError(null);
+                }}
+                error={inquiryNameError || undefined}
               />
               <AppInput
                 label="Phone Number"
                 placeholder="10-digit mobile number"
                 value={inquiryPhone}
-                onChangeText={setInquiryPhone}
+                onChangeText={(txt) => {
+                  let clean = txt.replace(/[^0-9]/g, '');
+                  while (clean.startsWith('0')) {
+                    clean = clean.substring(1);
+                  }
+                  setInquiryPhone(clean);
+                  setInquiryPhoneError(null);
+                }}
                 keyboardType="phone-pad"
                 maxLength={10}
-                icon="📱"
+                error={inquiryPhoneError || undefined}
               />
               <AppInput
                 label="Email Address"
@@ -495,7 +521,6 @@ export function LoginScreen({ navigation }: LoginScreenProps) {
                 value={inquiryEmail}
                 onChangeText={setInquiryEmail}
                 keyboardType="email-address"
-                icon="✉️"
               />
 
               {/* Search & Select Library (Autocomplete) */}
@@ -520,6 +545,7 @@ export function LoginScreen({ navigation }: LoginScreenProps) {
                         setSelectedLibrary(null);
                         setSearchQuery('');
                         setIsDropdownOpen(true);
+                        setInquiryLibraryError(null);
                       }}
                       style={styles.selectedLibraryClose}
                     >
@@ -535,9 +561,12 @@ export function LoginScreen({ navigation }: LoginScreenProps) {
                       onChangeText={(txt) => {
                         setSearchQuery(txt);
                         setIsDropdownOpen(true);
+                        setInquiryLibraryError(null);
                       }}
-                      onFocus={() => setIsDropdownOpen(true)}
-                      icon="🔍"
+                      onFocus={() => {
+                        setIsDropdownOpen(true);
+                        setInquiryLibraryError(null);
+                      }}
                     />
                     {isLoadingLibraries && (
                       <ActivityIndicator 
@@ -547,6 +576,18 @@ export function LoginScreen({ navigation }: LoginScreenProps) {
                       />
                     )}
                   </View>
+                )}
+
+                {/* Inline library errors displayed directly below the search area */}
+                {inquiryLibraryError && (
+                  <Text style={{ color: COLORS.error, fontSize: 12, marginTop: 4, fontWeight: '500' }}>
+                    {inquiryLibraryError}
+                  </Text>
+                )}
+                {libraryFetchError && (
+                  <Text style={{ color: COLORS.error, fontSize: 12, marginTop: 4, fontWeight: '500' }}>
+                    {libraryFetchError}
+                  </Text>
                 )}
 
                 {/* Suggestions Dropdown */}

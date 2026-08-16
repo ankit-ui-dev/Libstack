@@ -38,11 +38,11 @@ const styles = StyleSheet.create({
     marginBottom: SPACING.md
   },
   label: {
-    fontSize: 10,
-    fontWeight: '900',
-    color: '#94a3b8',
+    fontSize: 11,
+    fontWeight: '500',
+    color: '#475569',
     textTransform: 'uppercase',
-    letterSpacing: 1,
+    letterSpacing: 0.5,
     marginBottom: 6
   },
   inputWrapper: {
