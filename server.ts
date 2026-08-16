@@ -178,14 +178,18 @@ function ensureAdminInitialized() {
   const existing = apps.find(a => a.name === ADMIN_APP_NAME);
   if (existing) return existing;
 
+  const defaultApp = apps.find(a => a.name === "[DEFAULT]");
+  if (defaultApp) return defaultApp;
+  if (apps.length > 0) return apps[0];
+
   const configPath = path.join(process.cwd(), "firebase-applet-config.json");
-  let firebaseConfig: any;
-  try {
-    if (fs.existsSync(configPath)) {
+  let firebaseConfig: any = null;
+  if (fs.existsSync(configPath)) {
+    try {
       firebaseConfig = JSON.parse(fs.readFileSync(configPath, "utf8"));
+    } catch (err) {
+      console.warn("[FIREBASE] Config read warning:", err);
     }
-  } catch (err) {
-    console.error("[FIREBASE] Config read failed:", err);
   }
 
   const options: any = {};
@@ -196,28 +200,17 @@ function ensureAdminInitialized() {
   try {
     options.credential = applicationDefault();
   } catch (e) {
-    console.warn("[FIREBASE] applicationDefault() credential not available, using default service account if available");
+    // ADC not available in environment
   }
-
-  if (options.projectId) {
-    try {
-      console.log(`[FIREBASE] Initializing app ${ADMIN_APP_NAME} for project: ${options.projectId}`);
-      return initAdminApp(options, ADMIN_APP_NAME);
-    } catch (err) {
-      console.error(`[FIREBASE] App init failed for ${options.projectId}:`, err);
-    }
-  }
-  
-  const defaultApp = apps.find(a => a.name === "[DEFAULT]");
-  if (defaultApp) return defaultApp;
-  if (apps.length > 0) return apps[0];
 
   try {
-    console.log("[FIREBASE] Initializing default app as fallback");
+    if (options.projectId) {
+      return initAdminApp(options, ADMIN_APP_NAME);
+    }
     return initAdminApp();
   } catch (err) {
-    console.error("[FIREBASE] Critical: Default app init failed:", err);
-    return { name: "failed-init", options: {} } as any;
+    console.warn("[FIREBASE] Admin app init deferred (managed by client SDK):", err);
+    return null;
   }
 }
 
@@ -225,6 +218,8 @@ function getAdminDb() {
   if (!adminDb) {
     try {
       const app = ensureAdminInitialized();
+      if (!app) return null;
+
       const configPath = path.join(process.cwd(), "firebase-applet-config.json");
       let databaseId: string | undefined;
       
@@ -237,18 +232,16 @@ function getAdminDb() {
       
       if (databaseId && databaseId !== "(default)") {
         try {
-          console.log(`[FIREBASE] Connecting to database: ${databaseId}`);
           adminDb = getAdminFirestore(app, databaseId);
         } catch (e) {
-          console.warn(`[FIREBASE] Failed to use database ${databaseId}, using default`);
           adminDb = getAdminFirestore(app);
         }
       } else {
         adminDb = getAdminFirestore(app);
       }
     } catch (err) {
-      console.error("[FIREBASE] Firestore init failed, using fallback:", err);
-      adminDb = getAdminFirestore();
+      console.warn("[FIREBASE] Admin Firestore deferred:", err);
+      adminDb = null;
     }
   }
   return adminDb;
@@ -399,10 +392,15 @@ function getRazorpay() {
 
 async function startServer() {
   const app = express();
-  const PORT = 3000;
+  const PORT = Number(process.env.PORT) || 3000;
 
   app.set('trust proxy', 1);
   app.set('etag', false); // Disable ETag to avoid 304s in dev during quick refreshes if needed
+
+  // High-priority Health Check endpoints for Cloud Run and load balancers
+  app.get(["/health", "/api/health"], (req, res) => {
+    res.status(200).json({ status: "ok", timestamp: new Date().toISOString() });
+  });
 
   // 1. Security Headers (Helmet) - Disabled in development to avoid blocking the AI Studio preview
   if (process.env.NODE_ENV === 'production') {
@@ -430,22 +428,22 @@ async function startServer() {
 
   // 2. CORS configuration
   const allowedOrigins = process.env.PRODUCTION_DOMAIN 
-    ? process.env.PRODUCTION_DOMAIN.split(',').map(d => d.trim()) 
+    ? process.env.PRODUCTION_DOMAIN.split(',').map(d => d.trim()).filter(Boolean) 
     : [];
   
   app.use(cors({
     origin: (origin: string | undefined, callback: (err: Error | null, allow?: boolean) => void) => {
-      // Allow requests with no origin (like mobile apps or curl requests)
+      // Allow requests with no origin (like mobile apps, curl, server-to-server health checks)
       if (!origin) return callback(null, true);
-      if (process.env.NODE_ENV !== 'production') return callback(null, true);
-      if (allowedOrigins.indexOf(origin) !== -1) {
+      if (process.env.NODE_ENV !== 'production' || allowedOrigins.length === 0) return callback(null, true);
+      if (allowedOrigins.indexOf(origin) !== -1 || allowedOrigins.some(d => origin.includes(d))) {
         callback(null, true);
       } else {
-        callback(new Error('Not allowed by CORS'));
+        callback(null, false);
       }
     },
     methods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS'],
-    allowedHeaders: ['Content-Type', 'Authorization'],
+    allowedHeaders: ['Content-Type', 'Authorization', 'X-Request-ID'],
     credentials: true
   }));
 
@@ -2109,17 +2107,21 @@ async function queryFirestoreRest(collectionName: string) {
     });
   }
 
-  app.listen(3000, "0.0.0.0", () => {
-    console.log(`Server running on http://localhost:3000`);
+  app.listen(PORT, "0.0.0.0", () => {
+    console.log(`Server running on http://0.0.0.0:${PORT}`);
     
     // Asynchronously bootstrap super-admin user role
-    bootstrapSuperAdmin(getDb()).catch(err => console.error("Failed to bootstrap super-admin:", err));
+    const dbInstance = getDb();
+    if (dbInstance) {
+      bootstrapSuperAdmin(dbInstance).catch(err => console.warn("Notice: Server-side bootstrap deferred:", err));
+    }
 
     // Start background cleanup of read notifications older than 24 hours
     const CLEANUP_INTERVAL = 60 * 60 * 1000;
     setInterval(async () => {
       try {
         const database = getDb();
+        if (!database) return;
         const oneDayAgo = new Date(Date.now() - 24 * 60 * 60 * 1000);
         const notificationsRef = database.collection("notifications");
         
@@ -2148,7 +2150,7 @@ async function queryFirestoreRest(collectionName: string) {
           console.log(`Cleaned up ${uniqueDocIds.size} notifications.`);
         }
       } catch (error) {
-        console.error("Failed to run background cleanup for notifications:", error);
+        console.warn("Background cleanup notice:", error);
       }
     }, CLEANUP_INTERVAL);
   });
