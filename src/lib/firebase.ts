@@ -1,43 +1,33 @@
-import { initializeApp } from 'firebase/app';
+import { initializeApp, getApps, getApp } from 'firebase/app';
 import { getAuth } from 'firebase/auth';
 import { getFirestore, doc, getDocFromServer, collection, addDoc, serverTimestamp } from 'firebase/firestore';
 import { initializeAppCheck, ReCaptchaEnterpriseProvider } from 'firebase/app-check';
 import firebaseConfig from '../../firebase-applet-config.json';
 
-const app = initializeApp(firebaseConfig);
+const app = getApps().length > 0 ? getApp() : initializeApp(firebaseConfig);
 
 // Initialize App Check for production
 if (typeof window !== 'undefined' && (import.meta as any).env.PROD) {
   // Use VITE_RECAPTCHA_SITE_KEY from environment variables
   const siteKey = (import.meta as any).env.VITE_RECAPTCHA_SITE_KEY;
   if (siteKey) {
-    initializeAppCheck(app, {
-      provider: new ReCaptchaEnterpriseProvider(siteKey),
-      isTokenAutoRefreshEnabled: true
-    });
+    try {
+      initializeAppCheck(app, {
+        provider: new ReCaptchaEnterpriseProvider(siteKey),
+        isTokenAutoRefreshEnabled: true
+      });
+    } catch (e) {
+      console.warn("AppCheck init warning:", e);
+    }
   }
 }
 
-let db: any;
-let auth: any;
-
-try {
-  db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
-} catch (err) {
-  console.error("Firestore initialization failed:", err);
-  db = getFirestore(app); // Fallback to default
-}
-
-try {
-  auth = getAuth(app);
-} catch (err) {
-  console.error("Auth initialization failed:", err);
-}
-
-export { db, auth };
+export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
+export const auth = getAuth(app);
 
 // Secondary app for creating accounts without logging out the active admin
-export const secondaryApp = initializeApp(firebaseConfig, 'SecondaryApp');
+const existingSecondary = getApps().find(a => a.name === 'SecondaryApp');
+export const secondaryApp = existingSecondary || initializeApp(firebaseConfig, 'SecondaryApp');
 export const secondaryAuth = getAuth(secondaryApp);
 
 export enum OperationType {

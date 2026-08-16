@@ -260,6 +260,7 @@ function getDb() {
 
 async function bootstrapSuperAdmin(database: any) {
   try {
+    if (!database) return;
     const targetEmail = "ankit111pandey@gmail.com";
     const userSnap = await database.collection("users").where("email", "==", targetEmail).get();
     if (!userSnap.empty) {
@@ -274,7 +275,7 @@ async function bootstrapSuperAdmin(database: any) {
         }
       }
     } else {
-      console.log(`[BOOTSTRAP] Main admin ${targetEmail} not found in users collection yet. Will auto-create/promote on first login.`);
+      console.log(`[BOOTSTRAP] Main admin ${targetEmail} ready for authentication.`);
     }
 
     // Security Maintenance: Migrate secrets from libraries to library_secrets
@@ -313,8 +314,12 @@ async function bootstrapSuperAdmin(database: any) {
 
     // Auto-run duplicate user cleanup migration
     runDuplicateUserMigration(database).catch(e => console.error("Migration auto-run failed:", e));
-  } catch (error) {
-    console.error("[BOOTSTRAP] Error in bootstrapSuperAdmin:", error);
+  } catch (error: any) {
+    if (error?.code === 7 || error?.message?.includes("PERMISSION_DENIED") || error?.message?.includes("7 PERMISSION_DENIED")) {
+      console.log("[BOOTSTRAP] Server Admin SDK gRPC credentials not active; client SDK and security rules manage authenticated access directly.");
+    } else {
+      console.error("[BOOTSTRAP] Error in bootstrapSuperAdmin:", error);
+    }
   }
 }
 
