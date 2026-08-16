@@ -1,205 +1,343 @@
 import React, { useState } from 'react';
-import { StyleSheet, View, Text, ScrollView, TouchableOpacity, Image, KeyboardAvoidingView, Platform } from 'react-native';
-import { ScreenContainer } from '../../components/common/ScreenContainer';
+import { View, Text, StyleSheet, TouchableOpacity, KeyboardAvoidingView, Platform, ScrollView } from 'react-native';
+import { useAuth } from '../../store/AuthContext';
 import { AppInput } from '../../components/common/AppInput';
 import { AppButton } from '../../components/common/AppButton';
-import { useAuth } from '../../hooks/useAuth';
-import { COLORS, SPACING, TYPOGRAPHY } from '../../constants/theme';
+import { theme } from '../../constants/theme';
+import { NativeStackNavigationProp } from '@react-navigation/native-stack';
+import { AuthStackParamList } from '../../navigation/types';
 
-interface LoginScreenProps {
-  navigation: any;
-}
+type LoginScreenProps = {
+  navigation: NativeStackNavigationProp<AuthStackParamList, 'Login'>;
+};
 
-export const LoginScreen: React.FC<LoginScreenProps> = ({ navigation }) => {
-  const { loginWithEmail, error, clearError } = useAuth();
+type LoginMethod = 'phone' | 'email';
+
+export default function LoginScreen({ navigation }: LoginScreenProps) {
+  const { loginWithEmail, sendPhoneOtp, loginWithPhoneOtp, isLoading, error: authError, clearError } = useAuth();
+  
+  const [method, setMethod] = useState<LoginMethod>('phone');
+  
+  // Phone State
+  const [phone, setPhone] = useState('');
+  const [otpSent, setOtpSent] = useState(false);
+  const [otp, setOtp] = useState('');
+  
+  // Email State
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
-  const [isSubmitting, setIsSubmitting] = useState(false);
-  const [fieldErrors, setFieldErrors] = useState<{ email?: string; password?: string }>({});
+  
+  const [localError, setLocalError] = useState<string | null>(null);
 
-  const validate = () => {
-    const errs: { email?: string; password?: string } = {};
-    if (!email.trim()) {
-      errs.email = 'Email is required';
-    } else if (!/\S+@\S+\.\S+/.test(email)) {
-      errs.email = 'Enter a valid email address';
+  const error = localError || authError;
+
+  const handleSendOtp = async () => {
+    setLocalError(null);
+    clearError();
+    if (!phone || phone.replace(/\D/g, '').length !== 10) {
+      setLocalError('Please enter a valid 10-digit mobile number.');
+      return;
     }
-    if (!password) {
-      errs.password = 'Password is required';
+    
+    try {
+      await sendPhoneOtp(phone);
+      setOtpSent(true);
+    } catch (err: any) {
+      // Error is handled by context
     }
-    setFieldErrors(errs);
-    return Object.keys(errs).length === 0;
   };
 
-  const handleLogin = async () => {
+  const handleVerifyOtp = async () => {
+    setLocalError(null);
     clearError();
-    if (!validate()) return;
+    if (!otp || otp.length !== 6) {
+      setLocalError('Please enter a valid 6-digit OTP.');
+      return;
+    }
+    try {
+      await loginWithPhoneOtp(phone, otp);
+    } catch (err: any) {
+      // Error handled by context
+    }
+  };
 
-    setIsSubmitting(true);
+  const handleEmailLogin = async () => {
+    setLocalError(null);
+    clearError();
+    if (!email || !password) {
+      setLocalError('Please enter both email and password.');
+      return;
+    }
+
     try {
       await loginWithEmail(email, password);
-    } catch (e) {
-      // Handled in AuthContext
-    } finally {
-      setIsSubmitting(false);
+    } catch (err: any) {
+      // Error handled by context
     }
   };
 
   return (
-    <ScreenContainer>
-      <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
-        <ScrollView contentContainerStyle={styles.scrollContent} keyboardShouldPersistTaps="handled">
-          <View style={styles.brandContainer}>
-            <View style={styles.logoBadge}>
-              <Text style={styles.logoText}>L</Text>
+    <KeyboardAvoidingView 
+      style={styles.container} 
+      behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+    >
+      <ScrollView contentContainerStyle={styles.scrollContent} showsVerticalScrollIndicator={false}>
+        <View style={styles.header}>
+          <View style={styles.logoContainer}>
+            <Text style={styles.logoText}>L</Text>
+          </View>
+          <Text style={styles.appName}>LibStack</Text>
+          <Text style={styles.tagline}>Smart SaaS Library & Study Centre Management</Text>
+        </View>
+
+        <View style={styles.formContainer}>
+          <Text style={styles.title}>Sign In</Text>
+          <Text style={styles.subtitle}>Access your student or library operational dashboard</Text>
+
+          {error && (
+            <View style={styles.errorContainer}>
+              <Text style={styles.errorText}>{error}</Text>
             </View>
-            <Text style={styles.appName}>LibStack</Text>
-            <Text style={styles.tagline}>Smart SaaS Library & Study Centre Management</Text>
-          </View>
+          )}
 
-          <View style={styles.formCard}>
-            <Text style={styles.formTitle}>Sign In</Text>
-            <Text style={styles.formSubtitle}>Access your student or library operational dashboard</Text>
-
-            {error ? (
-              <View style={styles.errorAlert}>
-                <Text style={styles.errorAlertText}>{error}</Text>
-              </View>
-            ) : null}
-
-            <AppInput
-              label="Email Address"
-              placeholder="e.g. student@library.com"
-              keyboardType="email-address"
-              autoCapitalize="none"
-              value={email}
-              onChangeText={(txt) => {
-                setEmail(txt);
-                if (fieldErrors.email) setFieldErrors(prev => ({ ...prev, email: undefined }));
+          <View style={styles.toggleContainer}>
+            <TouchableOpacity 
+              style={[styles.toggleButton, method === 'phone' && styles.toggleButtonActive]} 
+              onPress={() => {
+                setMethod('phone');
+                setLocalError(null);
+                clearError();
+                setOtpSent(false);
               }}
-              error={fieldErrors.email}
-            />
-
-            <AppInput
-              label="Password"
-              placeholder="••••••••"
-              secureTextEntry
-              value={password}
-              onChangeText={(txt) => {
-                setPassword(txt);
-                if (fieldErrors.password) setFieldErrors(prev => ({ ...prev, password: undefined }));
-              }}
-              error={fieldErrors.password}
-            />
-
-            <TouchableOpacity style={styles.forgotPassBtn} onPress={() => navigation.navigate('ForgotPassword')}>
-              <Text style={styles.forgotPassText}>Forgot Password?</Text>
+            >
+              <Text style={[styles.toggleText, method === 'phone' && styles.toggleTextActive]}>Mobile Number</Text>
             </TouchableOpacity>
-
-            <AppButton
-              title="Sign In to LibStack"
-              onPress={handleLogin}
-              isLoading={isSubmitting}
-              style={styles.submitBtn}
-            />
+            <TouchableOpacity 
+              style={[styles.toggleButton, method === 'email' && styles.toggleButtonActive]} 
+              onPress={() => {
+                setMethod('email');
+                setLocalError(null);
+                clearError();
+              }}
+            >
+              <Text style={[styles.toggleText, method === 'email' && styles.toggleTextActive]}>Email & Password</Text>
+            </TouchableOpacity>
           </View>
 
-          <View style={styles.footerNote}>
-            <Text style={styles.footerText}>
-              Platform Super Admins: Please log in via the LibStack Web Admin Portal.
-            </Text>
-          </View>
-        </ScrollView>
-      </KeyboardAvoidingView>
-    </ScreenContainer>
+          {method === 'phone' ? (
+            <View style={styles.methodContainer}>
+              {!otpSent ? (
+                <>
+                  <AppInput
+                    label="Mobile Number"
+                    placeholder="10-digit mobile number"
+                    value={phone}
+                    onChangeText={setPhone}
+                    keyboardType="phone-pad"
+                    autoCapitalize="none"
+                    maxLength={10}
+                    editable={!isLoading}
+                  />
+                  <AppButton
+                    title="Send OTP"
+                    onPress={handleSendOtp}
+                    isLoading={isLoading}
+                    style={styles.mainButton}
+                  />
+                </>
+              ) : (
+                <>
+                  <AppInput
+                    label="Enter OTP"
+                    placeholder="6-digit OTP code"
+                    value={otp}
+                    onChangeText={setOtp}
+                    keyboardType="number-pad"
+                    maxLength={6}
+                    editable={!isLoading}
+                  />
+                  <AppButton
+                    title="Verify & Sign In"
+                    onPress={handleVerifyOtp}
+                    isLoading={isLoading}
+                    style={styles.mainButton}
+                  />
+                  <TouchableOpacity onPress={() => setOtpSent(false)} style={styles.linkButton} disabled={isLoading}>
+                    <Text style={styles.linkText}>Change Mobile Number</Text>
+                  </TouchableOpacity>
+                </>
+              )}
+            </View>
+          ) : (
+            <View style={styles.methodContainer}>
+              <AppInput
+                label="Email Address"
+                placeholder="e.g. name@example.com"
+                value={email}
+                onChangeText={setEmail}
+                keyboardType="email-address"
+                autoCapitalize="none"
+                editable={!isLoading}
+              />
+              <AppInput
+                label="Password"
+                placeholder="••••••••"
+                value={password}
+                onChangeText={setPassword}
+                secureTextEntry
+                editable={!isLoading}
+              />
+              
+              <TouchableOpacity 
+                onPress={() => navigation.navigate('ForgotPassword')}
+                style={styles.forgotPassword}
+              >
+                <Text style={styles.forgotPasswordText}>Forgot Password?</Text>
+              </TouchableOpacity>
+
+              <AppButton
+                title="Sign In to LibStack"
+                onPress={handleEmailLogin}
+                isLoading={isLoading}
+                style={styles.mainButton}
+              />
+            </View>
+          )}
+
+        </View>
+      </ScrollView>
+    </KeyboardAvoidingView>
   );
-};
+}
 
 const styles = StyleSheet.create({
+  container: {
+    flex: 1,
+    backgroundColor: theme.colors.background,
+  },
   scrollContent: {
-    paddingHorizontal: SPACING.lg,
-    paddingVertical: SPACING.xl,
+    flexGrow: 1,
     justifyContent: 'center',
-    minHeight: '100%'
+    padding: theme.spacing.lg,
   },
-  brandContainer: {
+  header: {
     alignItems: 'center',
-    marginBottom: SPACING.xl
+    marginBottom: theme.spacing.xl,
+    marginTop: theme.spacing.xl,
   },
-  logoBadge: {
+  logoContainer: {
     width: 64,
     height: 64,
+    backgroundColor: theme.colors.primary,
     borderRadius: 16,
-    backgroundColor: COLORS.primary,
     justifyContent: 'center',
     alignItems: 'center',
-    marginBottom: SPACING.sm
+    marginBottom: theme.spacing.md,
   },
   logoText: {
-    color: COLORS.surface,
     fontSize: 32,
-    fontWeight: TYPOGRAPHY.fontWeight.bold
+    fontWeight: 'bold',
+    color: theme.colors.white,
   },
   appName: {
-    fontSize: TYPOGRAPHY.fontSize.title,
-    fontWeight: TYPOGRAPHY.fontWeight.bold,
-    color: COLORS.textPrimary
+    fontSize: 24,
+    fontWeight: 'bold',
+    color: theme.colors.text.primary,
+    marginBottom: theme.spacing.xs,
   },
   tagline: {
-    fontSize: TYPOGRAPHY.fontSize.xs,
-    color: COLORS.textSecondary,
+    fontSize: 14,
+    color: theme.colors.text.secondary,
     textAlign: 'center',
-    marginTop: 4
   },
-  formCard: {
-    backgroundColor: COLORS.surface,
-    borderRadius: 16,
-    padding: SPACING.lg,
+  formContainer: {
+    backgroundColor: theme.colors.white,
+    borderRadius: theme.roundness.lg,
+    padding: theme.spacing.lg,
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.05,
+    shadowRadius: 10,
+    elevation: 2,
     borderWidth: 1,
-    borderColor: COLORS.border
+    borderColor: theme.colors.border,
   },
-  formTitle: {
-    fontSize: TYPOGRAPHY.fontSize.xl,
-    fontWeight: TYPOGRAPHY.fontWeight.bold,
-    color: COLORS.textPrimary
+  title: {
+    fontSize: 20,
+    fontWeight: 'bold',
+    color: theme.colors.text.primary,
+    marginBottom: theme.spacing.xs,
   },
-  formSubtitle: {
-    fontSize: TYPOGRAPHY.fontSize.xs,
-    color: COLORS.textSecondary,
-    marginBottom: SPACING.lg,
-    marginTop: 2
+  subtitle: {
+    fontSize: 14,
+    color: theme.colors.text.secondary,
+    marginBottom: theme.spacing.xl,
+    lineHeight: 20,
   },
-  errorAlert: {
-    backgroundColor: '#fef2f2',
-    borderColor: '#fca5a5',
+  errorContainer: {
+    backgroundColor: '#FEF2F2',
+    padding: theme.spacing.md,
+    borderRadius: theme.roundness.md,
+    marginBottom: theme.spacing.md,
     borderWidth: 1,
-    borderRadius: 8,
-    padding: SPACING.md,
-    marginBottom: SPACING.md
+    borderColor: '#FCA5A5',
   },
-  errorAlertText: {
-    color: COLORS.error,
-    fontSize: TYPOGRAPHY.fontSize.xs
+  errorText: {
+    color: '#DC2626',
+    fontSize: 14,
   },
-  forgotPassBtn: {
+  toggleContainer: {
+    flexDirection: 'row',
+    backgroundColor: theme.colors.background,
+    borderRadius: theme.roundness.md,
+    padding: 4,
+    marginBottom: theme.spacing.xl,
+  },
+  toggleButton: {
+    flex: 1,
+    paddingVertical: theme.spacing.sm,
+    alignItems: 'center',
+    borderRadius: theme.roundness.sm,
+  },
+  toggleButtonActive: {
+    backgroundColor: theme.colors.white,
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 1 },
+    shadowOpacity: 0.1,
+    shadowRadius: 2,
+    elevation: 1,
+  },
+  toggleText: {
+    fontSize: 14,
+    fontWeight: '500',
+    color: theme.colors.text.secondary,
+  },
+  toggleTextActive: {
+    color: theme.colors.primary,
+    fontWeight: '600',
+  },
+  methodContainer: {
+    width: '100%',
+  },
+  forgotPassword: {
     alignSelf: 'flex-end',
-    marginBottom: SPACING.lg
+    marginBottom: theme.spacing.lg,
   },
-  forgotPassText: {
-    color: COLORS.primary,
-    fontSize: TYPOGRAPHY.fontSize.xs,
-    fontWeight: TYPOGRAPHY.fontWeight.semibold
+  forgotPasswordText: {
+    color: theme.colors.primary,
+    fontSize: 14,
+    fontWeight: '500',
   },
-  submitBtn: {
-    marginTop: SPACING.xs
+  mainButton: {
+    marginTop: theme.spacing.sm,
   },
-  footerNote: {
-    marginTop: SPACING.xl,
-    alignItems: 'center'
+  linkButton: {
+    marginTop: theme.spacing.lg,
+    alignItems: 'center',
   },
-  footerText: {
-    fontSize: TYPOGRAPHY.fontSize.xs,
-    color: COLORS.textMuted,
-    textAlign: 'center'
+  linkText: {
+    color: theme.colors.primary,
+    fontSize: 14,
+    fontWeight: '500',
   }
 });

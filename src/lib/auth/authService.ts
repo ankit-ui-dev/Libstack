@@ -73,31 +73,21 @@ export async function resolveUserAndMemberships(firebaseUser: FirebaseUser): Pro
   const rawEmail = (firebaseUser.email || '').trim().toLowerCase();
   const rawPhone = (firebaseUser.phoneNumber || '').replace(/\D/g, '').replace(/^91/, '');
 
-  let userDocSnap = await getDoc(doc(db, 'users', uid));
   let userData: UserProfile | null = null;
 
-  if (userDocSnap.exists()) {
-    userData = { uid, ...userDocSnap.data() } as UserProfile;
-  } else {
-    // If user document isn't stored at doc('users', uid), check by phone/email to consolidate accounts
-    if (rawPhone && rawPhone.length === 10) {
-      const qPhone = query(collection(db, 'users'), where('phone', 'in', [rawPhone, '+91' + rawPhone, '91' + rawPhone]));
-      const snapPhone = await getDocs(qPhone);
-      if (!snapPhone.empty) {
-        userData = { uid: snapPhone.docs[0].id, ...snapPhone.docs[0].data() } as UserProfile;
-      }
+  // 1. Direct authorized document lookup by authenticated UID: /users/{uid}
+  try {
+    const userDocSnap = await getDoc(doc(db, 'users', uid));
+    if (userDocSnap.exists()) {
+      userData = { uid, ...userDocSnap.data() } as UserProfile;
     }
+  } catch (err) {
+    console.warn("Direct user document lookup notice:", err);
+  }
 
-    if (!userData && rawEmail) {
-      const qEmail = query(collection(db, 'users'), where('email', '==', rawEmail));
-      const snapEmail = await getDocs(qEmail);
-      if (!snapEmail.empty) {
-        userData = { uid: snapEmail.docs[0].id, ...snapEmail.docs[0].data() } as UserProfile;
-      }
-    }
-
-    // Auto-bootstrap Super Admin if email matches system administrator
-    if (rawEmail === 'ankit111pandey@gmail.com') {
+  // 2. Auto-bootstrap Super Admin if email matches system administrator
+  if (rawEmail === 'ankit111pandey@gmail.com') {
+    if (!userData) {
       userData = {
         uid,
         email: rawEmail,
@@ -106,69 +96,63 @@ export async function resolveUserAndMemberships(firebaseUser: FirebaseUser): Pro
         accountStatus: 'active',
         approvalStatus: 'approved'
       };
-      await setDoc(doc(db, 'users', uid), userData, { merge: true });
+    } else {
+      userData.role = 'super-admin';
     }
-
-    // If still no user profile, check 'students' collection for student record
-    if (!userData && (rawPhone || rawEmail || uid)) {
-      try {
-        const studentDocSnap = await getDoc(doc(db, 'students', uid));
-        if (studentDocSnap.exists()) {
-          const sData = studentDocSnap.data();
-          userData = {
-            uid,
-            name: sData.name || firebaseUser.displayName || 'Student',
-            email: sData.email || rawEmail || '',
-            phone: sData.phone || rawPhone || '',
-            role: 'student',
-            libraryId: sData.libraryId,
-            accountStatus: sData.status === 'left' || sData.status === 'left_library' ? 'left' : (sData.status === 'deactivated' ? 'inactive' : 'active'),
-            approvalStatus: 'approved'
-          };
-        } else if (rawPhone) {
-          const qStud = query(collection(db, 'students'), where('phone', 'in', [rawPhone, '+91' + rawPhone, '91' + rawPhone]));
-          const snapStud = await getDocs(qStud);
-          if (!snapStud.empty) {
-            const sData = snapStud.docs[0].data();
-            userData = {
-              uid,
-              name: sData.name || firebaseUser.displayName || 'Student',
-              email: sData.email || rawEmail || '',
-              phone: sData.phone || rawPhone || '',
-              role: 'student',
-              libraryId: sData.libraryId,
-              accountStatus: sData.status === 'left' || sData.status === 'left_library' ? 'left' : (sData.status === 'deactivated' ? 'inactive' : 'active'),
-              approvalStatus: 'approved'
-            };
-          }
-        }
-      } catch (e) {
-        console.warn("Student collection lookup warning:", e);
-      }
-    }
-
-    // Baseline fallback creation
-    if (!userData) {
-      userData = {
-        uid,
-        email: rawEmail || `${uid}@libstack.user`,
-        name: firebaseUser.displayName || (rawPhone ? `User ${rawPhone}` : 'LibStack User'),
-        phone: rawPhone,
-        role: 'student',
-        accountStatus: 'active',
-        approvalStatus: 'approved'
-      };
+    try {
       await setDoc(doc(db, 'users', uid), userData, { merge: true });
+    } catch (e) {
+      console.warn("Super admin persistence notice:", e);
     }
   }
 
-  // Ensure UID in doc matches Firebase Auth UID
+  // 3. If no /users/{uid} document exists, check /students/{uid}
+  if (!userData) {
+    try {
+      const studentDocSnap = await getDoc(doc(db, 'students', uid));
+      if (studentDocSnap.exists()) {
+        const sData = studentDocSnap.data();
+        userData = {
+          uid,
+          name: sData.name || firebaseUser.displayName || 'Student',
+          email: sData.email || rawEmail || '',
+          phone: sData.phone || rawPhone || '',
+          role: 'student',
+          libraryId: sData.libraryId,
+          accountStatus: sData.status === 'left' || sData.status === 'left_library' ? 'left' : (sData.status === 'deactivated' ? 'inactive' : 'active'),
+          approvalStatus: 'approved'
+        };
+      }
+    } catch (e) {
+      console.warn("Direct student document lookup notice:", e);
+    }
+  }
+
+  // 4. Baseline fallback creation
+  if (!userData) {
+    userData = {
+      uid,
+      email: rawEmail || `${uid}@libstack.user`,
+      name: firebaseUser.displayName || (rawPhone ? `User ${rawPhone}` : 'LibStack User'),
+      phone: rawPhone,
+      role: 'student',
+      accountStatus: 'active',
+      approvalStatus: 'approved'
+    };
+
+    try {
+      await setDoc(doc(db, 'users', uid), userData, { merge: true });
+    } catch (e) {
+      console.warn("Initial user profile persistence notice:", e);
+    }
+  }
+
+  // Ensure UID alignment
   if (userData.uid !== uid) {
     userData.uid = uid;
-    await setDoc(doc(db, 'users', uid), userData, { merge: true });
   }
 
-  // Fetch normalized memberships from 'memberships' collection
+  // 5. Fetch normalized memberships from 'memberships' collection
   const memberships: LibraryMembership[] = [];
   try {
     const qMem = query(collection(db, 'memberships'), where('userId', '==', uid));
@@ -192,7 +176,36 @@ export async function resolveUserAndMemberships(firebaseUser: FirebaseUser): Pro
     console.warn("Error fetching memberships collection:", err);
   }
 
-  // Auto-synthesize membership if user has a libraryId on user profile or student doc but no doc in 'memberships' collection
+  // 6. Include any memberships stored in the user profile's embedded map
+  if (userData.memberships && typeof userData.memberships === 'object') {
+    Object.entries(userData.memberships).forEach(([libId, mData]) => {
+      if (!memberships.some(m => m.libraryId === libId)) {
+        memberships.push({
+          id: `${uid}_${libId}`,
+          userId: uid,
+          libraryId: libId,
+          libraryName: mData.libraryName || 'Library Center',
+          role: mData.role || 'student',
+          status: (mData.status as any) || 'active',
+          joinedAt: new Date().toISOString(),
+          permissions: DEFAULT_ROLE_PERMISSIONS[mData.role] || []
+        });
+      }
+    });
+  }
+
+  // 7. Align top-level role and libraryId from active staff/admin memberships if needed
+  if (userData.role !== 'super-admin') {
+    const activeStaffMembership = memberships.find(m => 
+      (m.role === 'library-admin' || m.role === 'library-staff') && m.status !== 'inactive'
+    );
+    if (activeStaffMembership) {
+      userData.role = activeStaffMembership.role;
+      userData.libraryId = activeStaffMembership.libraryId;
+    }
+  }
+
+  // 8. Auto-synthesize membership if user has a libraryId but no corresponding membership record
   if (memberships.length === 0 && userData.libraryId) {
     const primaryLibId = userData.libraryId;
     let libName = 'My Study Library';
@@ -217,7 +230,6 @@ export async function resolveUserAndMemberships(firebaseUser: FirebaseUser): Pro
 
     memberships.push(synthMembership);
 
-    // Save synthesized membership back to Firestore for normalized persistence
     try {
       await setDoc(doc(db, 'memberships', synthMembership.id), {
         userId: uid,
@@ -233,7 +245,7 @@ export async function resolveUserAndMemberships(firebaseUser: FirebaseUser): Pro
     }
   }
 
-  // Update user profile object with normalized memberships map
+  // 9. Update user profile object with normalized memberships map
   const membershipsMap: Record<string, { role: UserRole; status: string; libraryName: string }> = {};
   memberships.forEach(m => {
     membershipsMap[m.libraryId] = {

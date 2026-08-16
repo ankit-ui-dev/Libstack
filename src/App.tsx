@@ -569,29 +569,41 @@ function LegacyLoginPage({ type, library }: { type: 'admin' | 'student' | 'platf
       }
 
       if (!existingDoc && normEmail) {
-        const uQ = query(collection(db, 'users'), where('email', '==', normEmail));
-        const uSnap = await getDocs(uQ);
-        if (!uSnap.empty) {
-          existingDoc = uSnap.docs[0].data();
-          existingType = 'users';
+        try {
+          const uQ = query(collection(db, 'users'), where('email', '==', normEmail));
+          const uSnap = await getDocs(uQ);
+          if (!uSnap.empty) {
+            existingDoc = uSnap.docs[0].data();
+            existingType = 'users';
+          }
+        } catch (e) {
+          // Handled via backend lookup below
         }
       }
 
       if (!existingDoc && normEmail) {
-        const sQ = query(collection(db, 'students'), where('email', '==', normEmail));
-        const sSnap = await getDocs(sQ);
-        if (!sSnap.empty) {
-          existingDoc = sSnap.docs[0].data();
-          existingType = 'students';
+        try {
+          const sQ = query(collection(db, 'students'), where('email', '==', normEmail));
+          const sSnap = await getDocs(sQ);
+          if (!sSnap.empty) {
+            existingDoc = sSnap.docs[0].data();
+            existingType = 'students';
+          }
+        } catch (e) {
+          // Handled via backend lookup below
         }
       }
 
       if (!existingDoc && normEmail) {
-        const rQ = query(collection(db, 'admin_requests'), where('email', '==', normEmail));
-        const rSnap = await getDocs(rQ);
-        if (!rSnap.empty) {
-          existingDoc = rSnap.docs[0].data();
-          existingType = 'admin_requests';
+        try {
+          const rQ = query(collection(db, 'admin_requests'), where('email', '==', normEmail));
+          const rSnap = await getDocs(rQ);
+          if (!rSnap.empty) {
+            existingDoc = rSnap.docs[0].data();
+            existingType = 'admin_requests';
+          }
+        } catch (e) {
+          // Handled via backend lookup below
         }
       }
 
@@ -2067,142 +2079,35 @@ function MainApp() {
           let userDoc = await getDoc(doc(db, 'users', firebaseUser.uid));
           let userData: UserProfile | null = null;
           let matchedUid = firebaseUser.uid;
+          const rawPhone = firebaseUser.phoneNumber || '';
+          const phoneDigits = rawPhone.replace(/\D/g, '').replace(/^91/, '');
+          const rawEmail = (firebaseUser.email || '').trim().toLowerCase();
 
           if (userDoc.exists()) {
             userData = userDoc.data() as UserProfile;
           } else {
             // Document not found by direct firebaseUser.uid.
-            // Try querying 'users' and 'students' by phone or email
-            const rawPhone = firebaseUser.phoneNumber || '';
-            const phoneDigits = rawPhone.replace(/\D/g, '').replace(/^91/, '');
-            const rawEmail = (firebaseUser.email || '').trim().toLowerCase();
-
-            // 1. Query 'users' by phone
-            if (phoneDigits && phoneDigits.length === 10) {
-              const uQ = query(collection(db, 'users'), where('phone', 'in', [phoneDigits, '+91' + phoneDigits, '91' + phoneDigits]));
-              const uSnap = await getDocs(uQ);
-              if (!uSnap.empty) {
-                matchedUid = uSnap.docs[0].id;
-                userData = uSnap.docs[0].data() as UserProfile;
-              }
-            }
-
-            // 2. Query 'users' by email
-            if (!userData && rawEmail) {
-              const uQ = query(collection(db, 'users'), where('email', '==', rawEmail));
-              const uSnap = await getDocs(uQ);
-              if (!uSnap.empty) {
-                matchedUid = uSnap.docs[0].id;
-                userData = uSnap.docs[0].data() as UserProfile;
-              }
-            }
-
-            // 3. Query 'students' collection if not in 'users'
-            if (!userData) {
-              // Direct doc check first by UID
-              try {
-                const sDoc = await getDoc(doc(db, 'students', firebaseUser.uid));
-                if (sDoc.exists()) {
-                  const sData = sDoc.data();
-                  matchedUid = sDoc.id;
-                  userData = {
-                    uid: matchedUid,
-                    name: sData.name || 'Student',
-                    email: sData.email || rawEmail || '',
-                    phone: sData.phone || phoneDigits || '',
-                    role: 'student',
-                    libraryId: sData.status === 'left' || sData.status === 'left_library' ? undefined : sData.libraryId,
-                    accountStatus: sData.status === 'left' || sData.status === 'left_library' ? 'left' : (sData.status === 'deactivated' ? 'inactive' : (sData.status || 'pending')),
-                    approvalStatus: 'approved'
-                  };
-                }
-              } catch (err) {
-                console.warn("Direct student doc lookup error:", err);
-              }
-
-              if (!userData && rawEmail) {
-                const sQ = query(collection(db, 'students'), where('email', '==', rawEmail));
-                const sSnap = await getDocs(sQ);
-                if (!sSnap.empty) {
-                  const sDoc = sSnap.docs[0];
-                  const sData = sDoc.data();
-                  matchedUid = sDoc.id;
-                  userData = {
-                    uid: matchedUid,
-                    name: sData.name || 'Student',
-                    email: sData.email || rawEmail || '',
-                    phone: sData.phone || phoneDigits || '',
-                    role: 'student',
-                    libraryId: sData.status === 'left' || sData.status === 'left_library' ? undefined : sData.libraryId,
-                    accountStatus: sData.status === 'left' || sData.status === 'left_library' ? 'left' : (sData.status === 'deactivated' ? 'inactive' : (sData.status || 'pending')),
-                    approvalStatus: 'approved'
-                  };
-                }
-              }
-
-              if (!userData && phoneDigits && phoneDigits.length === 10) {
-                const sQ = query(collection(db, 'students'), where('phone', 'in', [phoneDigits, '+91' + phoneDigits, '91' + phoneDigits]));
-                const sSnap = await getDocs(sQ);
-                if (!sSnap.empty) {
-                  const sDoc = sSnap.docs[0];
-                  const sData = sDoc.data();
-                  matchedUid = sDoc.id;
-                  userData = {
-                    uid: matchedUid,
-                    name: sData.name || 'Student',
-                    email: sData.email || rawEmail || '',
-                    phone: sData.phone || phoneDigits,
-                    role: 'student',
-                    libraryId: sData.status === 'left' || sData.status === 'left_library' ? undefined : sData.libraryId,
-                    accountStatus: sData.status === 'left' || sData.status === 'left_library' ? 'left' : (sData.status === 'deactivated' ? 'inactive' : (sData.status || 'pending')),
-                    approvalStatus: 'approved'
-                  };
-                }
-              }
-            }
-
-            // 4. Query 'admin_requests' collection by phone or email if not found
-            if (!userData && phoneDigits && phoneDigits.length === 10) {
-              const rQ = query(collection(db, 'admin_requests'), where('phone', 'in', [phoneDigits, '+91' + phoneDigits, '91' + phoneDigits]));
-              const rSnap = await getDocs(rQ);
-              if (!rSnap.empty) {
-                const rDoc = rSnap.docs[0];
-                const rData = rDoc.data();
-                matchedUid = rData.uid || rDoc.id;
+            // Direct doc check first by UID on 'students'
+            try {
+              const sDoc = await getDoc(doc(db, 'students', firebaseUser.uid));
+              if (sDoc.exists()) {
+                const sData = sDoc.data();
+                matchedUid = sDoc.id;
                 userData = {
                   uid: matchedUid,
-                  name: rData.name || 'Admin',
-                  email: rData.email || rawEmail || '',
-                  phone: rData.phone || phoneDigits,
-                  role: 'library-admin',
-                  approvalStatus: rData.approvalStatus || 'pending',
-                  verificationStatus: rData.verificationStatus || 'pending',
-                  accountStatus: rData.accountStatus || 'inactive',
-                  registrationDetails: rData.registrationDetails
+                  name: sData.name || 'Student',
+                  email: sData.email || rawEmail || '',
+                  phone: sData.phone || phoneDigits || '',
+                  role: 'student',
+                  libraryId: sData.status === 'left' || sData.status === 'left_library' ? undefined : sData.libraryId,
+                  accountStatus: sData.status === 'left' || sData.status === 'left_library' ? 'left' : (sData.status === 'deactivated' ? 'inactive' : (sData.status || 'pending')),
+                  approvalStatus: 'approved'
                 };
               }
+            } catch (err) {
+              console.warn("Direct student doc lookup notice:", err);
             }
-
-            if (!userData && rawEmail) {
-              const rQ = query(collection(db, 'admin_requests'), where('email', '==', rawEmail));
-              const rSnap = await getDocs(rQ);
-              if (!rSnap.empty) {
-                const rDoc = rSnap.docs[0];
-                const rData = rDoc.data();
-                matchedUid = rData.uid || rDoc.id;
-                userData = {
-                  uid: matchedUid,
-                  name: rData.name || 'Admin',
-                  email: rData.email || rawEmail || '',
-                  phone: rData.phone || phoneDigits,
-                  role: 'library-admin',
-                  approvalStatus: rData.approvalStatus || 'pending',
-                  verificationStatus: rData.verificationStatus || 'pending',
-                  accountStatus: rData.accountStatus || 'inactive',
-                  registrationDetails: rData.registrationDetails
-                };
-              }
-            }
+          }
 
             // If firebaseUser.uid is a secondary UID and matchedUid belongs to an existing primary account:
             if (userData && matchedUid && matchedUid !== firebaseUser.uid) {
@@ -2225,7 +2130,6 @@ function MainApp() {
                 console.warn("Error resolving single UID:", e);
               }
             }
-          }
 
           if (userData) {
             // Auto-promote main admin account to super-admin if email matches

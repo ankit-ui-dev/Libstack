@@ -2290,13 +2290,23 @@ export function LibraryAdminDashboard({
         targetUid = existingInLibDoc.id;
         toast.info(`Re-enrolling left student profile (${existingInLibDoc.data().name || newStudent.name})...`);
       } else {
-        // Check global 'users' collection to support multi-library identity
-        const userQ = query(collection(db, 'users'), where('email', '==', newStudent.email.trim().toLowerCase()));
-        const userSnap = await getDocs(userQ);
-        const userPhoneQ = query(collection(db, 'users'), where('phone', '==', newStudent.phone.trim()));
-        const userPhoneSnap = await getDocs(userPhoneQ);
-        
-        const existingGlobalUser = !userSnap.empty ? userSnap.docs[0] : (!userPhoneSnap.empty ? userPhoneSnap.docs[0] : null);
+        // Check 'users' collection scoped to this library
+        let existingGlobalUser: any = null;
+        try {
+          const userQ = query(collection(db, 'users'), where('libraryId', '==', library.id), where('email', '==', newStudent.email.trim().toLowerCase()));
+          const userSnap = await getDocs(userQ);
+          if (!userSnap.empty) {
+            existingGlobalUser = userSnap.docs[0];
+          } else {
+            const userPhoneQ = query(collection(db, 'users'), where('libraryId', '==', library.id), where('phone', '==', newStudent.phone.trim()));
+            const userPhoneSnap = await getDocs(userPhoneQ);
+            if (!userPhoneSnap.empty) {
+              existingGlobalUser = userPhoneSnap.docs[0];
+            }
+          }
+        } catch (e) {
+          console.warn("User lookup notice:", e);
+        }
 
         if (existingGlobalUser) {
           targetUid = existingGlobalUser.id;
@@ -2548,13 +2558,23 @@ export function LibraryAdminDashboard({
     }
 
     try {
-      // 1. Check if user exists by email or phone
-      const userQ = query(collection(db, 'users'), where('email', '==', newStaff.email.trim().toLowerCase()));
-      const userSnap = await getDocs(userQ);
-      const qPhone = query(collection(db, 'users'), where('phone', '==', newStaff.phone.trim()));
-      const snapPhone = await getDocs(qPhone);
-      
-      const existingUser = !userSnap.empty ? userSnap.docs[0].data() as UserProfile : (!snapPhone.empty ? snapPhone.docs[0].data() as UserProfile : null);
+      // 1. Check if user exists in this library by email or phone
+      let existingUser: UserProfile | null = null;
+      try {
+        const userQ = query(collection(db, 'users'), where('libraryId', '==', library.id), where('email', '==', newStaff.email.trim().toLowerCase()));
+        const userSnap = await getDocs(userQ);
+        if (!userSnap.empty) {
+          existingUser = userSnap.docs[0].data() as UserProfile;
+        } else {
+          const qPhone = query(collection(db, 'users'), where('libraryId', '==', library.id), where('phone', '==', newStaff.phone.trim()));
+          const snapPhone = await getDocs(qPhone);
+          if (!snapPhone.empty) {
+            existingUser = snapPhone.docs[0].data() as UserProfile;
+          }
+        }
+      } catch (e) {
+        console.warn("Staff lookup notice:", e);
+      }
 
       if (existingUser) {
         setConfirmationModal({
@@ -2654,7 +2674,19 @@ export function LibraryAdminDashboard({
           }
         }
       };
-      await setDoc(doc(db, 'users', newStaffUid), userProfile);
+
+      const newStaffBatch = writeBatch(db);
+      newStaffBatch.set(doc(db, 'users', newStaffUid), userProfile);
+      newStaffBatch.set(doc(db, 'memberships', `${newStaffUid}_${library.id}`), {
+        userId: newStaffUid,
+        libraryId: library.id,
+        libraryName: library?.name || 'Library',
+        role: activeRole,
+        status: 'active',
+        joinedAt: serverTimestamp(),
+        permissions: DEFAULT_ROLE_PERMISSIONS[activeRole] || []
+      });
+      await newStaffBatch.commit();
 
       // Send password reset email
       await sendPasswordResetEmail(auth, newStaff.email.trim().toLowerCase());
@@ -3298,13 +3330,13 @@ export function LibraryAdminDashboard({
     setIsSubmitting(true);
     try {
       // Phone Uniqueness Check
-      if (editingStudent.phone) {
-        const qPhone = query(collection(db, 'users'), where('phone', '==', editingStudent.phone.trim()));
+      if (editingStudent.phone && library?.id) {
+        const qPhone = query(collection(db, 'students'), where('libraryId', '==', library.id), where('phone', '==', editingStudent.phone.trim()));
         const snapPhone = await getDocs(qPhone);
         if (!snapPhone.empty) {
           const conflict = snapPhone.docs[0].data();
-          if (conflict.uid !== editingStudent.uid && conflict.uid !== editingStudent.id) {
-            toast.error('This mobile number is already associated with another account.');
+          if (conflict.uid !== editingStudent.uid && conflict.id !== editingStudent.id && snapPhone.docs[0].id !== editingStudent.id) {
+            toast.error('This mobile number is already associated with another student in this library.');
             logAudit('student_update_failed_duplicate_phone', { phone: editingStudent.phone, id: editingStudent.id });
             setIsSubmitting(false);
             return;

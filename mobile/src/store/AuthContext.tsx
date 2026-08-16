@@ -12,6 +12,8 @@ interface AuthContextType {
   isLoading: boolean;
   error: string | null;
   loginWithEmail: (email: string, pass: string) => Promise<void>;
+  sendPhoneOtp: (phone: string) => Promise<{ success: boolean; message: string; code?: string }>;
+  loginWithPhoneOtp: (phone: string, otp: string) => Promise<void>;
   logout: () => Promise<void>;
   signOut: () => Promise<void>;
   switchLibrary: (libraryId: string) => Promise<void>;
@@ -77,6 +79,39 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
   };
 
+  const sendPhoneOtp = async (phone: string) => {
+    setError(null);
+    try {
+      return await mobileAuthService.sendPhoneOtp(phone);
+    } catch (err: any) {
+      const msg = err.message || 'Failed to send OTP to mobile number';
+      setError(msg);
+      throw new Error(msg);
+    }
+  };
+
+  const loginWithPhoneOtp = async (phone: string, otp: string) => {
+    setIsLoading(true);
+    setError(null);
+    try {
+      const { user: firebaseUser, userProfile } = await mobileAuthService.signInWithPhoneOtp(phone, otp);
+      if (firebaseUser) {
+        await resolveAndSetSession(firebaseUser);
+      } else if (userProfile) {
+        const memberships: LibraryMembership[] = [];
+        const authSession = await mobileAuthService.createSession(userProfile, memberships);
+        setSession(authSession);
+        await storage.setItem(StorageKey.ACTIVE_SESSION, authSession);
+      }
+    } catch (err: any) {
+      const msg = err.message || 'Invalid or expired OTP code.';
+      setError(msg);
+      throw new Error(msg);
+    } finally {
+      setIsLoading(false);
+    }
+  };
+
   const logout = async () => {
     setIsLoading(true);
     try {
@@ -119,6 +154,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         isLoading,
         error,
         loginWithEmail,
+        sendPhoneOtp,
+        loginWithPhoneOtp,
         logout,
         signOut: logout,
         switchLibrary,

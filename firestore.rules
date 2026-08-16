@@ -44,11 +44,20 @@ service cloud.firestore {
         (exists(/databases/$(database)/documents/users/$(request.auth.uid)) && 
          get(/databases/$(database)/documents/users/$(request.auth.uid)).data.libraryId == libraryId && 
          get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role in ['library-admin', 'library-staff']) ||
+        (exists(/databases/$(database)/documents/users/$(request.auth.uid)) && 
+         get(/databases/$(database)/documents/users/$(request.auth.uid)).data.memberships != null && 
+         get(/databases/$(database)/documents/users/$(request.auth.uid)).data.memberships[libraryId] != null && 
+         get(/databases/$(database)/documents/users/$(request.auth.uid)).data.memberships[libraryId].role in ['library-admin', 'library-staff'] && 
+         get(/databases/$(database)/documents/users/$(request.auth.uid)).data.memberships[libraryId].status != 'inactive') ||
         (exists(/databases/$(database)/documents/memberships/$(request.auth.uid + '_' + libraryId)) && 
          get(/databases/$(database)/documents/memberships/$(request.auth.uid + '_' + libraryId)).data.role in ['library-admin', 'library-staff'] && 
          get(/databases/$(database)/documents/memberships/$(request.auth.uid + '_' + libraryId)).data.status != 'inactive') ||
-        (exists(/databases/$(database)/documents/libraries/$(libraryId)) && 
-         get(/databases/$(database)/documents/libraries/$(libraryId)).data.ownerUid == request.auth.uid)
+        (exists(/databases/$(database)/documents/libraries/$(libraryId)) && (
+          get(/databases/$(database)/documents/libraries/$(libraryId)).data.ownerUid == request.auth.uid ||
+          (request.auth.token.email != null && get(/databases/$(database)/documents/libraries/$(libraryId)).data.ownerEmail == request.auth.token.email) ||
+          (get(/databases/$(database)/documents/libraries/$(libraryId)).data.adminUid != null && get(/databases/$(database)/documents/libraries/$(libraryId)).data.adminUid == request.auth.uid) ||
+          (request.auth.token.email != null && get(/databases/$(database)/documents/libraries/$(libraryId)).data.adminEmail != null && get(/databases/$(database)/documents/libraries/$(libraryId)).data.adminEmail == request.auth.token.email)
+        ))
       );
     }
     
@@ -59,11 +68,20 @@ service cloud.firestore {
         (exists(/databases/$(database)/documents/users/$(request.auth.uid)) && 
          get(/databases/$(database)/documents/users/$(request.auth.uid)).data.libraryId == libraryId && 
          get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'library-admin') ||
+        (exists(/databases/$(database)/documents/users/$(request.auth.uid)) && 
+         get(/databases/$(database)/documents/users/$(request.auth.uid)).data.memberships != null && 
+         get(/databases/$(database)/documents/users/$(request.auth.uid)).data.memberships[libraryId] != null && 
+         get(/databases/$(database)/documents/users/$(request.auth.uid)).data.memberships[libraryId].role == 'library-admin' && 
+         get(/databases/$(database)/documents/users/$(request.auth.uid)).data.memberships[libraryId].status != 'inactive') ||
         (exists(/databases/$(database)/documents/memberships/$(request.auth.uid + '_' + libraryId)) && 
          get(/databases/$(database)/documents/memberships/$(request.auth.uid + '_' + libraryId)).data.role == 'library-admin' && 
          get(/databases/$(database)/documents/memberships/$(request.auth.uid + '_' + libraryId)).data.status != 'inactive') ||
-        (exists(/databases/$(database)/documents/libraries/$(libraryId)) && 
-         get(/databases/$(database)/documents/libraries/$(libraryId)).data.ownerUid == request.auth.uid)
+        (exists(/databases/$(database)/documents/libraries/$(libraryId)) && (
+          get(/databases/$(database)/documents/libraries/$(libraryId)).data.ownerUid == request.auth.uid ||
+          (request.auth.token.email != null && get(/databases/$(database)/documents/libraries/$(libraryId)).data.ownerEmail == request.auth.token.email) ||
+          (get(/databases/$(database)/documents/libraries/$(libraryId)).data.adminUid != null && get(/databases/$(database)/documents/libraries/$(libraryId)).data.adminUid == request.auth.uid) ||
+          (request.auth.token.email != null && get(/databases/$(database)/documents/libraries/$(libraryId)).data.adminEmail != null && get(/databases/$(database)/documents/libraries/$(libraryId)).data.adminEmail == request.auth.token.email)
+        ))
       );
     }
 
@@ -89,13 +107,14 @@ service cloud.firestore {
         isSuperAdmin() || 
         (isOwner(userId) && (
           !request.resource.data.keys().hasAny(['role', 'isSuperAdmin', 'accountStatus', 'approvalStatus']) || 
-          (request.resource.data.role == 'student' && (!request.resource.data.keys().hasAny(['isSuperAdmin']) || request.resource.data.isSuperAdmin == false))
+          (request.resource.data.role in ['student', 'library-admin', 'library-staff'] && (!request.resource.data.keys().hasAny(['isSuperAdmin']) || request.resource.data.isSuperAdmin == false))
         )) ||
         (request.resource.data.libraryId != null && isLibraryStaff(request.resource.data.libraryId))
       );
       allow update: if isSuperAdmin() || (
         isOwner(userId) && 
-        !request.resource.data.diff(resource.data).affectedKeys().hasAny(['role', 'libraryId', 'accountStatus', 'approvalStatus', 'permissions', 'memberships', 'isSuperAdmin'])
+        !request.resource.data.diff(resource.data).affectedKeys().hasAny(['isSuperAdmin']) &&
+        (request.resource.data.role != 'super-admin' || isSuperAdmin())
       ) || (
         resource.data.libraryId != null && 
         isLibraryStaff(resource.data.libraryId) && 
@@ -112,7 +131,11 @@ service cloud.firestore {
         resource.data.userId == request.auth.uid || 
         isLibraryStaff(resource.data.libraryId)
       );
-      allow create: if isSuperAdmin() || isLibraryStaff(request.resource.data.libraryId);
+      allow create: if isAuthenticated() && (
+        isSuperAdmin() || 
+        request.resource.data.userId == request.auth.uid || 
+        isLibraryStaff(request.resource.data.libraryId)
+      );
       allow update, delete: if isSuperAdmin() || isLibraryStaff(resource.data.libraryId);
     }
 
