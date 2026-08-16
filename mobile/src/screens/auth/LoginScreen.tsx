@@ -13,7 +13,7 @@ type LoginScreenProps = {
 
 type LoginMethod = 'phone' | 'email';
 
-export default function LoginScreen({ navigation }: LoginScreenProps) {
+export function LoginScreen({ navigation }: LoginScreenProps) {
   const { loginWithEmail, sendPhoneOtp, loginWithPhoneOtp, isLoading, error: authError, clearError } = useAuth();
   
   const [method, setMethod] = useState<LoginMethod>('phone');
@@ -341,3 +341,5 @@ const styles = StyleSheet.create({
     fontWeight: '500',
   }
 });
+
+export default LoginScreen;
