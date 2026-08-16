@@ -8,7 +8,6 @@ import {
   ScrollView,
   StyleSheet,
   Text,
-  TextInput,
   TouchableOpacity,
   View
 } from 'react-native';
@@ -16,6 +15,8 @@ import { COLORS, SPACING, TYPOGRAPHY } from '../../constants/theme';
 import { useAuth } from '../../hooks/useAuth';
 import { LibraryStackParamList } from '../../navigation/types';
 import { libraryOpsService } from '../../services/library/libraryOpsService';
+import { AppInput } from '../../components/common/AppInput';
+import { AppButton } from '../../components/common/AppButton';
 
 type NavigationProp = NativeStackNavigationProp<LibraryStackParamList>;
 
@@ -104,35 +105,32 @@ export const AddStudentScreen: React.FC = () => {
         <View style={styles.formSection}>
           <Text style={styles.sectionTitle}>Personal Details</Text>
 
-          <Text style={styles.fieldLabel}>Full Name *</Text>
-          <TextInput
-            style={styles.textInput}
+          <AppInput
+            label="Full Name *"
             placeholder="e.g. Rahul Sharma"
-            placeholderTextColor={COLORS.textMuted}
             value={name}
             onChangeText={setName}
+            icon="👤"
           />
 
-          <Text style={styles.fieldLabel}>Mobile Number *</Text>
-          <TextInput
-            style={styles.textInput}
+          <AppInput
+            label="Mobile Number *"
             placeholder="10-digit mobile number"
-            placeholderTextColor={COLORS.textMuted}
             keyboardType="phone-pad"
             maxLength={10}
             value={phone}
             onChangeText={setPhone}
+            icon="📱"
           />
 
-          <Text style={styles.fieldLabel}>Email Address (Optional)</Text>
-          <TextInput
-            style={styles.textInput}
+          <AppInput
+            label="Email Address (Optional)"
             placeholder="e.g. rahul@example.com"
-            placeholderTextColor={COLORS.textMuted}
             keyboardType="email-address"
             autoCapitalize="none"
             value={email}
             onChangeText={setEmail}
+            icon="✉️"
           />
         </View>
 
@@ -155,38 +153,31 @@ export const AddStudentScreen: React.FC = () => {
             ))}
           </View>
 
-          <Text style={styles.fieldLabel}>Monthly Fee Amount (₹)</Text>
-          <TextInput
-            style={styles.textInput}
+          <AppInput
+            label="Monthly Fee Amount (₹)"
             placeholder="Amount in INR"
-            placeholderTextColor={COLORS.textMuted}
             keyboardType="numeric"
             value={amount}
             onChangeText={setAmount}
+            icon="💵"
           />
 
-          <Text style={styles.fieldLabel}>Assign Seat Number (Optional)</Text>
-          <TextInput
-            style={styles.textInput}
+          <AppInput
+            label="Assign Seat Number (Optional)"
             placeholder="e.g. 12"
-            placeholderTextColor={COLORS.textMuted}
             keyboardType="numeric"
             value={seatNumber}
             onChangeText={setSeatNumber}
+            icon="🪑"
           />
         </View>
 
-        <TouchableOpacity 
-          style={styles.submitBtn} 
+        <AppButton
+          title="Register Student"
           onPress={handleSubmit}
-          disabled={loading}
-        >
-          {loading ? (
-            <ActivityIndicator color={COLORS.surface} />
-          ) : (
-            <Text style={styles.submitBtnText}>Register Student</Text>
-          )}
-        </TouchableOpacity>
+          isLoading={loading}
+          style={{ marginBottom: SPACING.xl }}
+        />
       </ScrollView>
     </SafeAreaView>
   );

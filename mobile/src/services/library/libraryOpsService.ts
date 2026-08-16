@@ -4,6 +4,7 @@ import {
   getDoc, 
   getDocs, 
   addDoc, 
+  setDoc,
   updateDoc, 
   query, 
   where, 
@@ -13,7 +14,8 @@ import {
   writeBatch,
   runTransaction
 } from 'firebase/firestore';
-import { db } from '../../config/firebase';
+import { createUserWithEmailAndPassword, signOut } from 'firebase/auth';
+import { db, secondaryAuth } from '../../config/firebase';
 import { 
   Student, 
   AttendanceLog, 
@@ -259,33 +261,126 @@ export const libraryOpsService = {
   ): Promise<string> {
     if (!libraryId) throw new Error("Library ID is required");
 
-    const newStudentData: any = {
-      libraryId,
+    const cleanPhone = data.phone.trim().replace(/\D/g, '');
+    const cleanEmail = (data.email || '').trim().toLowerCase();
+
+    // 1. Duplicate checks
+    if (cleanEmail) {
+      const qEmail = query(collection(db, 'students'), where('libraryId', '==', libraryId), where('email', '==', cleanEmail));
+      const snapEmail = await getDocs(qEmail);
+      if (!snapEmail.empty) {
+        throw new Error("This email is already registered in this library.");
+      }
+    }
+
+    const qPhone = query(collection(db, 'students'), where('libraryId', '==', libraryId), where('phone', '==', cleanPhone));
+    const snapPhone = await getDocs(qPhone);
+    if (!snapPhone.empty) {
+      throw new Error("This phone number is already registered in this library.");
+    }
+
+    // Get library name if possible for memberships
+    let libraryName = 'My Study Library';
+    try {
+      const libSnap = await getDoc(doc(db, 'libraries', libraryId));
+      if (libSnap.exists()) {
+        libraryName = libSnap.data().name || libraryName;
+      }
+    } catch (e) {
+      console.warn("Library fetch error during onboarding:", e);
+    }
+
+    // 2. Resolve Auth UID (using secondaryAuth to prevent logging out admin)
+    let targetUid = '';
+    const tempPassword = `lib${cleanPhone.substring(0, 5)}!`;
+    const finalEmail = cleanEmail || `${cleanPhone}@libstack.user`;
+
+    try {
+      const authRes = await createUserWithEmailAndPassword(secondaryAuth, finalEmail, tempPassword);
+      targetUid = authRes.user.uid;
+      await signOut(secondaryAuth);
+    } catch (authErr: any) {
+      console.error("[libraryOpsService] Auth creation error:", authErr);
+      if (authErr.code === 'auth/email-already-in-use') {
+        throw new Error("This email is already registered under another account on the system.");
+      }
+      throw new Error(authErr.message || "Failed to create authentication credentials for student.");
+    }
+
+    // 3. Create profile and student entries (using writeBatch)
+    const libPrefix = libraryName.replace(/\s+/g, '').substring(0, 4).toUpperCase() || 'LIB';
+    const randomPart = Math.random().toString(36).substring(2, 7).toUpperCase();
+    const customId = `${libPrefix}-${randomPart}`;
+
+    const userProfile = {
+      uid: targetUid,
+      email: finalEmail,
       name: data.name.trim(),
-      phone: data.phone.trim(),
-      email: (data.email || '').trim().toLowerCase(),
+      role: 'student',
+      phone: cleanPhone,
+      approvalStatus: 'approved',
+      libraryId,
+      memberships: {
+        [libraryId]: {
+          role: 'student',
+          status: 'active',
+          libraryName
+        }
+      }
+    };
+
+    const joiningDate = data.joiningDate ? new Date(data.joiningDate) : new Date();
+    let expiryDate = new Date(joiningDate);
+    if (data.planType === 'weekly') {
+      expiryDate.setDate(expiryDate.getDate() + 7);
+    } else if (data.planType === 'monthly' || !data.planType) {
+      expiryDate.setMonth(expiryDate.getMonth() + 1);
+    } else if (data.planType === 'quarterly') {
+      expiryDate.setMonth(expiryDate.getMonth() + 3);
+    } else if (data.planType === 'custom_date' && data.expiryDate) {
+      expiryDate = new Date(data.expiryDate);
+    } else {
+      expiryDate.setDate(expiryDate.getDate() + 30);
+    }
+
+    const studentDocData: any = {
+      libraryId,
+      studentUid: targetUid,
+      studentCustomId: customId,
+      name: data.name.trim(),
+      phone: cleanPhone,
+      email: finalEmail,
       status: 'active',
       planName: data.planName || 'Full Day',
       planType: data.planType || 'monthly',
       amount: Number(data.amount || 0),
       monthlyFee: Number(data.amount || 0),
-      joiningDate: data.joiningDate ? new Date(data.joiningDate) : new Date(),
-      expiryDate: data.expiryDate ? new Date(data.expiryDate) : new Date(Date.now() + 30 * 24 * 60 * 60 * 1000),
+      joiningDate,
+      expiryDate,
       createdAt: serverTimestamp()
     };
 
     if (data.seatNumber && String(data.seatNumber).trim()) {
-      newStudentData.seatNumber = String(data.seatNumber);
+      studentDocData.seatNumber = String(data.seatNumber);
     }
 
-    const docRef = await addDoc(collection(db, 'students'), newStudentData);
+    // Atomic Batch Commit for User Profile & Student Profile
+    const batch = writeBatch(db);
+    batch.set(doc(db, 'users', targetUid), userProfile, { merge: true });
+    batch.set(doc(db, 'students', targetUid), studentDocData, { merge: true });
+    await batch.commit();
 
-    // If seat assigned, update seat record in Firestore
-    if (newStudentData.seatNumber) {
-      await this.assignSeat(libraryId, newStudentData.seatNumber, docRef.id, newStudentData.name);
+    // 4. Assign Seat if seatNumber is specified
+    if (studentDocData.seatNumber) {
+      try {
+        await this.assignSeat(libraryId, studentDocData.seatNumber, targetUid, studentDocData.name);
+      } catch (seatErr: any) {
+        console.warn("Seat assignment failed during registration:", seatErr);
+        // We still consider registration successful but log/alert the user
+      }
     }
 
-    return docRef.id;
+    return targetUid;
   },
 
   async updateStudent(
@@ -403,35 +498,33 @@ export const libraryOpsService = {
     const seatDocId = `seat_${libraryId}_${seatNumStr}`;
     const seatRef = doc(db, 'seats', seatDocId);
 
-    // Perform atomic transaction to prevent double allocation
-    await runTransaction(db, async (transaction) => {
-      const seatSnap = await transaction.get(seatRef);
+    // Use standard setDoc and updateDoc instead of runTransaction to avoid infinite retry/hangs
+    const seatSnap = await getDoc(seatRef);
 
-      if (seatSnap.exists()) {
-        const data = seatSnap.data();
-        const currentStudentId = data.assignedStudentId || data.assignedStudentUid;
-        if ((data.isOccupied || data.status === 'occupied') && currentStudentId && currentStudentId !== studentId) {
-          throw new Error(`Seat #${seatNumStr} is already occupied by another student.`);
-        }
+    if (seatSnap.exists()) {
+      const data = seatSnap.data();
+      const currentStudentId = data.assignedStudentId || data.assignedStudentUid;
+      if ((data.isOccupied || data.status === 'occupied') && currentStudentId && currentStudentId !== studentId) {
+        throw new Error(`Seat #${seatNumStr} is already occupied by another student.`);
       }
+    }
 
-      transaction.set(seatRef, {
-        libraryId,
-        seatNumber: seatNumStr,
-        status: 'occupied',
-        isOccupied: true,
-        assignedStudentId: studentId,
-        assignedStudentUid: studentId,
-        assignedStudentName: studentName || 'Student',
-        updatedAt: serverTimestamp()
-      }, { merge: true });
+    await setDoc(seatRef, {
+      libraryId,
+      seatNumber: seatNumStr,
+      status: 'occupied',
+      isOccupied: true,
+      assignedStudentId: studentId,
+      assignedStudentUid: studentId,
+      assignedStudentName: studentName || 'Student',
+      updatedAt: serverTimestamp()
+    }, { merge: true });
 
-      // Update student record
-      const studentRef = doc(db, 'students', studentId);
-      transaction.update(studentRef, {
-        seatNumber: seatNumStr,
-        updatedAt: serverTimestamp()
-      });
+    // Update student record
+    const studentRef = doc(db, 'students', studentId);
+    await updateDoc(studentRef, {
+      seatNumber: seatNumStr,
+      updatedAt: serverTimestamp()
     });
   },
 

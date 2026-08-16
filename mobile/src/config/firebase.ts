@@ -31,4 +31,8 @@ try {
   db = getFirestore(app);
 }
 
-export { app, auth, db };
+// Secondary app for creating accounts without logging out the active admin
+const secondaryApp = getApps().find(a => a.name === 'SecondaryApp') || initializeApp(firebaseConfig, 'SecondaryApp');
+const secondaryAuth = getAuth(secondaryApp);
+
+export { app, auth, db, secondaryAuth };

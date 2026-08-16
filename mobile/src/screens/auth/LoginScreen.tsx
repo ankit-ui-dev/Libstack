@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { 
   View, 
   Text, 
@@ -9,8 +9,12 @@ import {
   ScrollView, 
   Alert,
   Modal,
-  TextInput
+  TextInput,
+  Linking,
+  ActivityIndicator
 } from 'react-native';
+import { collection, getDocs, addDoc, serverTimestamp } from 'firebase/firestore';
+import { db } from '../../config/firebase';
 import { useAuth } from '../../store/AuthContext';
 import { AppInput } from '../../components/common/AppInput';
 import { AppButton } from '../../components/common/AppButton';
@@ -46,9 +50,70 @@ export function LoginScreen({ navigation }: LoginScreenProps) {
   const [inquiryMessage, setInquiryMessage] = useState('');
   const [isInquirySubmitting, setIsInquirySubmitting] = useState(false);
 
+  // Search & Select Library Autocomplete States
+  const [selectedLibrary, setSelectedLibrary] = useState<any | null>(null);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [allLibraries, setAllLibraries] = useState<any[]>([]);
+  const [filteredLibraries, setFilteredLibraries] = useState<any[]>([]);
+  const [isDropdownOpen, setIsDropdownOpen] = useState(false);
+  const [isLoadingLibraries, setIsLoadingLibraries] = useState(false);
+
   const [localError, setLocalError] = useState<string | null>(null);
 
   const error = localError || authError;
+
+  // Fetch libraries for Inquiry Autocomplete
+  useEffect(() => {
+    if (!isInquiryModalOpen) return;
+    const fetchLibraries = async () => {
+      try {
+        setIsLoadingLibraries(true);
+        const querySnap = await getDocs(collection(db, 'libraries'));
+        const libs: any[] = [];
+        querySnap.docs.forEach(docSnap => {
+          const data = docSnap.data();
+          const libItem = { id: docSnap.id, ...data };
+          
+          // Filter only active / approved libraries (same as web)
+          const isActive = libItem.isActive !== false;
+          const statusVal = libItem.status || libItem.accountStatus || 'active';
+          const isNotSuspended = statusVal !== 'suspended' && statusVal !== 'inactive' && statusVal !== 'deleted' && statusVal !== 'closed';
+          const verificationVal = libItem.verificationStatus || 'approved';
+          const isApproved = verificationVal !== 'rejected';
+
+          if (isActive && isNotSuspended && isApproved) {
+            libs.push(libItem);
+          }
+        });
+        setAllLibraries(libs);
+        setFilteredLibraries(libs);
+      } catch (err) {
+        console.error("Error fetching libraries:", err);
+      } finally {
+        setIsLoadingLibraries(false);
+      }
+    };
+    fetchLibraries();
+  }, [isInquiryModalOpen]);
+
+  // Autocomplete search filtering
+  useEffect(() => {
+    if (!searchQuery.trim()) {
+      setFilteredLibraries(allLibraries);
+      return;
+    }
+
+    const q = searchQuery.toLowerCase().trim();
+    const matches = allLibraries.filter(lib => {
+      const nameMatch = lib.name?.toLowerCase().includes(q);
+      const codeMatch = lib.code?.toLowerCase().includes(q);
+      const slugMatch = lib.slug?.toLowerCase().includes(q);
+      const addressMatch = lib.address?.toLowerCase().includes(q);
+      return nameMatch || codeMatch || slugMatch || addressMatch;
+    });
+
+    setFilteredLibraries(matches);
+  }, [searchQuery, allLibraries]);
 
   const handleSendOtp = async () => {
     setLocalError(null);
@@ -104,32 +169,96 @@ export function LoginScreen({ navigation }: LoginScreenProps) {
     );
   };
 
-  const handleSubmitInquiry = () => {
-    if (!inquiryName || !inquiryPhone || !inquiryMessage) {
-      Alert.alert('Incomplete Fields', 'Please fill in Name, Phone, and your message.');
+  const handleSubmitInquiry = async () => {
+    const cleanPhone = inquiryPhone.replace(/\D/g, '');
+    if (!inquiryName.trim()) {
+      Alert.alert('Incomplete Fields', 'Please enter your full name.');
       return;
     }
-    setIsInquirySubmitting(true);
-    setTimeout(() => {
-      setIsInquirySubmitting(false);
+    if (cleanPhone.length < 10) {
+      Alert.alert('Incomplete Fields', 'Please enter a valid 10-digit mobile number.');
+      return;
+    }
+    if (!selectedLibrary) {
+      Alert.alert('Selection Required', 'Please search and select a valid library study center.');
+      return;
+    }
+
+    try {
+      setIsInquirySubmitting(true);
+      const inquiryPayload = {
+        libraryId: selectedLibrary.id,
+        libraryName: selectedLibrary.name,
+        name: inquiryName.trim(),
+        fullName: inquiryName.trim(),
+        phone: inquiryPhone.trim(),
+        mobileNumber: inquiryPhone.trim(),
+        email: inquiryEmail.trim() || '',
+        notes: inquiryMessage.trim() || '',
+        status: 'pending',
+        source: 'mobile_app',
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp()
+      };
+
+      // 1. Create document in primary 'inquiries' collection
+      const inqRef = await addDoc(collection(db, 'inquiries'), inquiryPayload);
+
+      // 2. Mirror into 'library_inquiries' collection
+      try {
+        await addDoc(collection(db, 'library_inquiries'), {
+          inquiryId: inqRef.id,
+          ...inquiryPayload
+        });
+      } catch (mirrorErr) {
+        console.warn("Mirror write to library_inquiries:", mirrorErr);
+      }
+
+      // 3. Notify owner
+      if (selectedLibrary.ownerUid) {
+        try {
+          await addDoc(collection(db, 'notifications'), {
+            user_uid: selectedLibrary.ownerUid,
+            title: 'New Student Inquiry (App)',
+            message: `${inquiryName.trim()} submitted a new admission inquiry for ${selectedLibrary.name} via mobile app.`,
+            type: 'inquiry',
+            targetId: inqRef.id,
+            read: false,
+            created_at: serverTimestamp(),
+          });
+        } catch (notifErr) {
+          console.warn("Notification write failed:", notifErr);
+        }
+      }
+
+      Alert.alert(
+        'Inquiry Submitted',
+        `Thank you! Your inquiry has been submitted successfully to ${selectedLibrary.name}. They will get back to you shortly.`
+      );
+      
+      // Reset State
       setIsInquiryModalOpen(false);
       setInquiryName('');
       setInquiryPhone('');
       setInquiryEmail('');
       setInquiryMessage('');
-      Alert.alert('Inquiry Submitted', 'Thank you! Your inquiry has been submitted successfully. Our team will contact you soon.');
-    }, 1200);
+      setSelectedLibrary(null);
+      setSearchQuery('');
+    } catch (err: any) {
+      Alert.alert('Submission Error', err.message || 'Failed to submit inquiry. Please try again.');
+    } finally {
+      setIsInquirySubmitting(false);
+    }
   };
 
   const handleRegisterLibrary = () => {
-    Alert.alert(
-      'Register Your Library',
-      'To register a new library study center on LibStack, please submit an inquiry form or contact our onboarding desk at support@libstack.app.',
-      [
-        { text: 'Submit Inquiry', onPress: () => setIsInquiryModalOpen(true) },
-        { text: 'Cancel', style: 'cancel' }
-      ]
-    );
+    Linking.openURL('https://ais-dev-ojnupgzeovfyncdebq5tep-50115400434.asia-southeast1.run.app/register').catch(err => {
+      console.error("Failed to open URL:", err);
+      Alert.alert(
+        'Register Your Library',
+        'Please open your browser and visit https://libstack.app on your browser to register your library study center.'
+      );
+    });
   };
 
   return (
@@ -340,7 +469,7 @@ export function LoginScreen({ navigation }: LoginScreenProps) {
                 <Text style={styles.closeBtnText}>✕</Text>
               </TouchableOpacity>
             </View>
-            <ScrollView style={styles.modalForm} showsVerticalScrollIndicator={false}>
+            <ScrollView style={styles.modalForm} showsVerticalScrollIndicator={false} keyboardShouldPersistTaps="handled">
               <Text style={styles.modalFormSubtitle}>
                 Tell us about your study center or library requirements, and we will get back to you with custom demo configurations.
               </Text>
@@ -368,6 +497,84 @@ export function LoginScreen({ navigation }: LoginScreenProps) {
                 keyboardType="email-address"
                 icon="✉️"
               />
+
+              {/* Search & Select Library (Autocomplete) */}
+              <View style={{ marginBottom: SPACING.md, zIndex: 10 }}>
+                <Text style={styles.label}>Search & Select Library *</Text>
+                {selectedLibrary ? (
+                  /* Selected Library Card Badge */
+                  <View style={styles.selectedLibraryCard}>
+                    <View style={styles.selectedLibraryLeft}>
+                      <View style={styles.selectedLibraryBadge}>
+                        <Text style={{ fontSize: 18 }}>🏢</Text>
+                      </View>
+                      <View style={{ flex: 1 }}>
+                        <Text style={styles.selectedLibraryName}>{selectedLibrary.name}</Text>
+                        <Text style={styles.selectedLibraryAddress} numberOfLines={1}>
+                          📍 {selectedLibrary.address || 'Location available'}
+                        </Text>
+                      </View>
+                    </View>
+                    <TouchableOpacity 
+                      onPress={() => {
+                        setSelectedLibrary(null);
+                        setSearchQuery('');
+                        setIsDropdownOpen(true);
+                      }}
+                      style={styles.selectedLibraryClose}
+                    >
+                      <Text style={{ fontSize: 13, fontWeight: 'bold', color: COLORS.error }}>✕</Text>
+                    </TouchableOpacity>
+                  </View>
+                ) : (
+                  /* Autocomplete Search Input */
+                  <View style={{ position: 'relative' }}>
+                    <AppInput
+                      placeholder="Type library name or code (e.g. Coding Hub)..."
+                      value={searchQuery}
+                      onChangeText={(txt) => {
+                        setSearchQuery(txt);
+                        setIsDropdownOpen(true);
+                      }}
+                      onFocus={() => setIsDropdownOpen(true)}
+                      icon="🔍"
+                    />
+                    {isLoadingLibraries && (
+                      <ActivityIndicator 
+                        size="small" 
+                        color={COLORS.primary} 
+                        style={{ position: 'absolute', right: 15, top: 40 }} 
+                      />
+                    )}
+                  </View>
+                )}
+
+                {/* Suggestions Dropdown */}
+                {isDropdownOpen && !selectedLibrary && filteredLibraries.length > 0 && (
+                  <View style={styles.dropdownList}>
+                    {filteredLibraries.slice(0, 5).map((lib) => (
+                      <TouchableOpacity
+                        key={lib.id}
+                        style={styles.dropdownItem}
+                        onPress={() => {
+                          setSelectedLibrary(lib);
+                          setSearchQuery(lib.name);
+                          setIsDropdownOpen(false);
+                        }}
+                      >
+                        <Text style={{ fontSize: 16, marginRight: 8 }}>🏢</Text>
+                        <View style={{ flex: 1 }}>
+                          <Text style={styles.dropdownItemName}>{lib.name}</Text>
+                          <Text style={styles.dropdownItemAddress} numberOfLines={1}>
+                            {lib.address || 'No address specified'}
+                          </Text>
+                        </View>
+                      </TouchableOpacity>
+                    ))}
+                  </View>
+                )}
+              </View>
+
               <View style={styles.textAreaContainer}>
                 <Text style={styles.textAreaLabel}>MESSAGE / ENQUIRY DETAILS</Text>
                 <TextInput
@@ -707,6 +914,88 @@ const styles = StyleSheet.create({
     fontSize: 14,
     color: COLORS.textPrimary,
     textAlignVertical: 'top',
+  },
+  label: {
+    fontSize: 10,
+    fontWeight: '900',
+    color: '#94a3b8',
+    textTransform: 'uppercase',
+    letterSpacing: 1,
+    marginBottom: 6
+  },
+  selectedLibraryCard: {
+    padding: 12,
+    backgroundColor: '#f0f9ff',
+    borderWidth: 1,
+    borderColor: '#bae6fd',
+    borderRadius: 15,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: SPACING.xs,
+    marginTop: 4
+  },
+  selectedLibraryLeft: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    flex: 1,
+    marginRight: 10
+  },
+  selectedLibraryBadge: {
+    width: 36,
+    height: 36,
+    borderRadius: 10,
+    backgroundColor: '#e0f2fe',
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginRight: 10
+  },
+  selectedLibraryName: {
+    fontSize: 13,
+    fontWeight: '900',
+    color: '#0f172a'
+  },
+  selectedLibraryAddress: {
+    fontSize: 11,
+    color: '#64748b',
+    marginTop: 2
+  },
+  selectedLibraryClose: {
+    padding: 8,
+    borderRadius: 10,
+    backgroundColor: '#fee2e2'
+  },
+  dropdownList: {
+    backgroundColor: '#ffffff',
+    borderRadius: 15,
+    borderWidth: 1,
+    borderColor: '#e2e8f0',
+    marginTop: -8,
+    marginBottom: SPACING.md,
+    maxHeight: 200,
+    elevation: 3,
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.08,
+    shadowRadius: 8,
+    zIndex: 9999
+  },
+  dropdownItem: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    padding: SPACING.md,
+    borderBottomWidth: 1,
+    borderBottomColor: '#f1f5f9'
+  },
+  dropdownItemName: {
+    fontSize: 13,
+    fontWeight: '700',
+    color: '#1e293b'
+  },
+  dropdownItemAddress: {
+    fontSize: 11,
+    color: '#64748b',
+    marginTop: 2
   }
 });
 
