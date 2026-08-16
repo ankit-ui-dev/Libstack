@@ -113,6 +113,23 @@ export const StudentNotificationsScreen: React.FC = () => {
 
   return (
     <SafeAreaView style={styles.container}>
+      <View style={styles.headerBar}>
+        <TouchableOpacity
+          onPress={() => {
+            if (navigation.canGoBack()) {
+              navigation.goBack();
+            } else {
+              navigation.navigate('StudentHomeTab' as any);
+            }
+          }}
+          style={styles.headerBackBtn}
+        >
+          <Text style={styles.headerBackText}>← Back</Text>
+        </TouchableOpacity>
+        <Text style={styles.headerTitle}>Notifications</Text>
+        <View style={{ width: 60 }} />
+      </View>
+
       <FlatList
         data={notifications}
         keyExtractor={(item) => item.id}
@@ -125,7 +142,6 @@ export const StudentNotificationsScreen: React.FC = () => {
           <>
             <View style={styles.headerRow}>
               <View>
-                <Text style={styles.screenTitle}>Notifications</Text>
                 <Text style={styles.screenSubtitle}>
                   {unreadCount > 0 ? `${unreadCount} unread update(s)` : 'All caught up!'}
                 </Text>
@@ -178,6 +194,30 @@ const styles = StyleSheet.create({
   container: {
     flex: 1,
     backgroundColor: COLORS.background
+  },
+  headerBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: SPACING.md,
+    paddingVertical: SPACING.sm,
+    backgroundColor: COLORS.surface,
+    borderBottomWidth: 1,
+    borderBottomColor: COLORS.border
+  },
+  headerBackBtn: {
+    paddingVertical: SPACING.xs,
+    paddingRight: SPACING.sm
+  },
+  headerBackText: {
+    fontSize: TYPOGRAPHY.fontSize.md,
+    color: COLORS.primary,
+    fontWeight: TYPOGRAPHY.fontWeight.medium
+  },
+  headerTitle: {
+    fontSize: TYPOGRAPHY.fontSize.lg,
+    fontWeight: TYPOGRAPHY.fontWeight.bold,
+    color: COLORS.textPrimary
   },
   loadingContainer: {
     flex: 1,

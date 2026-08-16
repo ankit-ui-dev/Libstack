@@ -42,13 +42,13 @@ import { Label } from './ui/label';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from './ui/select';
 import { toast } from './ui/sonner';
 import { ConfirmationModal } from './ui/ConfirmationModal';
-import { Users, Building2, IndianRupee, TrendingUp, Plus, Search, Trash2, Edit2, FileText, Download, CheckCircle2, Clock, AlertTriangle, CreditCard, ShieldCheck, ChevronUp, ChevronDown, Loader2, ExternalLink, Terminal, History, Filter, Copy, FileJson, RefreshCcw, X, User, Globe, Cpu, Laptop, Smartphone, Phone, Check, Eye as EyeIcon, UserPlus, ArrowRight, Wallet, TrendingDown, Calendar, Settings } from 'lucide-react';
+import { Users, Building2, IndianRupee, TrendingUp, Plus, Search, Trash2, Edit2, FileText, Download, CheckCircle2, Clock, AlertTriangle, CreditCard, ShieldCheck, ChevronUp, ChevronDown, Loader2, ExternalLink, Terminal, History, Filter, Copy, FileJson, RefreshCcw, X, User, Globe, Cpu, Laptop, Smartphone, Phone, Check, Eye as EyeIcon, UserPlus, ArrowRight, Wallet, TrendingDown, Calendar, Settings, Lock } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer } from 'recharts';
 import { format, startOfMonth, subMonths, endOfMonth, getDaysInMonth } from 'date-fns';
 import jsPDF from 'jspdf';
 import autoTable from 'jspdf-autotable';
-import { cn, validatePhone, normalizePhone, validateGST } from '../lib/utils';
+import { cn, validatePhone, normalizePhone, validateGST, validateEmail } from '../lib/utils';
 import { Pagination } from './Pagination';
 
 const safeGetDate = (val: any) => {
@@ -85,6 +85,8 @@ export function SuperAdminDashboard({ user, activeView: propActiveView = 'dashbo
   const [search, setSearch] = useState('');
   const [isAdding, setIsAdding] = useState(false);
   const [editingLib, setEditingLib] = useState<Library | null>(null);
+  const [addStep, setAddStep] = useState<1 | 2 | 3>(1);
+  const [editStep, setEditStep] = useState<1 | 2 | 3>(1);
   const [newLibPlan, setNewLibPlan] = useState<SubscriptionPlan>(DEFAULT_SUBSCRIPTION_PLANS[1]);
   const [newLibCustomSeats, setNewLibCustomSeats] = useState(150);
   const [newLibCustomPrice, setNewLibCustomPrice] = useState(1200);
@@ -743,18 +745,43 @@ export function SuperAdminDashboard({ user, activeView: propActiveView = 'dashbo
     }
   };
 
-  const validateLibForm = (data: any) => {
+  const validateLibForm = (data: any, stepCheck?: number) => {
     const errors: Record<string, string> = {};
-    if (!data.name?.trim()) errors.name = 'Library name is required';
-    if (!data.ownerName?.trim()) errors.ownerName = 'Owner name is required';
-    if (data.ownerPhone && !validatePhone(data.ownerPhone)) errors.ownerPhone = 'Enter a valid 10-digit phone number';
-    if (data.gstNumber && !validateGST(data.gstNumber)) errors.gstNumber = 'Enter a valid GST number (e.g., 22AAAAA0000A1Z5)';
+    
+    // Step 1 or full validation
+    if (!stepCheck || stepCheck === 1) {
+      if (!data.name?.trim()) errors.name = 'Library name is required';
+      if (!data.ownerName?.trim()) errors.ownerName = 'Owner name is required';
+      
+      if (!data.ownerEmail?.trim()) {
+        errors.ownerEmail = 'Owner email is required';
+      } else if (!validateEmail(data.ownerEmail.trim())) {
+        errors.ownerEmail = 'Enter a valid email address';
+      }
+      
+      if (!data.ownerPhone?.trim()) {
+        errors.ownerPhone = 'Owner phone is required';
+      } else if (!validatePhone(data.ownerPhone.trim())) {
+        errors.ownerPhone = 'Enter a valid 10-digit phone number';
+      }
+      
+      if (data.gstNumber && data.gstNumber.trim() && !validateGST(data.gstNumber.trim().toUpperCase())) {
+        errors.gstNumber = 'Invalid GST Number format. Must be a valid 15-character GSTIN (e.g., 22AAAAA0000A1Z5)';
+      }
+    }
     
     setFormErrors(errors);
-    return Object.keys(errors).length === 0;
+    if (Object.keys(errors).length > 0) {
+      const errorMsgs = Object.values(errors).join(' • ');
+      toast.error(`Please fix form errors: ${errorMsgs}`);
+      return false;
+    }
+    return true;
   };
 
   const handleEditLibrary = (lib: Library) => {
+    setEditStep(1);
+    setFormErrors({});
     const existingPlanId = lib.subscriptionPlanId || lib.subscriptionPlan?.id || 'standard';
     const matchedPlan = DEFAULT_SUBSCRIPTION_PLANS.find(p => p.id === existingPlanId) || DEFAULT_SUBSCRIPTION_PLANS[1];
     
@@ -1256,7 +1283,6 @@ export function SuperAdminDashboard({ user, activeView: propActiveView = 'dashbo
     if (!editingLib) return;
     
     if (!validateLibForm(editingLib)) {
-      toast.error('Please fix form errors before updating.');
       return;
     }
     
@@ -2554,132 +2580,253 @@ export function SuperAdminDashboard({ user, activeView: propActiveView = 'dashbo
                   </DialogFooter>
                 </DialogContent>
               </Dialog>
-              <Dialog open={isAdding} onOpenChange={setIsAdding}>
+              <Dialog open={isAdding} onOpenChange={(open) => { setIsAdding(open); if (open) { setAddStep(1); setFormErrors({}); } }}>
                 <DialogTrigger render={<Button className="gap-2 rounded-[15px] h-10 w-full sm:w-auto px-6 font-bold shadow-lg hover:shadow-xl transition-all"><Plus size={20} /> Add Library</Button>} />
-                <DialogContent className="rounded-[15px] sm:max-w-[650px] max-h-[90vh] overflow-y-auto">
+                <DialogContent className="rounded-[15px] sm:max-w-[650px] max-h-[90vh] flex flex-col">
                   <DialogHeader>
                     <DialogTitle className="text-xl font-bold">Onboard New Library</DialogTitle>
                     <DialogDescription>Add a new library tenant and select their subscription plan</DialogDescription>
                   </DialogHeader>
-                  <div className="grid gap-6 py-4">
-                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                      <div className="space-y-2">
-                        <Label className="text-xs font-bold">Library Name <span className="text-red-500">*</span></Label>
-                        <Input 
-                          value={newLib.name} 
-                          onChange={e => setNewLib({...newLib, name: e.target.value})} 
-                          className={cn("rounded-[15px]", formErrors.name && "border-red-500")}
-                          placeholder="e.g. Imperial Study Library"
-                        />
-                        {formErrors.name && <p className="text-[10px] text-red-500 font-bold">{formErrors.name}</p>}
-                      </div>
-                      <div className="space-y-2">
-                        <Label className="text-xs font-bold">Owner Name <span className="text-red-500">*</span></Label>
-                        <Input 
-                          value={newLib.ownerName} 
-                          onChange={e => setNewLib({...newLib, ownerName: e.target.value})} 
-                          className={cn("rounded-[15px]", formErrors.ownerName && "border-red-500")}
-                          placeholder="Owner full name"
-                        />
-                      </div>
-                    </div>
-                    
-                    <div className="space-y-2">
-                      <Label className="text-xs font-bold">Address</Label>
-                      <Input 
-                        value={newLib.address || ''} 
-                        onChange={e => setNewLib({...newLib, address: e.target.value})} 
-                        className="rounded-[15px]"
-                        placeholder="Library location address"
-                      />
-                    </div>
 
-                    <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-                      <div className="space-y-2">
-                        <Label className="text-xs font-bold">Owner Email</Label>
-                        <Input 
-                          value={newLib.ownerEmail} 
-                          onChange={e => setNewLib({...newLib, ownerEmail: e.target.value})} 
-                          className="rounded-[15px]"
-                          placeholder="owner@library.com"
-                        />
-                      </div>
-                      <div className="space-y-2">
-                        <Label className="text-xs font-bold">Owner Phone</Label>
-                        <Input 
-                          value={newLib.ownerPhone} 
-                          onChange={e => setNewLib({...newLib, ownerPhone: normalizePhone(e.target.value)})} 
-                          className={cn("rounded-[15px]", formErrors.ownerPhone && "border-red-500")}
-                          placeholder="10-digit mobile"
-                        />
-                      </div>
-                      <div className="space-y-2">
-                        <Label className="text-xs font-bold">GST Number</Label>
-                        <Input 
-                          value={newLib.gstNumber} 
-                          onChange={e => setNewLib({...newLib, gstNumber: e.target.value})} 
-                          className="rounded-[15px]"
-                          placeholder="Optional GST"
-                        />
-                      </div>
-                    </div>
-
-                    {/* Subscription Plan Selection */}
-                    <div className="pt-2">
-                      <SubscriptionPlanSelector
-                        selectedPlanId={newLibPlan.id}
-                        onSelectPlan={(plan) => setNewLibPlan(plan)}
-                        customSeats={newLibCustomSeats}
-                        customPrice={newLibCustomPrice}
-                        onCustomSeatsChange={setNewLibCustomSeats}
-                        onCustomPriceChange={setNewLibCustomPrice}
-                      />
-                    </div>
-
-                    {/* Discount & Billing Section */}
-                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 bg-slate-50 p-4 rounded-[15px] border border-slate-100">
-                      <div className="space-y-2">
-                        <Label className="text-xs font-bold text-slate-700">Discount Type</Label>
-                        <Select value={newLib.discountType} onValueChange={(v: any) => setNewLib({...newLib, discountType: v as 'flat' | 'percent'})}>
-                          <SelectTrigger className="rounded-[15px] bg-white"><SelectValue /></SelectTrigger>
-                          <SelectContent>
-                            <SelectItem value="flat">Flat Cash (₹)</SelectItem>
-                            <SelectItem value="percent">Percentage (%)</SelectItem>
-                          </SelectContent>
-                        </Select>
-                      </div>
-                      <div className="space-y-2">
-                        <Label className="text-xs font-bold text-slate-700">Discount Value</Label>
-                        <Input 
-                          type="number"
-                          value={newLib.discountValue} 
-                          onFocus={e => e.target.select()}
-                          onChange={e => setNewLib({...newLib, discountValue: e.target.value})} 
-                          className="rounded-[15px] bg-white font-bold"
-                          placeholder="0"
-                        />
-                      </div>
-                      <div className="space-y-1 bg-white p-3 rounded-[15px] border border-slate-200 flex flex-col justify-center">
-                        <span className="text-[10px] uppercase font-bold text-slate-400">Net Monthly Bill</span>
-                        {(() => {
-                          const basePrice = newLibPlan.id === 'custom' ? newLibCustomPrice : newLibPlan.price;
-                          const seats = newLibPlan.id === 'custom' ? newLibCustomSeats : newLibPlan.seatLimit;
-                          const discVal = Number(newLib.discountValue || 0);
-                          const discountAmount = newLib.discountType === 'percent' ? (basePrice * discVal) / 100 : discVal;
-                          const netBill = Math.max(0, basePrice - discountAmount);
-                          return (
-                            <div>
-                              <div className="text-xl font-black text-primary leading-none">₹{netBill.toFixed(0)}<span className="text-[10px] font-normal text-slate-500">/mo</span></div>
-                              <span className="text-[10px] text-slate-500 font-semibold">{seats} Active Seats Included</span>
-                            </div>
-                          );
-                        })()}
-                      </div>
-                    </div>
+                  {/* Step Wizard Header */}
+                  <div className="flex items-center justify-between border-b border-slate-100 pb-3 pt-1">
+                    <button
+                      type="button"
+                      onClick={() => setAddStep(1)}
+                      className={cn(
+                        "flex items-center gap-1.5 text-xs font-bold px-3 py-1.5 rounded-full transition-all cursor-pointer",
+                        addStep === 1 ? "bg-primary text-white shadow-xs" : "bg-slate-100 text-slate-600 hover:bg-slate-200"
+                      )}
+                    >
+                      <span className="w-4 h-4 rounded-full bg-white/20 flex items-center justify-center text-[10px] font-black">1</span>
+                      Library & Owner
+                    </button>
+                    <div className="h-[2px] flex-1 bg-slate-100 mx-2" />
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (validateLibForm(newLib, 1)) setAddStep(2);
+                      }}
+                      className={cn(
+                        "flex items-center gap-1.5 text-xs font-bold px-3 py-1.5 rounded-full transition-all cursor-pointer",
+                        addStep === 2 ? "bg-primary text-white shadow-xs" : "bg-slate-100 text-slate-600 hover:bg-slate-200"
+                      )}
+                    >
+                      <span className="w-4 h-4 rounded-full bg-white/20 flex items-center justify-center text-[10px] font-black">2</span>
+                      Plan & Capacity
+                    </button>
+                    <div className="h-[2px] flex-1 bg-slate-100 mx-2" />
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (validateLibForm(newLib, 1)) setAddStep(3);
+                      }}
+                      className={cn(
+                        "flex items-center gap-1.5 text-xs font-bold px-3 py-1.5 rounded-full transition-all cursor-pointer",
+                        addStep === 3 ? "bg-primary text-white shadow-xs" : "bg-slate-100 text-slate-600 hover:bg-slate-200"
+                      )}
+                    >
+                      <span className="w-4 h-4 rounded-full bg-white/20 flex items-center justify-center text-[10px] font-black">3</span>
+                      Discounts & Summary
+                    </button>
                   </div>
-                  <DialogFooter>
-                    <Button variant="outline" onClick={() => setIsAdding(false)} className="rounded-[15px]">Cancel</Button>
-                    <Button onClick={handleAddLibrary} isLoading={isLoading} className="rounded-[15px] font-bold">Onboard Library</Button>
+
+                  <div className="py-3 flex-1 overflow-y-auto">
+                    {/* STEP 1: Tenant & Owner Details */}
+                    {addStep === 1 && (
+                      <div className="space-y-4">
+                        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                          <div className="space-y-1.5">
+                            <Label className="text-xs font-bold flex items-center gap-1">
+                              Library Name <span className="text-red-500 font-black">*</span>
+                            </Label>
+                            <Input 
+                              value={newLib.name} 
+                              onChange={e => {
+                                setNewLib({...newLib, name: e.target.value});
+                                if (formErrors.name) setFormErrors(prev => ({...prev, name: ''}));
+                              }} 
+                              className={cn("rounded-[15px]", formErrors.name && "border-red-500 focus-visible:ring-red-500 bg-red-50/20")}
+                              placeholder="e.g. Imperial Study Library"
+                            />
+                            {formErrors.name && <p className="text-[10px] text-red-500 font-bold">{formErrors.name}</p>}
+                          </div>
+                          <div className="space-y-1.5">
+                            <Label className="text-xs font-bold flex items-center gap-1">
+                              Owner Name <span className="text-red-500 font-black">*</span>
+                            </Label>
+                            <Input 
+                              value={newLib.ownerName} 
+                              onChange={e => {
+                                setNewLib({...newLib, ownerName: e.target.value});
+                                if (formErrors.ownerName) setFormErrors(prev => ({...prev, ownerName: ''}));
+                              }} 
+                              className={cn("rounded-[15px]", formErrors.ownerName && "border-red-500 focus-visible:ring-red-500 bg-red-50/20")}
+                              placeholder="Owner full name"
+                            />
+                            {formErrors.ownerName && <p className="text-[10px] text-red-500 font-bold">{formErrors.ownerName}</p>}
+                          </div>
+                        </div>
+                        
+                        <div className="space-y-1.5">
+                          <Label className="text-xs font-bold">Address</Label>
+                          <textarea 
+                            rows={2}
+                            value={newLib.address || ''} 
+                            onChange={e => setNewLib({...newLib, address: e.target.value})} 
+                            className="flex w-full rounded-[15px] border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-900 shadow-xs placeholder:text-slate-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50 resize-none"
+                            placeholder="Library complete location address"
+                          />
+                        </div>
+
+                        <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                          <div className="space-y-1.5">
+                            <Label className="text-xs font-bold flex items-center gap-1">
+                              Owner Email <span className="text-red-500 font-black">*</span>
+                            </Label>
+                            <Input 
+                              value={newLib.ownerEmail} 
+                              onChange={e => {
+                                setNewLib({...newLib, ownerEmail: e.target.value});
+                                if (formErrors.ownerEmail) setFormErrors(prev => ({...prev, ownerEmail: ''}));
+                              }} 
+                              className={cn("rounded-[15px]", formErrors.ownerEmail && "border-red-500 focus-visible:ring-red-500 bg-red-50/20")}
+                              placeholder="owner@library.com"
+                            />
+                            {formErrors.ownerEmail && <p className="text-[10px] text-red-500 font-bold">{formErrors.ownerEmail}</p>}
+                          </div>
+                          <div className="space-y-1.5">
+                            <Label className="text-xs font-bold flex items-center gap-1">
+                              Owner Phone <span className="text-red-500 font-black">*</span>
+                            </Label>
+                            <Input 
+                              value={newLib.ownerPhone} 
+                              onChange={e => {
+                                setNewLib({...newLib, ownerPhone: normalizePhone(e.target.value)});
+                                if (formErrors.ownerPhone) setFormErrors(prev => ({...prev, ownerPhone: ''}));
+                              }} 
+                              className={cn("rounded-[15px]", formErrors.ownerPhone && "border-red-500 focus-visible:ring-red-500 bg-red-50/20")}
+                              placeholder="10-digit mobile"
+                            />
+                            {formErrors.ownerPhone && <p className="text-[10px] text-red-500 font-bold">{formErrors.ownerPhone}</p>}
+                          </div>
+                          <div className="space-y-1.5">
+                            <Label className="text-xs font-bold flex items-center gap-1">GST Number</Label>
+                            <Input 
+                              value={newLib.gstNumber} 
+                              onChange={e => {
+                                const val = e.target.value.toUpperCase().replace(/\s+/g, '');
+                                setNewLib({...newLib, gstNumber: val});
+                                if (formErrors.gstNumber) setFormErrors(prev => ({...prev, gstNumber: ''}));
+                              }} 
+                              className={cn("rounded-[15px]", formErrors.gstNumber && "border-red-500 focus-visible:ring-red-500 bg-red-50/30 text-red-900")}
+                              placeholder="Optional 15-digit GSTIN"
+                            />
+                            {formErrors.gstNumber && <p className="text-[10px] text-red-500 font-bold flex items-center gap-1"><AlertTriangle className="w-3 h-3 shrink-0" /> {formErrors.gstNumber}</p>}
+                          </div>
+                        </div>
+                      </div>
+                    )}
+
+                    {/* STEP 2: Subscription Plan Selection */}
+                    {addStep === 2 && (
+                      <div className="space-y-3">
+                        <div className="flex items-center justify-between">
+                          <Label className="text-xs font-bold text-slate-800 flex items-center gap-1">
+                            Select Subscription Plan <span className="text-red-500 font-black">*</span>
+                          </Label>
+                          <span className="text-[11px] text-slate-500 font-medium">Choose starting tenant plan</span>
+                        </div>
+                        <SubscriptionPlanSelector
+                          selectedPlanId={newLibPlan.id}
+                          onSelectPlan={(plan) => setNewLibPlan(plan)}
+                          customSeats={newLibCustomSeats}
+                          customPrice={newLibCustomPrice}
+                          onCustomSeatsChange={setNewLibCustomSeats}
+                          onCustomPriceChange={setNewLibCustomPrice}
+                        />
+                      </div>
+                    )}
+
+                    {/* STEP 3: Discount & Billing Section */}
+                    {addStep === 3 && (
+                      <div className="space-y-4">
+                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 bg-slate-50 p-4 rounded-[15px] border border-slate-100">
+                          <div className="space-y-1.5">
+                            <Label className="text-xs font-bold text-slate-700">Discount Type</Label>
+                            <Select value={newLib.discountType} onValueChange={(v: any) => setNewLib({...newLib, discountType: v as 'flat' | 'percent'})}>
+                              <SelectTrigger className="rounded-[15px] bg-white"><SelectValue /></SelectTrigger>
+                              <SelectContent>
+                                <SelectItem value="flat">Flat Cash (₹)</SelectItem>
+                                <SelectItem value="percent">Percentage (%)</SelectItem>
+                              </SelectContent>
+                            </Select>
+                          </div>
+                          <div className="space-y-1.5">
+                            <Label className="text-xs font-bold text-slate-700">Discount Value</Label>
+                            <Input 
+                              type="number"
+                              value={newLib.discountValue} 
+                              onFocus={e => e.target.select()}
+                              onChange={e => setNewLib({...newLib, discountValue: e.target.value})} 
+                              className="rounded-[15px] bg-white font-bold"
+                              placeholder="0"
+                            />
+                          </div>
+                          <div className="space-y-1 bg-white p-3 rounded-[15px] border border-slate-200 flex flex-col justify-center">
+                            <span className="text-[10px] uppercase font-bold text-slate-400">Net Monthly Bill</span>
+                            {(() => {
+                              const basePrice = newLibPlan.id === 'custom' ? newLibCustomPrice : newLibPlan.price;
+                              const seats = newLibPlan.id === 'custom' ? newLibCustomSeats : newLibPlan.seatLimit;
+                              const discVal = Number(newLib.discountValue || 0);
+                              const discountAmount = newLib.discountType === 'percent' ? (basePrice * discVal) / 100 : discVal;
+                              const netBill = Math.max(0, basePrice - discountAmount);
+                              return (
+                                <div>
+                                  <div className="text-xl font-black text-primary leading-none">₹{netBill.toFixed(0)}<span className="text-[10px] font-normal text-slate-500">/mo</span></div>
+                                  <span className="text-[10px] text-slate-500 font-semibold">{seats} Active Seats Included</span>
+                                </div>
+                              );
+                            })()}
+                          </div>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+
+                  <DialogFooter className="pt-2 border-t border-slate-100 flex items-center justify-between">
+                    {addStep === 1 && (
+                      <>
+                        <Button variant="outline" onClick={() => setIsAdding(false)} className="rounded-[15px]">Cancel</Button>
+                        <Button 
+                          type="button" 
+                          onClick={() => {
+                            if (validateLibForm(newLib, 1)) setAddStep(2);
+                          }} 
+                          className="rounded-[15px] font-bold px-6 gap-1"
+                        >
+                          Next: Plan Selection <ArrowRight className="w-4 h-4" />
+                        </Button>
+                      </>
+                    )}
+                    {addStep === 2 && (
+                      <>
+                        <Button type="button" variant="outline" onClick={() => setAddStep(1)} className="rounded-[15px]">← Back</Button>
+                        <Button 
+                          type="button" 
+                          onClick={() => setAddStep(3)} 
+                          className="rounded-[15px] font-bold px-6 gap-1"
+                        >
+                          Next: Discounts & Summary <ArrowRight className="w-4 h-4" />
+                        </Button>
+                      </>
+                    )}
+                    {addStep === 3 && (
+                      <>
+                        <Button type="button" variant="outline" onClick={() => setAddStep(2)} className="rounded-[15px]">← Back</Button>
+                        <Button onClick={handleAddLibrary} isLoading={isLoading} className="rounded-[15px] font-bold px-8">Onboard Library</Button>
+                      </>
+                    )}
                   </DialogFooter>
                 </DialogContent>
               </Dialog>
@@ -4272,7 +4419,7 @@ export function SuperAdminDashboard({ user, activeView: propActiveView = 'dashbo
 
       {editingLib && (
         <Dialog open={!!editingLib} onOpenChange={(open) => !open && setEditingLib(null)}>
-          <DialogContent className="rounded-[15px] sm:max-w-[650px] max-h-[90vh] overflow-y-auto">
+          <DialogContent className="rounded-[15px] sm:max-w-[650px] max-h-[90vh] flex flex-col">
             <DialogHeader>
               <DialogTitle className="flex items-center gap-2 text-xl font-bold">
                 <Edit2 className="w-5 h-5 text-primary" /> Edit Library & Subscription Plan
@@ -4281,194 +4428,332 @@ export function SuperAdminDashboard({ user, activeView: propActiveView = 'dashbo
                 Update tenant details, switch subscription plan, or adjust discounts & strict mode
               </DialogDescription>
             </DialogHeader>
-            <div className="grid gap-6 py-4">
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                <div className="space-y-2">
-                  <Label className="text-xs font-bold">Library Name</Label>
-                  <Input 
-                    value={editingLib.name} 
-                    onChange={e => setEditingLib({...editingLib, name: e.target.value})} 
-                    className={cn("rounded-[15px]", formErrors.name && "border-red-500")}
-                  />
-                  {formErrors.name && <p className="text-[10px] text-red-500 font-bold">{formErrors.name}</p>}
-                </div>
-                <div className="space-y-2">
-                  <Label className="text-xs font-bold">Owner Name</Label>
-                  <Input 
-                    value={editingLib.ownerName} 
-                    onChange={e => setEditingLib({...editingLib, ownerName: e.target.value})} 
-                    className={cn("rounded-[15px]", formErrors.ownerName && "border-red-500")}
-                  />
-                </div>
-              </div>
-              
-              <div className="space-y-2">
-                <Label className="text-xs font-bold">Address</Label>
-                <Input 
-                  value={editingLib.address || ''} 
-                  onChange={e => setEditingLib({...editingLib, address: e.target.value})} 
-                  className={cn("rounded-[15px]", formErrors.address && "border-red-500")}
-                />
-              </div>
 
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-                <div className="space-y-2">
-                  <Label className="text-xs font-bold">Owner Email</Label>
-                  <Input 
-                    value={editingLib.ownerEmail} 
-                    onChange={e => setEditingLib({...editingLib, ownerEmail: e.target.value})} 
-                    className="rounded-[15px]"
-                  />
-                </div>
-                <div className="space-y-2">
-                  <Label className="text-xs font-bold">Owner Phone</Label>
-                  <Input 
-                    value={editingLib.ownerPhone} 
-                    onChange={e => setEditingLib({...editingLib, ownerPhone: normalizePhone(e.target.value)})} 
-                    className={cn("rounded-[15px]", formErrors.ownerPhone && "border-red-500")}
-                  />
-                </div>
-                <div className="space-y-2">
-                  <Label className="text-xs font-bold">GST Number</Label>
-                  <Input 
-                    value={editingLib.gstNumber || ''} 
-                    onChange={e => setEditingLib({...editingLib, gstNumber: e.target.value})} 
-                    className="rounded-[15px]"
-                  />
-                </div>
-              </div>
-
-              {/* Subscription Plan Selector */}
-              <div className="pt-2">
-                <SubscriptionPlanSelector
-                  selectedPlanId={editingLib.subscriptionPlanId || 'standard'}
-                  customSeats={editingCustomSeats}
-                  customPrice={editingCustomPrice}
-                  onCustomSeatsChange={(s) => {
-                    setEditingCustomSeats(s);
-                    if (editingLib.subscriptionPlanId === 'custom') {
-                      setEditingLib({
-                        ...editingLib,
-                        totalSeats: s,
-                        subscriptionPlan: {
-                          id: 'custom',
-                          name: 'Custom Plan',
-                          seatLimit: s,
-                          price: editingCustomPrice,
-                          billingCycle: 'monthly',
-                          description: 'Tailored capacity and custom pricing'
-                        }
-                      });
-                    }
-                  }}
-                  onCustomPriceChange={(p) => {
-                    setEditingCustomPrice(p);
-                    if (editingLib.subscriptionPlanId === 'custom') {
-                      setEditingLib({
-                        ...editingLib,
-                        subscriptionPlan: {
-                          id: 'custom',
-                          name: 'Custom Plan',
-                          seatLimit: editingCustomSeats,
-                          price: p,
-                          billingCycle: 'monthly',
-                          description: 'Tailored capacity and custom pricing'
-                        }
-                      });
-                    }
-                  }}
-                  onSelectPlan={(plan) => {
-                    const isCustom = plan.id === 'custom';
-                    const seatLimit = isCustom ? editingCustomSeats : plan.seatLimit;
-                    const price = isCustom ? editingCustomPrice : plan.price;
-                    setEditingLib({
-                      ...editingLib,
-                      subscriptionPlanId: plan.id,
-                      subscriptionPlanName: plan.name,
-                      subscriptionPlan: {
-                        ...plan,
-                        seatLimit,
-                        price,
-                      },
-                      totalSeats: seatLimit,
-                    });
-                  }}
-                />
-              </div>
-
-              {/* Strict Mode & Grace Period Controls */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 bg-slate-50 p-4 rounded-[15px] border border-slate-100">
-                <div className="space-y-2">
-                  <Label className="text-xs font-bold text-slate-700">Strict Seat Limit Mode</Label>
-                  <Select 
-                    value={editingLib.strictMode ? 'strict' : 'grace'} 
-                    onValueChange={(v) => setEditingLib({...editingLib, strictMode: v === 'strict'})}
-                  >
-                    <SelectTrigger className="rounded-[15px] bg-white"><SelectValue /></SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="strict">Strict (Block additions when full)</SelectItem>
-                      <SelectItem value="grace">Grace Mode (Allow overbooking & notify)</SelectItem>
-                    </SelectContent>
-                  </Select>
-                </div>
-
-                <div className="space-y-2">
-                  <Label className="text-xs font-bold text-slate-700">Payment Grace Period (Days)</Label>
-                  <Input 
-                    type="number"
-                    value={editingLib.gracePeriodDays ?? 7} 
-                    onFocus={e => e.target.select()}
-                    onChange={e => setEditingLib({...editingLib, gracePeriodDays: parseInt(e.target.value) || 0})} 
-                    className="rounded-[15px] bg-white font-bold"
-                  />
-                </div>
-              </div>
-
-              {/* Discount & Net Bill Calculator */}
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 bg-slate-50 p-4 rounded-[15px] border border-slate-100">
-                <div className="space-y-2">
-                  <Label className="text-xs font-bold text-slate-700">Discount Type</Label>
-                  <Select value={editingLib.discountType || 'flat'} onValueChange={(v: any) => setEditingLib({...editingLib, discountType: v as 'flat' | 'percent'})}>
-                    <SelectTrigger className="rounded-[15px] bg-white"><SelectValue /></SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="flat">Flat Cash (₹)</SelectItem>
-                      <SelectItem value="percent">Percentage (%)</SelectItem>
-                    </SelectContent>
-                  </Select>
-                </div>
-                <div className="space-y-2">
-                  <Label className="text-xs font-bold text-slate-700">Discount Value</Label>
-                  <Input 
-                    type="number"
-                    value={editingLib.discountValue ?? ''} 
-                    onFocus={e => e.target.select()}
-                    onChange={e => setEditingLib({...editingLib, discountValue: Number(e.target.value)})} 
-                    className="rounded-[15px] bg-white font-bold"
-                    placeholder="0"
-                  />
-                </div>
-
-                <div className="space-y-1 bg-white p-3 rounded-[15px] border border-slate-200 flex flex-col justify-center">
-                  <span className="text-[10px] uppercase font-bold text-slate-400">Net Monthly Bill</span>
-                  {(() => {
-                    const planPrice = editingLib.subscriptionPlan?.price || 899;
-                    const discVal = Number(editingLib.discountValue || 0);
-                    const discountAmount = editingLib.discountType === 'percent' ? (planPrice * discVal) / 100 : discVal;
-                    const netBill = Math.max(0, planPrice - discountAmount);
-                    return (
-                      <div>
-                        <div className="text-xl font-black text-primary leading-none">₹{netBill.toFixed(0)}<span className="text-[10px] font-normal text-slate-500">/mo</span></div>
-                        <span className="text-[10px] text-slate-500 font-semibold">{editingLib.totalSeats} Active Seats Limit</span>
-                      </div>
-                    );
-                  })()}
-                </div>
-              </div>
+            {/* Step Wizard Header */}
+            <div className="flex items-center justify-between border-b border-slate-100 pb-3 pt-1">
+              <button
+                type="button"
+                onClick={() => setEditStep(1)}
+                className={cn(
+                  "flex items-center gap-1.5 text-xs font-bold px-3 py-1.5 rounded-full transition-all cursor-pointer",
+                  editStep === 1 ? "bg-primary text-white shadow-xs" : "bg-slate-100 text-slate-600 hover:bg-slate-200"
+                )}
+              >
+                <span className="w-4 h-4 rounded-full bg-white/20 flex items-center justify-center text-[10px] font-black">1</span>
+                Library & Owner
+              </button>
+              <div className="h-[2px] flex-1 bg-slate-100 mx-2" />
+              <button
+                type="button"
+                onClick={() => {
+                  if (validateLibForm(editingLib, 1)) setEditStep(2);
+                }}
+                className={cn(
+                  "flex items-center gap-1.5 text-xs font-bold px-3 py-1.5 rounded-full transition-all cursor-pointer",
+                  editStep === 2 ? "bg-primary text-white shadow-xs" : "bg-slate-100 text-slate-600 hover:bg-slate-200"
+                )}
+              >
+                <span className="w-4 h-4 rounded-full bg-white/20 flex items-center justify-center text-[10px] font-black">2</span>
+                Plan & Capacity
+              </button>
+              <div className="h-[2px] flex-1 bg-slate-100 mx-2" />
+              <button
+                type="button"
+                onClick={() => {
+                  if (validateLibForm(editingLib, 1)) setEditStep(3);
+                }}
+                className={cn(
+                  "flex items-center gap-1.5 text-xs font-bold px-3 py-1.5 rounded-full transition-all cursor-pointer",
+                  editStep === 3 ? "bg-primary text-white shadow-xs" : "bg-slate-100 text-slate-600 hover:bg-slate-200"
+                )}
+              >
+                <span className="w-4 h-4 rounded-full bg-white/20 flex items-center justify-center text-[10px] font-black">3</span>
+                Billing & Discounts
+              </button>
             </div>
 
-            <DialogFooter>
-              <Button variant="outline" onClick={() => setEditingLib(null)} className="rounded-[15px]">Cancel</Button>
-              <Button onClick={handleUpdateLibrary} isLoading={isLoading} className="rounded-[15px] font-bold px-8">Save Changes</Button>
+            <div className="py-3 flex-1 overflow-y-auto">
+              {/* STEP 1: Tenant & Owner Details */}
+              {editStep === 1 && (
+                <div className="space-y-4">
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                    <div className="space-y-1.5">
+                      <Label className="text-xs font-bold flex items-center gap-1">
+                        Library Name <span className="text-red-500 font-black">*</span>
+                      </Label>
+                      <Input 
+                        value={editingLib.name} 
+                        onChange={e => {
+                          setEditingLib({...editingLib, name: e.target.value});
+                          if (formErrors.name) setFormErrors(prev => ({...prev, name: ''}));
+                        }} 
+                        className={cn("rounded-[15px]", formErrors.name && "border-red-500 focus-visible:ring-red-500 bg-red-50/20")}
+                        placeholder="e.g. Central Library"
+                      />
+                      {formErrors.name && <p className="text-[10px] text-red-500 font-bold">{formErrors.name}</p>}
+                    </div>
+                    <div className="space-y-1.5">
+                      <Label className="text-xs font-bold flex items-center gap-1">
+                        Owner Name <span className="text-red-500 font-black">*</span>
+                      </Label>
+                      <Input 
+                        value={editingLib.ownerName} 
+                        onChange={e => {
+                          setEditingLib({...editingLib, ownerName: e.target.value});
+                          if (formErrors.ownerName) setFormErrors(prev => ({...prev, ownerName: ''}));
+                        }} 
+                        className={cn("rounded-[15px]", formErrors.ownerName && "border-red-500 focus-visible:ring-red-500 bg-red-50/20")}
+                        placeholder="e.g. John Doe"
+                      />
+                      {formErrors.ownerName && <p className="text-[10px] text-red-500 font-bold">{formErrors.ownerName}</p>}
+                    </div>
+                  </div>
+                  
+                  <div className="space-y-1.5">
+                    <Label className="text-xs font-bold">Address</Label>
+                    <textarea 
+                      rows={2}
+                      value={editingLib.address || ''} 
+                      onChange={e => setEditingLib({...editingLib, address: e.target.value})} 
+                      className={cn("flex w-full rounded-[15px] border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-900 shadow-xs placeholder:text-slate-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50 resize-none")}
+                      placeholder="Enter complete street address, area, city & pin code"
+                    />
+                  </div>
+
+                  <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                    <div className="space-y-1.5">
+                      <Label className="text-xs font-bold flex items-center justify-between text-slate-700">
+                        <span>Owner Email <span className="text-red-500 font-black">*</span></span>
+                        <span className="flex items-center gap-1 text-[10px] text-amber-700 font-semibold bg-amber-50 px-1.5 py-0.5 rounded border border-amber-200/60">
+                          <Lock className="w-3 h-3 text-amber-600" /> Locked
+                        </span>
+                      </Label>
+                      <Input 
+                        value={editingLib.ownerEmail} 
+                        disabled
+                        readOnly
+                        className="rounded-[15px] bg-slate-100 text-slate-600 font-semibold cursor-not-allowed border-slate-200"
+                      />
+                      {formErrors.ownerEmail && <p className="text-[10px] text-red-500 font-bold">{formErrors.ownerEmail}</p>}
+                    </div>
+
+                    <div className="space-y-1.5">
+                      <Label className="text-xs font-bold flex items-center justify-between text-slate-700">
+                        <span>Owner Phone <span className="text-red-500 font-black">*</span></span>
+                        <span className="flex items-center gap-1 text-[10px] text-amber-700 font-semibold bg-amber-50 px-1.5 py-0.5 rounded border border-amber-200/60">
+                          <Lock className="w-3 h-3 text-amber-600" /> Locked
+                        </span>
+                      </Label>
+                      <Input 
+                        value={editingLib.ownerPhone} 
+                        disabled
+                        readOnly
+                        className="rounded-[15px] bg-slate-100 text-slate-600 font-semibold cursor-not-allowed border-slate-200"
+                      />
+                      {formErrors.ownerPhone && <p className="text-[10px] text-red-500 font-bold">{formErrors.ownerPhone}</p>}
+                    </div>
+
+                    <div className="space-y-1.5">
+                      <Label className="text-xs font-bold flex items-center gap-1">GST Number</Label>
+                      <Input 
+                        value={editingLib.gstNumber || ''} 
+                        onChange={e => {
+                          const val = e.target.value.toUpperCase().replace(/\s+/g, '');
+                          setEditingLib({...editingLib, gstNumber: val});
+                          if (formErrors.gstNumber) setFormErrors(prev => ({...prev, gstNumber: ''}));
+                        }} 
+                        className={cn("rounded-[15px]", formErrors.gstNumber && "border-red-500 focus-visible:ring-red-500 bg-red-50/30 text-red-900")}
+                        placeholder="Optional 15-digit GSTIN"
+                      />
+                      {formErrors.gstNumber && <p className="text-[10px] text-red-500 font-bold flex items-center gap-1"><AlertTriangle className="w-3 h-3 shrink-0" /> {formErrors.gstNumber}</p>}
+                    </div>
+                  </div>
+
+                  <p className="text-[11px] text-slate-500 bg-slate-50 p-2.5 rounded-[12px] border border-slate-100 flex items-center gap-2">
+                    <Lock className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                    Owner Email and Phone are locked permanent tenant identifiers to prevent accidental modification.
+                  </p>
+                </div>
+              )}
+
+              {/* STEP 2: Subscription Plan Selector */}
+              {editStep === 2 && (
+                <div className="space-y-3">
+                  <div className="flex items-center justify-between">
+                    <Label className="text-xs font-bold text-slate-800 flex items-center gap-1">
+                      Select Subscription Plan <span className="text-red-500 font-black">*</span>
+                    </Label>
+                    <span className="text-[11px] text-slate-500 font-medium">Active seat limits and monthly billing rates</span>
+                  </div>
+                  <SubscriptionPlanSelector
+                    selectedPlanId={editingLib.subscriptionPlanId || 'standard'}
+                    customSeats={editingCustomSeats}
+                    customPrice={editingCustomPrice}
+                    onCustomSeatsChange={(s) => {
+                      setEditingCustomSeats(s);
+                      if (editingLib.subscriptionPlanId === 'custom') {
+                        setEditingLib({
+                          ...editingLib,
+                          totalSeats: s,
+                          subscriptionPlan: {
+                            id: 'custom',
+                            name: 'Custom Plan',
+                            seatLimit: s,
+                            price: editingCustomPrice,
+                            billingCycle: 'monthly',
+                            description: 'Tailored capacity and custom pricing'
+                          }
+                        });
+                      }
+                    }}
+                    onCustomPriceChange={(p) => {
+                      setEditingCustomPrice(p);
+                      if (editingLib.subscriptionPlanId === 'custom') {
+                        setEditingLib({
+                          ...editingLib,
+                          subscriptionPlan: {
+                            id: 'custom',
+                            name: 'Custom Plan',
+                            seatLimit: editingCustomSeats,
+                            price: p,
+                            billingCycle: 'monthly',
+                            description: 'Tailored capacity and custom pricing'
+                          }
+                        });
+                      }
+                    }}
+                    onSelectPlan={(plan) => {
+                      const isCustom = plan.id === 'custom';
+                      const seatLimit = isCustom ? editingCustomSeats : plan.seatLimit;
+                      const price = isCustom ? editingCustomPrice : plan.price;
+                      setEditingLib({
+                        ...editingLib,
+                        subscriptionPlanId: plan.id,
+                        subscriptionPlanName: plan.name,
+                        subscriptionPlan: {
+                          ...plan,
+                          seatLimit,
+                          price,
+                        },
+                        totalSeats: seatLimit,
+                      });
+                    }}
+                  />
+                </div>
+              )}
+
+              {/* STEP 3: Billing, Grace Period & Discounts */}
+              {editStep === 3 && (
+                <div className="space-y-4">
+                  {/* Strict Mode & Grace Period Controls */}
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 bg-slate-50 p-4 rounded-[15px] border border-slate-100">
+                    <div className="space-y-1.5">
+                      <Label className="text-xs font-bold text-slate-700 flex items-center gap-1">
+                        Strict Seat Limit Mode <span className="text-red-500 font-black">*</span>
+                      </Label>
+                      <Select 
+                        value={editingLib.strictMode ? 'strict' : 'grace'} 
+                        onValueChange={(v) => setEditingLib({...editingLib, strictMode: v === 'strict'})}
+                      >
+                        <SelectTrigger className="rounded-[15px] bg-white"><SelectValue /></SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="strict">Strict (Block additions when full)</SelectItem>
+                          <SelectItem value="grace">Grace Mode (Allow overbooking & notify)</SelectItem>
+                        </SelectContent>
+                      </Select>
+                    </div>
+
+                    <div className="space-y-1.5">
+                      <Label className="text-xs font-bold text-slate-700 flex items-center gap-1">
+                        Payment Grace Period (Days) <span className="text-red-500 font-black">*</span>
+                      </Label>
+                      <Input 
+                        type="number"
+                        value={editingLib.gracePeriodDays ?? 7} 
+                        onFocus={e => e.target.select()}
+                        onChange={e => setEditingLib({...editingLib, gracePeriodDays: parseInt(e.target.value) || 0})} 
+                        className="rounded-[15px] bg-white font-bold"
+                      />
+                    </div>
+                  </div>
+
+                  {/* Discount & Net Bill Calculator */}
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 bg-slate-50 p-4 rounded-[15px] border border-slate-100">
+                    <div className="space-y-1.5">
+                      <Label className="text-xs font-bold text-slate-700">Discount Type</Label>
+                      <Select value={editingLib.discountType || 'flat'} onValueChange={(v: any) => setEditingLib({...editingLib, discountType: v as 'flat' | 'percent'})}>
+                        <SelectTrigger className="rounded-[15px] bg-white"><SelectValue /></SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="flat">Flat Cash (₹)</SelectItem>
+                          <SelectItem value="percent">Percentage (%)</SelectItem>
+                        </SelectContent>
+                      </Select>
+                    </div>
+                    <div className="space-y-1.5">
+                      <Label className="text-xs font-bold text-slate-700">Discount Value</Label>
+                      <Input 
+                        type="number"
+                        value={editingLib.discountValue ?? ''} 
+                        onFocus={e => e.target.select()}
+                        onChange={e => setEditingLib({...editingLib, discountValue: Number(e.target.value)})} 
+                        className="rounded-[15px] bg-white font-bold"
+                        placeholder="0"
+                      />
+                    </div>
+
+                    <div className="space-y-1 bg-white p-3 rounded-[15px] border border-slate-200 flex flex-col justify-center">
+                      <span className="text-[10px] uppercase font-bold text-slate-400">Net Monthly Bill</span>
+                      {(() => {
+                        const planPrice = editingLib.subscriptionPlan?.price || 899;
+                        const discVal = Number(editingLib.discountValue || 0);
+                        const discountAmount = editingLib.discountType === 'percent' ? (planPrice * discVal) / 100 : discVal;
+                        const netBill = Math.max(0, planPrice - discountAmount);
+                        return (
+                          <div>
+                            <div className="text-xl font-black text-primary leading-none">₹{netBill.toFixed(0)}<span className="text-[10px] font-normal text-slate-500">/mo</span></div>
+                            <span className="text-[10px] text-slate-500 font-semibold">{editingLib.totalSeats} Active Seats Limit</span>
+                          </div>
+                        );
+                      })()}
+                    </div>
+                  </div>
+                </div>
+              )}
+            </div>
+
+            <DialogFooter className="pt-2 border-t border-slate-100 flex items-center justify-between">
+              {editStep === 1 && (
+                <>
+                  <Button variant="outline" onClick={() => setEditingLib(null)} className="rounded-[15px]">Cancel</Button>
+                  <Button 
+                    type="button" 
+                    onClick={() => {
+                      if (validateLibForm(editingLib, 1)) setEditStep(2);
+                    }} 
+                    className="rounded-[15px] font-bold px-6 gap-1"
+                  >
+                    Next: Plan Selection <ArrowRight className="w-4 h-4" />
+                  </Button>
+                </>
+              )}
+              {editStep === 2 && (
+                <>
+                  <Button type="button" variant="outline" onClick={() => setEditStep(1)} className="rounded-[15px]">← Back</Button>
+                  <Button 
+                    type="button" 
+                    onClick={() => setEditStep(3)} 
+                    className="rounded-[15px] font-bold px-6 gap-1"
+                  >
+                    Next: Billing & Discounts <ArrowRight className="w-4 h-4" />
+                  </Button>
+                </>
+              )}
+              {editStep === 3 && (
+                <>
+                  <Button type="button" variant="outline" onClick={() => setEditStep(2)} className="rounded-[15px]">← Back</Button>
+                  <Button onClick={handleUpdateLibrary} isLoading={isLoading} className="rounded-[15px] font-bold px-8">Save Changes</Button>
+                </>
+              )}
             </DialogFooter>
           </DialogContent>
         </Dialog>

@@ -315,18 +315,11 @@ export const SaaSLandingPage: React.FC<SaaSLandingPageProps> = ({ notice }) => {
 
           <div className="flex items-center gap-2 sm:gap-3">
             <Button 
-              variant="ghost"
-              onClick={() => navigate('/student/login')}
-              className="text-xs font-bold h-9 px-3 text-slate-700 hover:text-blue-600 hover:bg-blue-50/80 rounded-xl"
-            >
-              Student Portal
-            </Button>
-            <Button 
               variant="outline"
-              onClick={() => navigate('/admin/login')}
+              onClick={() => navigate('/login')}
               className="text-xs font-bold h-9 px-3.5 border-slate-300 text-slate-800 hover:bg-slate-100 rounded-xl"
             >
-              Admin Login
+              Sign In
             </Button>
             <Button 
               onClick={() => navigate('/register', { state: { from: 'landing' } })}
@@ -364,12 +357,12 @@ export const SaaSLandingPage: React.FC<SaaSLandingPageProps> = ({ notice }) => {
               Start 7-Day Free Trial <ArrowRight className="w-5 h-5" />
             </Button>
             <Button 
-              onClick={() => navigate('/admin/login')}
+              onClick={() => navigate('/login')}
               variant="outline"
               size="lg"
               className="w-full sm:w-auto border-slate-300 bg-white hover:bg-slate-50 text-slate-800 font-bold h-12 px-8 rounded-xl text-base shadow-xs"
             >
-              Library Admin Login
+              Sign In
             </Button>
           </div>
 
@@ -1026,12 +1019,12 @@ export const SaaSLandingPage: React.FC<SaaSLandingPageProps> = ({ notice }) => {
                 Start Your 7-Day Free Trial
               </Button>
               <Button 
-                onClick={() => navigate('/admin/login')}
+                onClick={() => navigate('/login')}
                 variant="outline"
                 size="lg"
                 className="w-full sm:w-auto border-blue-400/50 bg-blue-700/50 hover:bg-blue-700 text-white font-bold h-12 px-8 rounded-xl text-base"
               >
-                Library Admin Login
+                Sign In
               </Button>
             </div>
           </div>
@@ -1053,7 +1046,7 @@ export const SaaSLandingPage: React.FC<SaaSLandingPageProps> = ({ notice }) => {
             <a href="#features" className="hover:text-blue-600 transition-colors">Features</a>
             <a href="#pricing" className="hover:text-blue-600 transition-colors">Pricing</a>
             <a href="#faq" className="hover:text-blue-600 transition-colors">FAQ</a>
-            <a href="/admin/login" className="hover:text-blue-600 transition-colors">Admin Login</a>
+            <a href="/login" className="hover:text-blue-600 transition-colors">Sign In</a>
           </div>
 
           <p>© {new Date().getFullYear()} LibStack. All rights reserved.</p>

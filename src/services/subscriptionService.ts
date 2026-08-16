@@ -246,7 +246,11 @@ export const getBillingSettings = async (forceRefresh = false): Promise<BillingS
     const docSnap = await getDoc(docRef);
 
     if (!docSnap.exists()) {
-      await setDoc(docRef, DEFAULT_BILLING_SETTINGS);
+      try {
+        await setDoc(docRef, DEFAULT_BILLING_SETTINGS);
+      } catch (e) {
+        // Suppress write error for unauthenticated/guest users
+      }
       cachedSettings = DEFAULT_BILLING_SETTINGS;
       return DEFAULT_BILLING_SETTINGS;
     }
@@ -255,7 +259,7 @@ export const getBillingSettings = async (forceRefresh = false): Promise<BillingS
     cachedSettings = data;
     return data;
   } catch (err) {
-    console.error('Error fetching billing settings:', err);
+    console.warn('Billing settings unreadable, using default system values:', err);
     return DEFAULT_BILLING_SETTINGS;
   }
 };

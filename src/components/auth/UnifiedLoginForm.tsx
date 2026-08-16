@@ -1,8 +1,8 @@
 import React, { useState, useEffect } from 'react';
+import { useNavigate } from 'react-router-dom';
 import { Button } from '../ui/button';
 import { Input } from '../ui/input';
 import { Label } from '../ui/label';
-import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from '../ui/dialog';
 import { toast } from '../ui/sonner';
 import { 
   Building2, 
@@ -18,11 +18,9 @@ import {
 } from 'lucide-react';
 import { 
   signInWithEmail, 
-  signUpWithEmail, 
   requestPhoneOTP, 
   verifyPhoneOTP, 
-  signInWithGoogle,
-  registerLibraryAccount
+  signInWithGoogle
 } from '../../lib/auth/authService';
 import { UserProfile } from '../../types';
 import { LibraryInquiryModal } from './LibraryInquiryModal';
@@ -34,17 +32,16 @@ interface UnifiedLoginFormProps {
 }
 
 export const UnifiedLoginForm: React.FC<UnifiedLoginFormProps> = ({
-  type = 'student',
+  type,
   library,
   onSuccess
 }) => {
+  const navigate = useNavigate();
   const [authMode, setAuthMode] = useState<'otp' | 'email'>('otp');
-  const [isRegisteringUser, setIsRegisteringUser] = useState(false);
 
   // Email form state
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
-  const [displayName, setDisplayName] = useState('');
 
   // Phone OTP state
   const [phone, setPhone] = useState('');
@@ -52,14 +49,8 @@ export const UnifiedLoginForm: React.FC<UnifiedLoginFormProps> = ({
   const [confirmationResult, setConfirmationResult] = useState<any>(null);
   const [countdown, setCountdown] = useState(0);
 
-  // Library Registration Modal state
-  const [isRegisterModalOpen, setIsRegisterModalOpen] = useState(false);
+  // Inquiry Modal State
   const [isInquiryModalOpen, setIsInquiryModalOpen] = useState(false);
-  const [regLibraryName, setRegLibraryName] = useState('');
-  const [regAdminName, setRegAdminName] = useState('');
-  const [regEmail, setRegEmail] = useState('');
-  const [regPassword, setRegPassword] = useState('');
-  const [regPhone, setRegPhone] = useState('');
 
   const [isLoading, setIsLoading] = useState(false);
 
@@ -80,13 +71,8 @@ export const UnifiedLoginForm: React.FC<UnifiedLoginFormProps> = ({
 
     setIsLoading(true);
     try {
-      if (isRegisteringUser) {
-        await signUpWithEmail(email, password, displayName, phone);
-        toast.success('Account created successfully!');
-      } else {
-        await signInWithEmail(email, password);
-        toast.success('Signed in successfully!');
-      }
+      await signInWithEmail(email, password);
+      toast.success('Signed in successfully!');
     } catch (err: any) {
       toast.error(err.message || 'Authentication failed. Please check credentials.');
     } finally {
@@ -137,36 +123,9 @@ export const UnifiedLoginForm: React.FC<UnifiedLoginFormProps> = ({
     setIsLoading(true);
     try {
       await signInWithGoogle();
-      toast.success('Signed in with Google!');
+      // Auth state listener handles profile validation & navigation.
     } catch (err: any) {
       toast.error(err.message || 'Google Sign-In failed');
-    } finally {
-      setIsLoading(false);
-    }
-  };
-
-  const handleRegisterLibrarySubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!regLibraryName || !regAdminName || !regEmail || !regPassword) {
-      toast.error('Please fill in all required library registration fields');
-      return;
-    }
-
-    setIsLoading(true);
-    try {
-      const result = await registerLibraryAccount({
-        libraryName: regLibraryName,
-        adminName: regAdminName,
-        email: regEmail,
-        pass: regPassword,
-        phone: regPhone
-      });
-
-      toast.success(`Library "${regLibraryName}" registered successfully!`);
-      setIsRegisterModalOpen(false);
-      if (onSuccess) onSuccess(result.userProfile);
-    } catch (err: any) {
-      toast.error(err.message || 'Failed to register library. Email might already be in use.');
     } finally {
       setIsLoading(false);
     }
@@ -188,13 +147,11 @@ export const UnifiedLoginForm: React.FC<UnifiedLoginFormProps> = ({
         </div>
 
         <div className="space-y-0.5">
-          <h2 className="text-2xl font-black text-slate-900 tracking-tight">Welcome Back</h2>
+          <h2 className="text-2xl font-black text-slate-900 tracking-tight">Welcome to LibStack</h2>
           <p className="text-xs font-semibold text-slate-500">
-            {type === 'admin'
-              ? 'Library Owner & Staff Access'
-              : type === 'platform'
-              ? 'Super Admin Portal'
-              : 'Student Login Portal'}
+            {library
+              ? `Sign in to access ${library.name}`
+              : 'Sign in to access your student or library workspace'}
           </p>
         </div>
       </div>
@@ -305,22 +262,6 @@ export const UnifiedLoginForm: React.FC<UnifiedLoginFormProps> = ({
       {/* TAB 2: Email Login */}
       {authMode === 'email' && (
         <form onSubmit={handleEmailAuth} className="space-y-3.5 text-left">
-          {isRegisteringUser && (
-            <div className="space-y-1">
-              <Label className="text-[10px] font-black uppercase tracking-wider text-slate-400">Full Name</Label>
-              <div className="relative">
-                <User className="absolute left-3.5 top-3.5 w-4 h-4 text-slate-400" />
-                <Input 
-                  type="text"
-                  placeholder="John Doe"
-                  value={displayName}
-                  onChange={e => setDisplayName(e.target.value)}
-                  className="pl-10 h-12 rounded-2xl text-xs font-bold border-slate-200"
-                />
-              </div>
-            </div>
-          )}
-
           <div className="space-y-1">
             <Label className="text-[10px] font-black uppercase tracking-wider text-slate-400">EMAIL ADDRESS</Label>
             <div className="relative">
@@ -354,21 +295,8 @@ export const UnifiedLoginForm: React.FC<UnifiedLoginFormProps> = ({
             disabled={isLoading}
             className="w-full h-12 rounded-2xl font-black text-xs uppercase tracking-wider bg-[#0f172a] hover:bg-[#1e293b] text-white shadow-md transition-all"
           >
-            {isLoading ? 'Processing...' : (isRegisteringUser ? 'Create Account' : 'Sign In')}
+            {isLoading ? 'Processing...' : 'Sign In'}
           </Button>
-
-          <div className="text-center pt-1">
-            {type === 'student' && (
-              <button
-                type="button"
-                onClick={() => setIsInquiryModalOpen(true)}
-                className="text-xs font-bold text-sky-600 hover:underline inline-flex items-center justify-center gap-1 mx-auto"
-              >
-                <span>Looking for a Library? Submit an Inquiry</span>
-                <ArrowRight className="w-3.5 h-3.5" />
-              </button>
-            )}
-          </div>
         </form>
       )}
 
@@ -396,21 +324,32 @@ export const UnifiedLoginForm: React.FC<UnifiedLoginFormProps> = ({
         <span>Continue with Google</span>
       </Button>
 
-      {/* Register New Library Banner Card (Admin/Staff/Owner Registration) */}
-      {type !== 'student' && (
-        <div className="p-4 rounded-2xl bg-[#f0f9ff] border border-[#e0f2fe] text-center space-y-2.5">
-          <p className="text-xs font-bold text-slate-700">
-            Want to register a new library on LibStack?
+      {/* Compact Quick Actions for Submit Inquiry & Register Library */}
+      <div className="pt-1">
+        <div className="p-3 rounded-2xl bg-slate-50/80 border border-slate-200/60 space-y-2 text-center">
+          <p className="text-[10px] font-black text-slate-400 uppercase tracking-widest">
+            Quick Actions
           </p>
-          <Button
-            type="button"
-            onClick={() => setIsRegisterModalOpen(true)}
-            className="w-full h-11 rounded-xl bg-[#00a6f4] hover:bg-[#0284c7] text-white font-bold text-xs shadow-md shadow-sky-500/20 flex items-center justify-center gap-1 transition-all"
-          >
-            Register New Library →
-          </Button>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+            <button
+              type="button"
+              onClick={() => setIsInquiryModalOpen(true)}
+              className="h-10 px-3 rounded-xl bg-white hover:bg-slate-100 border border-slate-200 text-slate-700 text-xs font-bold flex items-center justify-center gap-1.5 shadow-2xs transition-all"
+            >
+              <span>Submit Inquiry</span>
+              <ArrowRight className="w-3.5 h-3.5 text-slate-400" />
+            </button>
+            <button
+              type="button"
+              onClick={() => navigate('/register')}
+              className="h-10 px-3 rounded-xl bg-[#00a6f4] hover:bg-[#0284c7] text-white text-xs font-bold flex items-center justify-center gap-1.5 shadow-xs shadow-sky-500/20 transition-all"
+            >
+              <span>Register Library</span>
+              <ArrowRight className="w-3.5 h-3.5 text-white/90" />
+            </button>
+          </div>
         </div>
-      )}
+      </div>
 
       {/* Footer Legal Terms */}
       <p className="text-[11px] font-medium text-slate-400 text-center pt-1">
@@ -420,114 +359,6 @@ export const UnifiedLoginForm: React.FC<UnifiedLoginFormProps> = ({
         <a href="#" className="underline hover:text-slate-600">Privacy Policy</a>.
       </p>
 
-      {/* Modal for Library & Admin Registration */}
-      <Dialog open={isRegisterModalOpen} onOpenChange={setIsRegisterModalOpen}>
-        <DialogContent className="sm:max-w-md p-6 bg-white rounded-3xl border-slate-200 shadow-2xl">
-          <DialogHeader className="text-left space-y-1 pb-3 border-b border-slate-100">
-            <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-sky-50 text-sky-700 text-xs font-black w-fit">
-              <Building2 className="w-3.5 h-3.5 text-sky-600" />
-              <span>Library Admin Registration</span>
-            </div>
-            <DialogTitle className="text-xl font-black text-slate-900 tracking-tight">
-              Register New Library Center
-            </DialogTitle>
-            <DialogDescription className="text-xs text-slate-500 font-medium">
-              Create a new library workspace. You will be assigned as the Primary Library Admin.
-            </DialogDescription>
-          </DialogHeader>
-
-          <form onSubmit={handleRegisterLibrarySubmit} className="space-y-3.5 text-left pt-2">
-            <div className="space-y-1">
-              <Label className="text-[10px] font-black uppercase tracking-wider text-slate-500">
-                Library Name *
-              </Label>
-              <Input
-                type="text"
-                required
-                placeholder="e.g. StudyNest Reading Library"
-                value={regLibraryName}
-                onChange={e => setRegLibraryName(e.target.value)}
-                className="h-11 rounded-2xl text-xs font-bold border-slate-200"
-              />
-            </div>
-
-            <div className="space-y-1">
-              <Label className="text-[10px] font-black uppercase tracking-wider text-slate-500">
-                Admin / Owner Full Name *
-              </Label>
-              <Input
-                type="text"
-                required
-                placeholder="e.g. Ankit Pandey"
-                value={regAdminName}
-                onChange={e => setRegAdminName(e.target.value)}
-                className="h-11 rounded-2xl text-xs font-bold border-slate-200"
-              />
-            </div>
-
-            <div className="grid grid-cols-2 gap-2">
-              <div className="space-y-1">
-                <Label className="text-[10px] font-black uppercase tracking-wider text-slate-500">
-                  Email Address *
-                </Label>
-                <Input
-                  type="email"
-                  required
-                  placeholder="admin@library.com"
-                  value={regEmail}
-                  onChange={e => setRegEmail(e.target.value)}
-                  className="h-11 rounded-2xl text-xs font-bold border-slate-200"
-                />
-              </div>
-
-              <div className="space-y-1">
-                <Label className="text-[10px] font-black uppercase tracking-wider text-slate-500">
-                  Mobile Number
-                </Label>
-                <Input
-                  type="tel"
-                  placeholder="9876543210"
-                  value={regPhone}
-                  onChange={e => setRegPhone(e.target.value)}
-                  className="h-11 rounded-2xl text-xs font-bold border-slate-200"
-                />
-              </div>
-            </div>
-
-            <div className="space-y-1">
-              <Label className="text-[10px] font-black uppercase tracking-wider text-slate-500">
-                Create Password *
-              </Label>
-              <Input
-                type="password"
-                required
-                placeholder="At least 6 characters"
-                value={regPassword}
-                onChange={e => setRegPassword(e.target.value)}
-                className="h-11 rounded-2xl text-xs font-bold border-slate-200"
-              />
-            </div>
-
-            <div className="pt-2 flex gap-2">
-              <Button
-                type="button"
-                variant="outline"
-                onClick={() => setIsRegisterModalOpen(false)}
-                className="flex-1 h-11 rounded-xl text-xs font-bold border-slate-200"
-              >
-                Cancel
-              </Button>
-              <Button
-                type="submit"
-                disabled={isLoading}
-                className="flex-1 h-11 rounded-xl bg-[#00a6f4] hover:bg-[#0284c7] text-white font-bold text-xs shadow-md shadow-sky-500/20"
-              >
-                {isLoading ? 'Creating...' : 'Register Library →'}
-              </Button>
-            </div>
-          </form>
-        </DialogContent>
-      </Dialog>
       {/* Modal for Student Library Inquiry */}
       <LibraryInquiryModal 
         isOpen={isInquiryModalOpen} 

@@ -47,10 +47,7 @@ import { QRCodeSVG } from 'qrcode.react';
 
 function ProtectedRoute({ user, role, children }: { user: UserProfile | null, role?: UserRole | 'any', children: React.ReactNode }) {
   if (!user) {
-    const p = window.location.pathname;
-    if (p.startsWith('/super-admin') || p.startsWith('/platform')) return <Navigate to="/platform/login" replace />;
-    if (p.startsWith('/admin')) return <Navigate to="/admin/login" replace />;
-    return <Navigate to="/student/login" replace />;
+    return <Navigate to="/login" replace />;
   }
   
   if (role && role !== 'any' && user.role !== role && user.role !== 'super-admin') {
@@ -157,8 +154,8 @@ function LibraryLoginPage({ type }: { type: 'admin' | 'student' }) {
             <Button onClick={resolve} variant="default" className="w-full font-bold h-11 rounded-xl">
               Retry
             </Button>
-            <Button onClick={() => window.location.href = "/admin/login"} variant="outline" className="w-full font-bold h-11 rounded-xl">
-              Go to Admin Portal
+            <Button onClick={() => window.location.href = "/login"} variant="outline" className="w-full font-bold h-11 rounded-xl">
+              Go to Login Page
             </Button>
           </div>
         </Card>
@@ -169,7 +166,7 @@ function LibraryLoginPage({ type }: { type: 'admin' | 'student' }) {
   return <LoginPage type={type} library={library} />;
 }
 
-function LoginPage({ type, library }: { type: 'admin' | 'student' | 'platform', library?: any }) {
+function LoginPage({ type, library }: { type?: 'admin' | 'student' | 'platform', library?: any }) {
   const navigate = useNavigate();
 
   return (
@@ -1706,7 +1703,7 @@ function RegisterPage() {
               {location.state?.from === 'landing' ? (
                 <Button variant="ghost" type="button" onClick={() => navigate('/')} className="h-10 rounded-[15px] text-xs font-black uppercase tracking-wider text-slate-400 hover:text-slate-600">Back to Website</Button>
               ) : (
-                <Button variant="ghost" type="button" onClick={() => navigate('/admin/login')} className="h-10 rounded-[15px] text-xs font-black uppercase tracking-wider text-slate-400 hover:text-slate-600">Back to Login</Button>
+                <Button variant="ghost" type="button" onClick={() => navigate('/login')} className="h-10 rounded-[15px] text-xs font-black uppercase tracking-wider text-slate-400 hover:text-slate-600">Back to Login</Button>
               )}
             </div>
           </form>
@@ -2359,7 +2356,7 @@ function MainApp() {
   useEffect(() => {
     if (user && !loading) {
       const p = location.pathname;
-      const isAuthPage = p === '/' || p === '/platform/login' || p === '/admin/login' || p === '/register' || p === '/student/login' || p === '/super-admin/login';
+      const isAuthPage = p === '/' || p === '/login' || p === '/platform/login' || p === '/admin/login' || p === '/register' || p === '/student/login' || p === '/super-admin/login';
       
       if (isAuthPage) {
         if (user.role === 'super-admin') {
@@ -2396,11 +2393,7 @@ function MainApp() {
       await signOut(auth);
       updateUserState(null);
       toast.success('Logged out successfully');
-      if (role === 'library-admin' || role === 'library-staff') navigate('/admin/login');
-      else if (role === 'super-admin') navigate('/platform/login');
-      else {
-        navigate('/student/login');
-      }
+      navigate('/login');
     } catch (err) {
       console.error("Logout error:", err);
       toast.error('Failed to logout');
@@ -2467,13 +2460,18 @@ function MainApp() {
       <>
         <Routes>
           <Route path="/" element={<SaaSLandingPage />} />
-          <Route path="/platform/login" element={<LoginPage type="platform" />} />
-          <Route path="/super-admin/login" element={<LoginPage type="platform" />} />
-          <Route path="/admin/login" element={<LoginPage type="admin" />} />
+          <Route path="/login" element={<LoginPage />} />
           <Route path="/register" element={<RegisterPage />} />
-          <Route path="/student/login" element={<LoginPage type="student" />} />
           
+          {/* Unified routing - redirect legacy login paths to /login */}
+          <Route path="/platform/login" element={<Navigate to="/login" replace />} />
+          <Route path="/super-admin/login" element={<Navigate to="/login" replace />} />
+          <Route path="/admin/login" element={<Navigate to="/login" replace />} />
+          <Route path="/student/login" element={<Navigate to="/login" replace />} />
           <Route path="/admin/register" element={<Navigate to="/register" replace />} />
+
+          <Route path="/s/:identifier" element={<LibraryLoginPage type="student" />} />
+          <Route path="/l/:identifier" element={<LibraryLoginPage type="admin" />} />
 
           <Route path="/inquiry/:libraryId" element={<PublicInquiryForm />} />
           <Route path="*" element={<SaaSLandingPage />} />

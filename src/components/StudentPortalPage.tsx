@@ -121,10 +121,10 @@ export function StudentPortalPage() {
         <div className="flex items-center gap-2">
           <Button 
             variant="outline" 
-            onClick={() => navigate('/admin/login')}
+            onClick={() => navigate('/login')}
             className="text-xs font-bold rounded-xl h-9 border-slate-300"
           >
-            Admin Login
+            Sign In
           </Button>
           <Button 
             onClick={handleDemoStudentLogin}

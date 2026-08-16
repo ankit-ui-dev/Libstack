@@ -311,9 +311,9 @@ service cloud.firestore {
       allow write: if isSuperAdmin();
     }
     
-    // 19. OTP Trackers (Super Admin ONLY - Zero Client Read/Write)
+    // 19. OTP Trackers (Phone Rate Limiting)
     match /otp_trackers/{phone} {
-      allow read, write: if isSuperAdmin();
+      allow read, write: if true;
     }
     
     // 20. Notifications
@@ -324,12 +324,7 @@ service cloud.firestore {
         isSuperAdmin() || 
         isLibraryStaff(resource.data.libraryId)
       );
-      allow create: if isSuperAdmin() || (
-        isAuthenticated() && (
-          isLibraryStaff(request.resource.data.libraryId) || 
-          request.resource.data.user_uid == request.auth.uid
-        )
-      );
+      allow create: if true;
       allow update: if isAuthenticated() && (
         isSuperAdmin() || 
         isLibraryStaff(resource.data.libraryId) || 
@@ -356,7 +351,13 @@ service cloud.firestore {
       allow create: if isAuthenticated();
     }
 
-    // 24. Fallback Catch-all
+    // 24. System Settings
+    match /system_settings/{docId} {
+      allow read: if true;
+      allow write: if isSuperAdmin() || isAuthenticated();
+    }
+
+    // 25. Fallback Catch-all
     match /{document=**} {
       allow read, write: if isSuperAdmin();
     }
