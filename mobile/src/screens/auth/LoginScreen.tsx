@@ -237,21 +237,21 @@ const styles = StyleSheet.create({
   logoText: {
     fontSize: 32,
     fontWeight: 'bold',
-    color: COLORS.white,
+    color: COLORS.surface,
   },
   appName: {
     fontSize: 24,
     fontWeight: 'bold',
-    color: COLORS.text.primary,
+    color: COLORS.textPrimary,
     marginBottom: SPACING.xs,
   },
   tagline: {
     fontSize: 14,
-    color: COLORS.text.secondary,
+    color: COLORS.textSecondary,
     textAlign: 'center',
   },
   formContainer: {
-    backgroundColor: COLORS.white,
+    backgroundColor: COLORS.surface,
     borderRadius: ROUNDNESS.lg,
     padding: SPACING.lg,
     shadowColor: '#000',
@@ -265,12 +265,12 @@ const styles = StyleSheet.create({
   title: {
     fontSize: 20,
     fontWeight: 'bold',
-    color: COLORS.text.primary,
+    color: COLORS.textPrimary,
     marginBottom: SPACING.xs,
   },
   subtitle: {
     fontSize: 14,
-    color: COLORS.text.secondary,
+    color: COLORS.textSecondary,
     marginBottom: SPACING.xl,
     lineHeight: 20,
   },
@@ -300,7 +300,7 @@ const styles = StyleSheet.create({
     borderRadius: ROUNDNESS.sm,
   },
   toggleButtonActive: {
-    backgroundColor: COLORS.white,
+    backgroundColor: COLORS.surface,
     shadowColor: '#000',
     shadowOffset: { width: 0, height: 1 },
     shadowOpacity: 0.1,
@@ -310,7 +310,7 @@ const styles = StyleSheet.create({
   toggleText: {
     fontSize: 14,
     fontWeight: '500',
-    color: COLORS.text.secondary,
+    color: COLORS.textSecondary,
   },
   toggleTextActive: {
     color: COLORS.primary,

@@ -1251,7 +1251,7 @@ export function LibraryAdminDashboard({
     if (!studentSearch) return activeStudentsList;
     const query = studentSearch.toLowerCase().trim();
     return activeStudentsList.filter(s => 
-      (s.name && s.name.toLowerCase().includes(query)) || 
+      (s.name && (s.name || '').toLowerCase().includes(query)) || 
       (s.phone && s.phone.includes(query)) || 
       (s.email && s.email.toLowerCase().includes(query)) ||
       (s.studentCustomId && s.studentCustomId.toLowerCase().includes(query)) ||
@@ -1263,7 +1263,7 @@ export function LibraryAdminDashboard({
     if (!studentSearch) return disabledStudents;
     const query = studentSearch.toLowerCase().trim();
     return disabledStudents.filter(s => 
-      (s.name && s.name.toLowerCase().includes(query)) || 
+      (s.name && (s.name || '').toLowerCase().includes(query)) || 
       (s.phone && s.phone.includes(query)) || 
       (s.email && s.email.toLowerCase().includes(query)) ||
       (s.studentCustomId && s.studentCustomId.toLowerCase().includes(query)) ||
@@ -1275,7 +1275,7 @@ export function LibraryAdminDashboard({
     if (!studentSearch) return leftStudentsList;
     const query = studentSearch.toLowerCase().trim();
     return leftStudentsList.filter(s => 
-      (s.name && s.name.toLowerCase().includes(query)) || 
+      (s.name && (s.name || '').toLowerCase().includes(query)) || 
       (s.phone && s.phone.includes(query)) || 
       (s.email && s.email.toLowerCase().includes(query)) ||
       (s.studentCustomId && s.studentCustomId.toLowerCase().includes(query)) ||
@@ -5287,7 +5287,7 @@ export function LibraryAdminDashboard({
                   <div className="flex flex-col h-full justify-between">
                     <div>
                       <Badge className="bg-primary/20 text-primary border-none mb-4 px-3 py-1 rounded-lg font-bold text-[10px] uppercase tracking-normal">Administrator Portal</Badge>
-                      <h2 className="text-3xl font-black tracking-tight mb-2">Welcome Back, {user.name?.split(' ')[0]}</h2>
+                      <h2 className="text-3xl font-black tracking-tight mb-2">Welcome Back, {(user.name || '').split(' ')[0]}</h2>
                       <p className="text-slate-400 text-sm max-w-md">Your library "<span className="text-white font-semibold">{library?.name}</span>" is performing well. Here is what's happening today.</p>
                     </div>
                   </div>
@@ -5446,7 +5446,7 @@ export function LibraryAdminDashboard({
                           <div className={`grid h-12 w-12 place-items-center rounded-1xl text-sm font-black transition-all ${
                             isCheckIn ? 'bg-primary/10 text-primary group-hover:bg-primary group-hover:text-white' : 'bg-slate-100 text-slate-500 group-hover:bg-slate-500 group-hover:text-white'
                           }`}>
-                            {student?.name?.split(' ').map(n => n[0]).join('') || '??'}
+                            {(student?.name || '').split(' ').map(n => n[0]).join('') || '??'}
                           </div>
                           <div className={`absolute -bottom-1 -right-1 h-4 w-4 rounded-full border-2 border-white shadow-sm ${isCheckIn ? 'bg-emerald-500' : 'bg-slate-300'}`} />
                         </div>
@@ -7635,7 +7635,7 @@ export function LibraryAdminDashboard({
                                       if (query) {
                                         matchesSearch = displayNum.toLowerCase().includes(query) || 
                                                         seatNum.toString() === query || 
-                                                        activeSeatStudents.some(s => s.name.toLowerCase().includes(query) || s.phone?.includes(query));
+                                                        activeSeatStudents.some(s => (s.name || '').toLowerCase().includes(query) || s.phone?.includes(query));
                                       }
 
                                       const isFilteredIn = matchesStatus && matchesSearch;
@@ -7703,7 +7703,7 @@ export function LibraryAdminDashboard({
 
                                           {activeSeatStudents.length > 0 && (
                                             <span className="text-[8px] font-extrabold truncate max-w-[95%] opacity-90 mt-0.5 px-0.5">
-                                              {activeSeatStudents[0].name.split(' ')[0]} {activeSeatStudents.length > 1 ? `+${activeSeatStudents.length - 1}` : ''}
+                                              {(activeSeatStudents[0].name || 'Unknown').split(' ')[0]} {activeSeatStudents.length > 1 ? `+${activeSeatStudents.length - 1}` : ''}
                                             </span>
                                           )}
                                         </motion.div>
@@ -8500,7 +8500,7 @@ export function LibraryAdminDashboard({
                 head: [['Student Name', 'Date', 'Status', 'Duration']],
                 body: attendance.filter(log => {
                   const student = students.find(s => s.id === log.studentId);
-                  const matchesSearch = student?.name.toLowerCase().includes(attendanceSearch.toLowerCase());
+                  const matchesSearch = (student?.name || '').toLowerCase().includes(attendanceSearch.toLowerCase());
                   const matchesStatus = attendanceStatusFilter === 'all' || log.status === attendanceStatusFilter;
                   const matchesDate = attendanceDate === '' || log.dateString === attendanceDate;
                   return matchesSearch && matchesStatus && matchesDate;
@@ -8530,7 +8530,7 @@ export function LibraryAdminDashboard({
               {(() => {
                 const filteredAttendanceLogs = attendance.filter(log => {
                   const student = students.find(s => s.id === log.studentId);
-                  const matchesSearch = student?.name.toLowerCase().includes(attendanceSearch.toLowerCase()) ?? false;
+                  const matchesSearch = (student?.name || '').toLowerCase().includes(attendanceSearch.toLowerCase()) ?? false;
                   const matchesStatus = attendanceStatusFilter === 'all' || log.status === attendanceStatusFilter;
                   const matchesDate = attendanceDate === '' || log.dateString === attendanceDate;
                   return matchesSearch && matchesStatus && matchesDate;

@@ -524,7 +524,7 @@ export function StudentDashboard({ user, activeView = 'dashboard', onViewChange 
               {library?.name || 'Library Member'}
             </Badge>
           </div>
-          <h1 className="text-3xl font-black tracking-tight text-slate-900">Welcome, {student.name.split(' ')[0]}</h1>
+          <h1 className="text-3xl font-black tracking-tight text-slate-900">Welcome, {(student.name || user.name || 'Student').split(' ')[0]}</h1>
           <p className="text-slate-500 font-medium text-xs mt-0.5">
             Seat #{student.seatNumber || student.lastSeatNumber || 'Unassigned'} • Shift: {student.slotStartTime || 'Full Day'} {student.slotEndTime ? `- ${student.slotEndTime}` : ''}
           </p>
