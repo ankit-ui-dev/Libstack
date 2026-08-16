@@ -56,7 +56,16 @@ service cloud.firestore {
           get(/databases/$(database)/documents/libraries/$(libraryId)).data.ownerUid == request.auth.uid ||
           (request.auth.token.email != null && get(/databases/$(database)/documents/libraries/$(libraryId)).data.ownerEmail == request.auth.token.email) ||
           (get(/databases/$(database)/documents/libraries/$(libraryId)).data.adminUid != null && get(/databases/$(database)/documents/libraries/$(libraryId)).data.adminUid == request.auth.uid) ||
-          (request.auth.token.email != null && get(/databases/$(database)/documents/libraries/$(libraryId)).data.adminEmail != null && get(/databases/$(database)/documents/libraries/$(libraryId)).data.adminEmail == request.auth.token.email)
+          (request.auth.token.email != null && get(/databases/$(database)/documents/libraries/$(libraryId)).data.adminEmail != null && get(/databases/$(database)/documents/libraries/$(libraryId)).data.adminEmail == request.auth.token.email) ||
+          (exists(/databases/$(database)/documents/users/$(request.auth.uid)) && 
+           get(/databases/$(database)/documents/users/$(request.auth.uid)).data.email != null && 
+           get(/databases/$(database)/documents/libraries/$(libraryId)).data.ownerEmail == get(/databases/$(database)/documents/users/$(request.auth.uid)).data.email) ||
+          (exists(/databases/$(database)/documents/users/$(request.auth.uid)) && 
+           get(/databases/$(database)/documents/users/$(request.auth.uid)).data.email != null && 
+           get(/databases/$(database)/documents/libraries/$(libraryId)).data.adminEmail == get(/databases/$(database)/documents/users/$(request.auth.uid)).data.email) ||
+          (exists(/databases/$(database)/documents/users/$(request.auth.uid)) && 
+           get(/databases/$(database)/documents/users/$(request.auth.uid)).data.phone != null && 
+           get(/databases/$(database)/documents/libraries/$(libraryId)).data.ownerPhone == get(/databases/$(database)/documents/users/$(request.auth.uid)).data.phone)
         ))
       );
     }
@@ -80,7 +89,16 @@ service cloud.firestore {
           get(/databases/$(database)/documents/libraries/$(libraryId)).data.ownerUid == request.auth.uid ||
           (request.auth.token.email != null && get(/databases/$(database)/documents/libraries/$(libraryId)).data.ownerEmail == request.auth.token.email) ||
           (get(/databases/$(database)/documents/libraries/$(libraryId)).data.adminUid != null && get(/databases/$(database)/documents/libraries/$(libraryId)).data.adminUid == request.auth.uid) ||
-          (request.auth.token.email != null && get(/databases/$(database)/documents/libraries/$(libraryId)).data.adminEmail != null && get(/databases/$(database)/documents/libraries/$(libraryId)).data.adminEmail == request.auth.token.email)
+          (request.auth.token.email != null && get(/databases/$(database)/documents/libraries/$(libraryId)).data.adminEmail != null && get(/databases/$(database)/documents/libraries/$(libraryId)).data.adminEmail == request.auth.token.email) ||
+          (exists(/databases/$(database)/documents/users/$(request.auth.uid)) && 
+           get(/databases/$(database)/documents/users/$(request.auth.uid)).data.email != null && 
+           get(/databases/$(database)/documents/libraries/$(libraryId)).data.ownerEmail == get(/databases/$(database)/documents/users/$(request.auth.uid)).data.email) ||
+          (exists(/databases/$(database)/documents/users/$(request.auth.uid)) && 
+           get(/databases/$(database)/documents/users/$(request.auth.uid)).data.email != null && 
+           get(/databases/$(database)/documents/libraries/$(libraryId)).data.adminEmail == get(/databases/$(database)/documents/users/$(request.auth.uid)).data.email) ||
+          (exists(/databases/$(database)/documents/users/$(request.auth.uid)) && 
+           get(/databases/$(database)/documents/users/$(request.auth.uid)).data.phone != null && 
+           get(/databases/$(database)/documents/libraries/$(libraryId)).data.ownerPhone == get(/databases/$(database)/documents/users/$(request.auth.uid)).data.phone)
         ))
       );
     }

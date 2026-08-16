@@ -276,7 +276,7 @@ export const SaaSLandingPage: React.FC<SaaSLandingPageProps> = ({ notice }) => {
   }, []);
 
   return (
-    <div className="min-h-screen bg-slate-50 text-slate-900 font-sans antialiased selection:bg-blue-600 selection:text-white">
+    <div className="min-h-screen bg-slate-50 text-slate-900 font-sans antialiased selection:bg-blue-600 selection:text-white overflow-x-hidden w-full">
       {/* Background Subtle Light Blue Mesh Gradients */}
       <div className="fixed inset-0 pointer-events-none overflow-hidden z-0">
         <div className="absolute -top-40 -left-40 w-[30rem] h-[30rem] bg-blue-100/80 rounded-full blur-3xl opacity-70" />
@@ -293,15 +293,15 @@ export const SaaSLandingPage: React.FC<SaaSLandingPageProps> = ({ notice }) => {
       )}
 
       {/* Header */}
-      <header className="sticky top-0 z-40 backdrop-blur-md bg-white/90 border-b border-slate-200/80 shadow-xs">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between">
-          <div className="flex items-center gap-3 cursor-pointer" onClick={() => navigate('/')}>
-            <div className="h-10 w-10 rounded-xl bg-blue-600 flex items-center justify-center shadow-md shadow-blue-500/20">
-              <Building2 className="w-6 h-6 text-white" />
+      <header className="sticky top-0 z-40 backdrop-blur-md bg-white/90 border-b border-slate-200/80 shadow-xs w-full">
+        <div className="max-w-7xl mx-auto px-3 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2 sm:gap-3 cursor-pointer shrink-0" onClick={() => navigate('/')}>
+            <div className="h-9 w-9 sm:h-10 sm:w-10 rounded-xl bg-blue-600 flex items-center justify-center shadow-md shadow-blue-500/20 shrink-0">
+              <Building2 className="w-5 h-5 sm:w-6 sm:h-6 text-white" />
             </div>
             <div>
-              <span className="text-xl font-black tracking-tight text-slate-900">Lib<span className="text-blue-600">Stack</span></span>
-              <span className="block text-[10px] font-bold text-slate-500 uppercase tracking-widest -mt-1">Library OS</span>
+              <span className="text-lg sm:text-xl font-black tracking-tight text-slate-900">Lib<span className="text-blue-600">Stack</span></span>
+              <span className="block text-[9px] sm:text-[10px] font-bold text-slate-500 uppercase tracking-wider sm:tracking-widest -mt-1">Library OS</span>
             </div>
           </div>
 
@@ -313,31 +313,32 @@ export const SaaSLandingPage: React.FC<SaaSLandingPageProps> = ({ notice }) => {
             <a href="#faq" className="hover:text-blue-600 transition-colors">FAQ</a>
           </nav>
 
-          <div className="flex items-center gap-2 sm:gap-3">
+          <div className="flex items-center gap-1.5 sm:gap-3 shrink-0">
             <Button 
               variant="outline"
               onClick={() => navigate('/login')}
-              className="text-xs font-bold h-9 px-3.5 border-slate-300 text-slate-800 hover:bg-slate-100 rounded-xl"
+              className="text-xs font-bold h-9 px-2.5 sm:px-3.5 border-slate-300 text-slate-800 hover:bg-slate-100 rounded-xl shrink-0 whitespace-nowrap"
             >
               Sign In
             </Button>
             <Button 
               onClick={() => navigate('/register', { state: { from: 'landing' } })}
-              className="bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold h-9 px-4 rounded-xl shadow-md shadow-blue-600/20"
+              className="bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold h-9 px-3 sm:px-4 rounded-xl shadow-md shadow-blue-600/20 shrink-0 whitespace-nowrap"
             >
-              Start 7-Day Free Trial
+              <span className="sm:hidden">Free Trial</span>
+              <span className="hidden sm:inline">Start 7-Day Free Trial</span>
             </Button>
           </div>
         </div>
       </header>
 
       {/* Main Container */}
-      <main className="relative z-10">
+      <main className="relative z-10 w-full overflow-x-hidden">
         {/* Hero Section */}
-        <section className="pt-16 pb-20 md:pt-24 md:pb-28 px-4 sm:px-6 lg:px-8 max-w-7xl mx-auto text-center">
-          <div className="inline-flex items-center gap-2 px-4.5 py-2 rounded-full bg-blue-50 border border-blue-200 text-xs sm:text-sm font-black text-blue-700 mb-8 shadow-xs">
+        <section className="pt-12 sm:pt-16 pb-16 sm:pb-20 md:pt-24 md:pb-28 px-3 sm:px-6 lg:px-8 max-w-7xl mx-auto text-center">
+          <div className="inline-flex items-center justify-center gap-2 px-3 sm:px-4.5 py-2 rounded-full bg-blue-50 border border-blue-200 text-xs sm:text-sm font-black text-blue-700 mb-6 sm:mb-8 shadow-xs max-w-full text-center">
             <Sparkles className="w-4 h-4 text-blue-600 shrink-0" />
-            <span>🏆 #1 Digital Library Management Software & Study Centre Automation in India</span>
+            <span className="leading-tight">🏆 #1 Digital Library Management Software & Study Centre Automation in India</span>
           </div>
 
           <h1 className="text-4xl sm:text-6xl lg:text-7xl font-black text-slate-900 tracking-tight leading-[1.1] max-w-5xl mx-auto">
@@ -441,28 +442,29 @@ export const SaaSLandingPage: React.FC<SaaSLandingPageProps> = ({ notice }) => {
               <div className="lg:col-span-9 space-y-6">
                 
                 {/* Simulated Web Application Wrapper */}
-                <div className="relative rounded-2xl border border-slate-200 bg-slate-50 p-3 sm:p-5 shadow-2xl shadow-slate-900/10 overflow-hidden bg-gradient-to-b from-slate-50 to-slate-100">
+                <div className="relative rounded-2xl border border-slate-200 bg-slate-50 p-2.5 sm:p-5 shadow-2xl shadow-slate-900/10 overflow-hidden bg-gradient-to-b from-slate-50 to-slate-100 w-full max-w-full">
                   
                   {/* Browser Window Header */}
-                  <div className="flex items-center justify-between gap-4 border-b border-slate-200/80 pb-3 mb-4">
-                    <div className="flex items-center gap-2">
-                      <div className="flex gap-1.5">
-                        <div className="w-3 h-3 rounded-full bg-red-400/90" />
-                        <div className="w-3 h-3 rounded-full bg-yellow-400/90" />
-                        <div className="w-3 h-3 rounded-full bg-green-400/90" />
+                  <div className="flex items-center justify-between gap-2 border-b border-slate-200/80 pb-3 mb-4 min-w-0">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <div className="flex gap-1 shrink-0">
+                        <div className="w-2.5 h-2.5 rounded-full bg-red-400/90" />
+                        <div className="w-2.5 h-2.5 rounded-full bg-yellow-400/90" />
+                        <div className="w-2.5 h-2.5 rounded-full bg-green-400/90" />
                       </div>
-                      <div className="h-6 px-3 bg-white border border-slate-200 rounded-md text-[10px] font-mono text-slate-400 flex items-center min-w-[120px] sm:min-w-[180px] truncate shadow-xs">
+                      <div className="h-6 px-2.5 bg-white border border-slate-200 rounded-md text-[10px] font-mono text-slate-500 flex items-center max-w-[130px] sm:max-w-[200px] truncate shadow-xs">
                         libstack.app/admin/dashboard
                       </div>
                     </div>
-                    <div className="flex items-center gap-1.5">
+                    <div className="flex items-center gap-1.5 shrink-0">
                       <span className="h-2 w-2 rounded-full bg-emerald-500 animate-pulse" />
-                      <span className="text-[10px] font-bold text-slate-500 uppercase tracking-wider">Live Library OS Demo</span>
+                      <span className="text-[10px] font-bold text-slate-500 uppercase tracking-wider hidden xs:inline sm:inline">Live Library OS Demo</span>
+                      <span className="text-[9px] font-bold text-slate-500 uppercase tracking-wider xs:hidden sm:hidden">Live Demo</span>
                     </div>
                   </div>
 
                   {/* App Layout */}
-                  <div className="grid grid-cols-1 md:grid-cols-12 gap-4">
+                  <div className="grid grid-cols-1 md:grid-cols-12 gap-4 w-full">
                     
                     {/* Mock Sidebar */}
                     <div className="md:col-span-3 bg-white rounded-xl border border-slate-200/80 p-3 space-y-1.5 hidden md:block">
@@ -489,48 +491,48 @@ export const SaaSLandingPage: React.FC<SaaSLandingPageProps> = ({ notice }) => {
                     </div>
 
                     {/* Mock Main Dashboard Content */}
-                    <div className="md:col-span-9 space-y-4">
+                    <div className="md:col-span-9 space-y-4 min-w-0">
                       
                       {/* Dashboard Top Header */}
-                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-white p-3.5 rounded-xl border border-slate-200/80 shadow-xs">
+                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-white p-3 sm:p-3.5 rounded-xl border border-slate-200/80 shadow-xs">
                         <div>
-                          <h3 className="text-base font-black text-slate-900">Seats Plan Layout</h3>
-                          <p className="text-[11px] text-slate-500">Manage real-time study slots, seat categories, and occupancy rates.</p>
+                          <h3 className="text-sm sm:text-base font-black text-slate-900">Seats Plan Layout</h3>
+                          <p className="text-[10px] sm:text-[11px] text-slate-500">Manage real-time study slots, seat categories, and occupancy rates.</p>
                         </div>
-                        <div className="flex items-center gap-2">
-                          <span className="text-[10px] bg-slate-100 border border-slate-200 font-bold px-2 py-1 rounded text-slate-600">All Floors</span>
-                          <span className="text-[10px] bg-blue-50 border border-blue-100 font-bold px-2 py-1 rounded text-blue-600">All Shifts</span>
+                        <div className="flex items-center gap-2 shrink-0">
+                          <span className="text-[9px] sm:text-[10px] bg-slate-100 border border-slate-200 font-bold px-2 py-1 rounded text-slate-600">All Floors</span>
+                          <span className="text-[9px] sm:text-[10px] bg-blue-50 border border-blue-100 font-bold px-2 py-1 rounded text-blue-600">All Shifts</span>
                         </div>
                       </div>
 
                       {/* Mock Core Metrics */}
-                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
-                        <div className="bg-white p-2.5 rounded-xl border border-slate-200/80 shadow-xs">
-                          <span className="block text-[9px] font-bold text-slate-400 uppercase">Total Seats</span>
-                          <span className="text-lg font-black text-slate-800">80</span>
+                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 sm:gap-2.5">
+                        <div className="bg-white p-2 sm:p-2.5 rounded-xl border border-slate-200/80 shadow-xs">
+                          <span className="block text-[8px] sm:text-[9px] font-bold text-slate-400 uppercase">Total Seats</span>
+                          <span className="text-base sm:text-lg font-black text-slate-800">80</span>
                         </div>
-                        <div className="bg-white p-2.5 rounded-xl border border-slate-200/80 shadow-xs">
-                          <span className="block text-[9px] font-bold text-slate-400 uppercase">Occupied Slots</span>
-                          <span className="text-lg font-black text-blue-600">31</span>
+                        <div className="bg-white p-2 sm:p-2.5 rounded-xl border border-slate-200/80 shadow-xs">
+                          <span className="block text-[8px] sm:text-[9px] font-bold text-slate-400 uppercase">Occupied Slots</span>
+                          <span className="text-base sm:text-lg font-black text-blue-600">31</span>
                         </div>
-                        <div className="bg-white p-2.5 rounded-xl border border-slate-200/80 shadow-xs">
-                          <span className="block text-[9px] font-bold text-slate-400 uppercase">Available</span>
-                          <span className="text-lg font-black text-emerald-600">49</span>
+                        <div className="bg-white p-2 sm:p-2.5 rounded-xl border border-slate-200/80 shadow-xs">
+                          <span className="block text-[8px] sm:text-[9px] font-bold text-slate-400 uppercase">Available</span>
+                          <span className="text-base sm:text-lg font-black text-emerald-600">49</span>
                         </div>
-                        <div className="bg-white p-2.5 rounded-xl border border-slate-200/80 shadow-xs">
-                          <span className="block text-[9px] font-bold text-slate-400 uppercase">Deactivated</span>
-                          <span className="text-lg font-black text-slate-400">0</span>
+                        <div className="bg-white p-2 sm:p-2.5 rounded-xl border border-slate-200/80 shadow-xs">
+                          <span className="block text-[8px] sm:text-[9px] font-bold text-slate-400 uppercase">Deactivated</span>
+                          <span className="text-base sm:text-lg font-black text-slate-400">0</span>
                         </div>
                       </div>
 
                       {/* Interactive Section: Seats Grid + Detail Overlay */}
-                      <div className="grid grid-cols-1 md:grid-cols-12 gap-4">
+                      <div className="grid grid-cols-1 md:grid-cols-12 gap-3 sm:gap-4">
                         
                         {/* Interactive Grid (Left in Inner layout) */}
-                        <div className="md:col-span-7 bg-white p-3 rounded-xl border border-slate-200/80 shadow-xs space-y-3">
+                        <div className="md:col-span-7 bg-white p-2.5 sm:p-3 rounded-xl border border-slate-200/80 shadow-xs space-y-2.5">
                           <div className="flex items-center justify-between text-[10px] font-bold border-b border-slate-100 pb-2">
                             <span className="text-slate-600">Live Seat Matrix (Floor 1)</span>
-                            <div className="flex gap-2">
+                            <div className="flex gap-2 text-[9px]">
                               <span className="flex items-center gap-1"><span className="w-1.5 h-1.5 rounded-full bg-emerald-500" /> Avail</span>
                               <span className="flex items-center gap-1"><span className="w-1.5 h-1.5 rounded-full bg-blue-500" /> Occu</span>
                               <span className="flex items-center gap-1"><span className="w-1.5 h-1.5 rounded-full bg-amber-500" /> Expire</span>
@@ -564,7 +566,7 @@ export const SaaSLandingPage: React.FC<SaaSLandingPageProps> = ({ notice }) => {
                               return (
                                 <div 
                                   key={sIdx} 
-                                  className={`p-2 rounded-lg border text-center transition-all cursor-pointer ${bgClass}`}
+                                  className={`p-1.5 sm:p-2 rounded-lg border text-center transition-all cursor-pointer ${bgClass}`}
                                 >
                                   <div className="text-[10px] font-black">{seat.id}</div>
                                   <div className="text-[7px] uppercase tracking-wide opacity-80 mt-0.5">{seat.type}</div>
@@ -604,12 +606,9 @@ export const SaaSLandingPage: React.FC<SaaSLandingPageProps> = ({ notice }) => {
                             </div>
                           </div>
 
-                          <div className="grid grid-cols-2 gap-2 mt-4 pt-3 border-t border-slate-100">
-                            <Button size="sm" className="h-7 text-[10px] font-bold bg-emerald-600 hover:bg-emerald-700 text-white rounded-md flex items-center justify-center gap-1 shadow-sm">
-                              WhatsApp
-                            </Button>
-                            <Button size="sm" variant="outline" className="h-7 text-[10px] font-bold border-red-200 hover:bg-red-50 hover:text-red-700 text-red-600 rounded-md">
-                              Vacate
+                          <div className="mt-4 pt-3 border-t border-slate-100">
+                            <Button size="sm" variant="outline" className="w-full h-8 text-[11px] font-bold border-red-200 hover:bg-red-50 hover:text-red-700 text-red-600 rounded-lg flex items-center justify-center gap-1">
+                              Vacate Seat
                             </Button>
                           </div>
                         </div>

@@ -406,7 +406,7 @@ export function SuperAdminDashboard({ user, activeView: propActiveView = 'dashbo
           if (newSubStatus !== lib.subscriptionStatus && lib.subscriptionStatus !== "closed") {
             await updateDoc(doc(db, "libraries", lib.id), {
               subscriptionStatus: newSubStatus,
-              accountStatus: newSubStatus === "suspended" ? "suspended" : (lib.accountStatus === "suspended" ? "active" : lib.accountStatus),
+              accountStatus: newSubStatus === "suspended" ? "suspended" : (lib.accountStatus === "suspended" ? "active" : (lib.accountStatus || "active")),
               updatedAt: serverTimestamp()
             });
 

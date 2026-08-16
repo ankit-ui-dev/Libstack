@@ -14,7 +14,7 @@ import { resolveUserAndMemberships, createAuthSession } from './lib/auth/authSer
 import { LibrarySelectorModal } from './components/auth/LibrarySelectorModal';
 import { UnifiedLoginForm } from './components/auth/UnifiedLoginForm';
 import { themes } from './constants';
-import { cn, getFriendlyErrorMessage, getContrastColor } from './lib/utils';
+import { cn, getFriendlyErrorMessage, getContrastColor, normalizePhone } from './lib/utils';
 import { logAudit } from './lib/logger';
 import { Button } from './components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from './components/ui/card';
@@ -1450,20 +1450,17 @@ function RegisterPage() {
           {/* Dynamic 3-Step Wizard Layout */}
           <div className="flex flex-col gap-4 mb-8">
             <div className="flex items-center justify-between">
-              <span className="text-xs font-black uppercase tracking-[0.15em] text-slate-400">
+              <span className="text-xs font-black uppercase tracking-[0.15em] text-slate-500">
                 {step === 1 && "Step 1: Admin Profile"}
                 {step === 2 && "Step 2: Library Setup"}
                 {step === 3 && "Step 3: Choose Plan & Password"}
               </span>
-              <Badge variant="outline" className="bg-slate-50 text-slate-700 border-slate-200 rounded-[15px] font-bold px-3 py-1">
-                Step {step} of 3
-              </Badge>
             </div>
             
             {/* Progress line */}
             <div className="w-full h-1.5 bg-slate-100 rounded-full overflow-hidden">
               <div 
-                className="h-full bg-primary transition-all duration-300 rounded-full" 
+                className="h-full bg-slate-900 transition-all duration-300 rounded-full" 
                 style={{ width: `${(step / 3) * 100}%` }}
               />
             </div>
@@ -1474,39 +1471,42 @@ function RegisterPage() {
                 type="button"
                 onClick={() => canGoToStep(1) && setStep(1)}
                 className={cn(
-                  "h-10 text-xs font-black transition-all border rounded-[15px] flex items-center justify-center px-1",
+                  "h-11 text-xs font-black transition-all border rounded-[15px] flex items-center justify-center px-1 cursor-pointer",
                   step === 1
-                    ? "bg-slate-900 text-white border-slate-900 shadow-sm"
+                    ? "bg-slate-900 text-white border-slate-900 shadow-md"
                     : "bg-white text-slate-500 hover:text-slate-800 border-slate-200 hover:bg-slate-50"
                 )}
               >
-                1. Personal
+                <span className="sm:hidden text-sm">1</span>
+                <span className="hidden sm:inline">1. Personal</span>
               </button>
               <button
                 type="button"
                 disabled={!canGoToStep(2)}
                 onClick={() => canGoToStep(2) && setStep(2)}
                 className={cn(
-                  "h-10 text-xs font-black transition-all border rounded-[15px] flex items-center justify-center px-1 disabled:opacity-50 disabled:cursor-not-allowed",
+                  "h-11 text-xs font-black transition-all border rounded-[15px] flex items-center justify-center px-1 disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer",
                   step === 2
-                    ? "bg-slate-900 text-white border-slate-900 shadow-sm"
+                    ? "bg-slate-900 text-white border-slate-900 shadow-md"
                     : "bg-white text-slate-500 hover:text-slate-800 border-slate-200 hover:bg-slate-50"
                 )}
               >
-                2. Setup
+                <span className="sm:hidden text-sm">2</span>
+                <span className="hidden sm:inline">2. Setup</span>
               </button>
               <button
                 type="button"
                 disabled={!canGoToStep(3)}
                 onClick={() => canGoToStep(3) && setStep(3)}
                 className={cn(
-                  "h-10 text-xs font-black transition-all border rounded-[15px] flex items-center justify-center px-1 disabled:opacity-50 disabled:cursor-not-allowed",
+                  "h-11 text-xs font-black transition-all border rounded-[15px] flex items-center justify-center px-1 disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer",
                   step === 3
-                    ? "bg-slate-900 text-white border-slate-900 shadow-sm"
+                    ? "bg-slate-900 text-white border-slate-900 shadow-md"
                     : "bg-white text-slate-500 hover:text-slate-800 border-slate-200 hover:bg-slate-50"
                 )}
               >
-                3. Plan & Credentials
+                <span className="sm:hidden text-sm">3</span>
+                <span className="hidden sm:inline">3. Plan & Credentials</span>
               </button>
             </div>
           </div>
@@ -1552,7 +1552,8 @@ function RegisterPage() {
                       placeholder="9876543210" 
                       value={phone} 
                       onChange={e => {
-                        setPhone(e.target.value);
+                        const val = normalizePhone(e.target.value);
+                        setPhone(val);
                         if (phoneFieldError) setPhoneFieldError(null);
                         if (existingRequestError) setExistingRequestError(null);
                       }} 
@@ -1681,29 +1682,57 @@ function RegisterPage() {
               </div>
             )}
 
-            <div className="pt-4 flex flex-col sm:flex-row gap-3">
+            <div className="pt-4 grid grid-cols-1 sm:grid-cols-2 gap-3">
               {step > 1 && (
-                <Button variant="outline" type="button" onClick={() => setStep(prev => prev - 1)} className="flex-1 h-12 rounded-[15px] font-bold text-slate-600 border-slate-200 hover:bg-slate-50">
+                <Button 
+                  variant="outline" 
+                  type="button" 
+                  onClick={() => setStep(prev => prev - 1)} 
+                  className="w-full h-14 rounded-[15px] font-extrabold text-base text-slate-700 border-2 border-slate-200 bg-white hover:bg-slate-100 hover:text-slate-900 transition-all cursor-pointer"
+                >
                   ← Back
                 </Button>
               )}
               
               {step < 3 ? (
-                <Button type="button" onClick={handleNextStep} className="flex-1 h-12 rounded-[15px] font-bold text-base bg-primary text-white hover:bg-primary/95 shadow-lg shadow-primary/10 transition-all">
+                <Button 
+                  type="button" 
+                  onClick={handleNextStep} 
+                  className={cn(
+                    "w-full h-14 rounded-[15px] font-black text-base bg-slate-900 text-white hover:bg-slate-800 active:scale-[0.99] shadow-xl shadow-slate-900/10 transition-all cursor-pointer",
+                    step === 1 && "sm:col-span-2"
+                  )}
+                >
                   Next Step →
                 </Button>
               ) : (
-                <Button type="submit" className="flex-1 h-12 rounded-[15px] font-bold text-base shadow-lg hover:shadow-xl transition-all" disabled={isSubmitting || !isFormValid}>
+                <Button 
+                  type="submit" 
+                  className="w-full h-14 rounded-[15px] font-black text-base bg-slate-900 text-white hover:bg-slate-800 active:scale-[0.99] shadow-xl shadow-slate-900/10 transition-all cursor-pointer" 
+                  disabled={isSubmitting || !isFormValid}
+                >
                   {isSubmitting && <Loader2 className="animate-spin h-5 w-5 mr-2" />} Submit Registration Request
                 </Button>
               )}
             </div>
 
-            <div className="text-center pt-2">
+            <div className="pt-2">
               {location.state?.from === 'landing' ? (
-                <Button variant="ghost" type="button" onClick={() => navigate('/')} className="h-10 rounded-[15px] text-xs font-black uppercase tracking-wider text-slate-400 hover:text-slate-600">Back to Website</Button>
+                <button 
+                  type="button" 
+                  onClick={() => navigate('/')} 
+                  className="w-full h-12 rounded-[15px] font-extrabold text-xs uppercase tracking-wider text-slate-600 bg-slate-50 border border-slate-200/80 hover:bg-slate-100 hover:text-slate-900 transition-all cursor-pointer flex items-center justify-center gap-2"
+                >
+                  ← Back to Website
+                </button>
               ) : (
-                <Button variant="ghost" type="button" onClick={() => navigate('/login')} className="h-10 rounded-[15px] text-xs font-black uppercase tracking-wider text-slate-400 hover:text-slate-600">Back to Login</Button>
+                <button 
+                  type="button" 
+                  onClick={() => navigate('/login')} 
+                  className="w-full h-12 rounded-[15px] font-extrabold text-xs uppercase tracking-wider text-slate-600 bg-slate-50 border border-slate-200/80 hover:bg-slate-100 hover:text-slate-900 transition-all cursor-pointer flex items-center justify-center gap-2"
+                >
+                  ← Back to Login
+                </button>
               )}
             </div>
           </form>
