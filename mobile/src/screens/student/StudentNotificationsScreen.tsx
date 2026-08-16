@@ -12,7 +12,7 @@ import {
 import { useAuth } from '../../store/AuthContext';
 import { studentService } from '../../services/student/studentService';
 import { NotificationItem } from '../../types';
-import { COLORS, SPACING, TYPOGRAPHY, SHADOWS } from '../../constants/theme';
+import { COLORS, SPACING, TYPOGRAPHY, SHADOWS, ROUNDNESS } from '../../constants/theme';
 import { useNavigation } from '@react-navigation/native';
 import { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { StudentStackParamList } from '../../navigation/types';
@@ -208,7 +208,7 @@ const styles = StyleSheet.create({
     backgroundColor: '#e0e7ff',
     paddingHorizontal: SPACING.sm,
     paddingVertical: SPACING.xs,
-    borderRadius: 8
+    borderRadius: ROUNDNESS.sm
   },
   markReadBtnText: {
     color: COLORS.primary,
@@ -217,7 +217,7 @@ const styles = StyleSheet.create({
   },
   card: {
     backgroundColor: COLORS.surface,
-    borderRadius: 12,
+    borderRadius: ROUNDNESS.md,
     padding: SPACING.md,
     marginBottom: SPACING.sm,
     borderWidth: 1,

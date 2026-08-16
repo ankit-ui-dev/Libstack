@@ -193,65 +193,17 @@ export function StudentDashboard({ user, activeView = 'dashboard', onViewChange 
   // Handle case where student has left library or profile is not found
   if (!student || !student.libraryId || student.status === 'inactive' || (student as any).status === 'left_library') {
     return (
-      <div className="max-w-4xl mx-auto space-y-6 py-8 px-4 animate-in fade-in duration-500">
-        <Card className="border-none shadow-2xl bg-white overflow-hidden text-center p-8">
-          <div className="mx-auto grid h-20 w-20 place-items-center rounded-3xl bg-amber-50 text-amber-600 mb-4 shadow-inner">
-            <Building2 className="h-10 w-10 text-amber-500" />
-          </div>
-          <Badge className="bg-amber-100 text-amber-700 border-none mb-3 px-3 py-1 rounded-lg font-bold text-[10px] uppercase tracking-widest">
-            {student?.status === 'inactive' || (student as any)?.status === 'left_library' ? 'Unlinked / Left Library' : 'No Active Enrollment'}
-          </Badge>
-          <h2 className="text-2xl font-black text-slate-900 tracking-tight">You are not currently enrolled in any library</h2>
-          <p className="max-w-md mx-auto text-slate-500 text-sm mt-2 font-medium">
-            {student?.status === 'inactive' || (student as any)?.status === 'left_library'
-              ? 'You have left your previous library. All your historical payment and attendance records have been safely archived.'
-              : 'No active student record is linked to your account. To enroll in a library, ask your library administrator for a registration link or enter your library code below.'}
-          </p>
-
-          <div className="mt-8 max-w-sm mx-auto p-6 bg-slate-50 rounded-2xl border border-slate-200/80 text-left space-y-4">
-            <h3 className="text-xs font-black uppercase tracking-wider text-slate-600">Join a New Library</h3>
-            <div className="space-y-2">
-              <Label htmlFor="libraryCode" className="text-xs font-bold text-slate-700">Enter Library Code or Slug</Label>
-              <div className="flex gap-2">
-                <Input 
-                  id="libraryCode"
-                  placeholder="e.g. LIB001"
-                  value={joinLibraryCode}
-                  onChange={(e) => setJoinLibraryCode(e.target.value)}
-                  className="rounded-xl border-slate-200 font-mono text-sm"
-                />
-                <Button 
-                  onClick={async () => {
-                    if (!joinLibraryCode.trim()) {
-                      toast.error('Please enter a library code');
-                      return;
-                    }
-                    setIsSearchingLibrary(true);
-                    try {
-                      const resp = await fetch(`/api/libraries/resolve/${joinLibraryCode.trim().toLowerCase()}`);
-                      if (resp.ok) {
-                        const data = await resp.json();
-                        if (data && (data.slug || data.code)) {
-                          window.location.href = `/s/${data.slug || data.code}`;
-                          return;
-                        }
-                      }
-                      toast.error('Library not found with that code.');
-                    } catch (err) {
-                      toast.error('Could not find library. Check the code and try again.');
-                    } finally {
-                      setIsSearchingLibrary(false);
-                    }
-                  }}
-                  disabled={isSearchingLibrary}
-                  className="rounded-xl font-bold bg-primary text-white"
-                >
-                  {isSearchingLibrary ? <RefreshCw className="w-4 h-4 animate-spin" /> : <Search className="w-4 h-4" />}
-                </Button>
-              </div>
-            </div>
-          </div>
-        </Card>
+      <div className="flex h-[80vh] flex-col items-center justify-center p-6 text-center animate-in fade-in duration-500">
+        <div className="mx-auto grid h-20 w-20 place-items-center rounded-3xl bg-red-50 text-red-600 mb-6 shadow-inner">
+          <AlertCircle className="h-10 w-10 text-red-500" />
+        </div>
+        <h2 className="text-2xl font-black text-slate-900 tracking-tight mb-2">Access Denied</h2>
+        <p className="max-w-md mx-auto text-slate-500 text-sm font-medium mb-8">
+          You are not currently associated with any active library or your enrollment has ended. Please ask your support for access or contact your administrator.
+        </p>
+        <Button onClick={() => window.location.href = '/'} variant="default" className="font-bold h-11 rounded-xl px-8 shadow-sm">
+          Return to Home
+        </Button>
       </div>
     );
   }

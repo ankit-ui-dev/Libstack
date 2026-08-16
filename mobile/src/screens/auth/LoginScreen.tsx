@@ -3,7 +3,7 @@ import { View, Text, StyleSheet, TouchableOpacity, KeyboardAvoidingView, Platfor
 import { useAuth } from '../../store/AuthContext';
 import { AppInput } from '../../components/common/AppInput';
 import { AppButton } from '../../components/common/AppButton';
-import { theme } from '../../constants/theme';
+import { COLORS, SPACING, TYPOGRAPHY, ROUNDNESS } from '../../constants/theme';
 import { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { AuthStackParamList } from '../../navigation/types';
 
@@ -213,72 +213,72 @@ export default function LoginScreen({ navigation }: LoginScreenProps) {
 const styles = StyleSheet.create({
   container: {
     flex: 1,
-    backgroundColor: theme.colors.background,
+    backgroundColor: COLORS.background,
   },
   scrollContent: {
     flexGrow: 1,
     justifyContent: 'center',
-    padding: theme.spacing.lg,
+    padding: SPACING.lg,
   },
   header: {
     alignItems: 'center',
-    marginBottom: theme.spacing.xl,
-    marginTop: theme.spacing.xl,
+    marginBottom: SPACING.xl,
+    marginTop: SPACING.xl,
   },
   logoContainer: {
     width: 64,
     height: 64,
-    backgroundColor: theme.colors.primary,
+    backgroundColor: COLORS.primary,
     borderRadius: 16,
     justifyContent: 'center',
     alignItems: 'center',
-    marginBottom: theme.spacing.md,
+    marginBottom: SPACING.md,
   },
   logoText: {
     fontSize: 32,
     fontWeight: 'bold',
-    color: theme.colors.white,
+    color: COLORS.white,
   },
   appName: {
     fontSize: 24,
     fontWeight: 'bold',
-    color: theme.colors.text.primary,
-    marginBottom: theme.spacing.xs,
+    color: COLORS.text.primary,
+    marginBottom: SPACING.xs,
   },
   tagline: {
     fontSize: 14,
-    color: theme.colors.text.secondary,
+    color: COLORS.text.secondary,
     textAlign: 'center',
   },
   formContainer: {
-    backgroundColor: theme.colors.white,
-    borderRadius: theme.roundness.lg,
-    padding: theme.spacing.lg,
+    backgroundColor: COLORS.white,
+    borderRadius: ROUNDNESS.lg,
+    padding: SPACING.lg,
     shadowColor: '#000',
     shadowOffset: { width: 0, height: 2 },
     shadowOpacity: 0.05,
     shadowRadius: 10,
     elevation: 2,
     borderWidth: 1,
-    borderColor: theme.colors.border,
+    borderColor: COLORS.border,
   },
   title: {
     fontSize: 20,
     fontWeight: 'bold',
-    color: theme.colors.text.primary,
-    marginBottom: theme.spacing.xs,
+    color: COLORS.text.primary,
+    marginBottom: SPACING.xs,
   },
   subtitle: {
     fontSize: 14,
-    color: theme.colors.text.secondary,
-    marginBottom: theme.spacing.xl,
+    color: COLORS.text.secondary,
+    marginBottom: SPACING.xl,
     lineHeight: 20,
   },
   errorContainer: {
     backgroundColor: '#FEF2F2',
-    padding: theme.spacing.md,
-    borderRadius: theme.roundness.md,
-    marginBottom: theme.spacing.md,
+    padding: SPACING.md,
+    borderRadius: ROUNDNESS.md,
+    marginBottom: SPACING.md,
     borderWidth: 1,
     borderColor: '#FCA5A5',
   },
@@ -288,19 +288,19 @@ const styles = StyleSheet.create({
   },
   toggleContainer: {
     flexDirection: 'row',
-    backgroundColor: theme.colors.background,
-    borderRadius: theme.roundness.md,
+    backgroundColor: COLORS.background,
+    borderRadius: ROUNDNESS.md,
     padding: 4,
-    marginBottom: theme.spacing.xl,
+    marginBottom: SPACING.xl,
   },
   toggleButton: {
     flex: 1,
-    paddingVertical: theme.spacing.sm,
+    paddingVertical: SPACING.sm,
     alignItems: 'center',
-    borderRadius: theme.roundness.sm,
+    borderRadius: ROUNDNESS.sm,
   },
   toggleButtonActive: {
-    backgroundColor: theme.colors.white,
+    backgroundColor: COLORS.white,
     shadowColor: '#000',
     shadowOffset: { width: 0, height: 1 },
     shadowOpacity: 0.1,
@@ -310,10 +310,10 @@ const styles = StyleSheet.create({
   toggleText: {
     fontSize: 14,
     fontWeight: '500',
-    color: theme.colors.text.secondary,
+    color: COLORS.text.secondary,
   },
   toggleTextActive: {
-    color: theme.colors.primary,
+    color: COLORS.primary,
     fontWeight: '600',
   },
   methodContainer: {
@@ -321,22 +321,22 @@ const styles = StyleSheet.create({
   },
   forgotPassword: {
     alignSelf: 'flex-end',
-    marginBottom: theme.spacing.lg,
+    marginBottom: SPACING.lg,
   },
   forgotPasswordText: {
-    color: theme.colors.primary,
+    color: COLORS.primary,
     fontSize: 14,
     fontWeight: '500',
   },
   mainButton: {
-    marginTop: theme.spacing.sm,
+    marginTop: SPACING.sm,
   },
   linkButton: {
-    marginTop: theme.spacing.lg,
+    marginTop: SPACING.lg,
     alignItems: 'center',
   },
   linkText: {
-    color: theme.colors.primary,
+    color: COLORS.primary,
     fontSize: 14,
     fontWeight: '500',
   }

@@ -59,3 +59,9 @@ export const SHADOWS = {
     elevation: 4
   }
 };
+
+export const ROUNDNESS = {
+  sm: 8,
+  md: 12,
+  lg: 16
+};

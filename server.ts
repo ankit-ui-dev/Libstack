@@ -392,7 +392,7 @@ function getRazorpay() {
 
 async function startServer() {
   const app = express();
-  const PORT = Number(process.env.PORT) || 3000;
+  const PORT = 3000;
 
   app.set('trust proxy', 1);
   app.set('etag', false); // Disable ETag to avoid 304s in dev during quick refreshes if needed

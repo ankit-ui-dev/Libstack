@@ -2039,6 +2039,18 @@ function MainApp() {
           // Single library membership or Super Admin
           const session = await createAuthSession(userProfile, memberships);
           
+          if (session.role !== 'super-admin' && !session.libraryId && session.memberships.length === 0) {
+            const isPendingAdmin = session.userProfile.role === 'library-admin' && (session.userProfile.approvalStatus === 'pending' || session.userProfile.verificationStatus === 'pending');
+            if (!isPendingAdmin) {
+              const errMsg = "You are not associated with any library. Please ask your support for access or contact your administrator.";
+              toast.error(errMsg);
+              updateUserState(null);
+              await signOut(auth);
+              setLoading(false);
+              return;
+            }
+          }
+          
           // Sync claims with backend to ensure Firestore Rules performance
           try {
             const token = await firebaseUser.getIdToken();

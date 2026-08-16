@@ -14,11 +14,12 @@ import {
   TouchableOpacity,
   View
 } from 'react-native';
-import { COLORS, SHADOWS, SPACING, TYPOGRAPHY } from '../../constants/theme';
+import { COLORS, SHADOWS, SPACING, TYPOGRAPHY, ROUNDNESS } from '../../constants/theme';
 import { useAuth } from '../../hooks/useAuth';
 import { LibraryStackParamList } from '../../navigation/types';
 import { libraryOpsService } from '../../services/library/libraryOpsService';
 import { LibraryNotification } from '../../types';
+import { AppHeader } from '../../components/common/AppHeader';
 
 type NavigationProp = NativeStackNavigationProp<LibraryStackParamList>;
 
@@ -98,17 +99,13 @@ export const LibraryNotificationsScreen: React.FC = () => {
 
   return (
     <SafeAreaView style={styles.container}>
-      {/* Header Bar */}
       <View style={styles.headerBar}>
         <TouchableOpacity onPress={() => navigation.goBack()} style={styles.headerBackBtn}>
           <Text style={styles.headerBackText}>← Back</Text>
         </TouchableOpacity>
         <Text style={styles.headerTitle}>Notices & Alerts</Text>
-        <TouchableOpacity
-          style={styles.sendBtn}
-          onPress={() => setShowSendModal(true)}
-        >
-          <Text style={styles.sendBtnText}>+ New Notice</Text>
+        <TouchableOpacity style={styles.sendBtn} onPress={() => setShowSendModal(true)}>
+          <Text style={styles.sendBtnText}>+ New</Text>
         </TouchableOpacity>
       </View>
 
@@ -140,7 +137,7 @@ export const LibraryNotificationsScreen: React.FC = () => {
         <View style={styles.modalOverlay}>
           <View style={styles.modalCard}>
             <View style={styles.modalHeader}>
-              <Text style={styles.modalTitle}>Broadcast Notice to Students</Text>
+              <Text style={styles.modalTitle}>Broadcast Notice</Text>
               <TouchableOpacity onPress={() => setShowSendModal(false)}>
                 <Text style={styles.modalCloseText}>✕</Text>
               </TouchableOpacity>
@@ -149,7 +146,7 @@ export const LibraryNotificationsScreen: React.FC = () => {
             <Text style={styles.fieldLabel}>Notice Title *</Text>
             <TextInput
               style={styles.textInput}
-              placeholder="e.g. Holiday Announcement / Maintenance"
+              placeholder="e.g. Holiday Announcement"
               value={title}
               onChangeText={setTitle}
             />
@@ -222,7 +219,7 @@ const styles = StyleSheet.create({
     backgroundColor: COLORS.primary,
     paddingHorizontal: SPACING.md,
     paddingVertical: SPACING.xs,
-    borderRadius: 8
+    borderRadius: ROUNDNESS.sm
   },
   sendBtnText: {
     color: COLORS.surface,
@@ -234,7 +231,7 @@ const styles = StyleSheet.create({
   },
   noticeCard: {
     backgroundColor: COLORS.surface,
-    borderRadius: 12,
+    borderRadius: ROUNDNESS.md,
     padding: SPACING.md,
     marginBottom: SPACING.sm,
     borderWidth: 1,
@@ -297,8 +294,8 @@ const styles = StyleSheet.create({
   },
   modalCard: {
     backgroundColor: COLORS.surface,
-    borderTopLeftRadius: 20,
-    borderTopRightRadius: 20,
+    borderTopLeftRadius: ROUNDNESS.lg,
+    borderTopRightRadius: ROUNDNESS.lg,
     padding: SPACING.lg
   },
   modalHeader: {
@@ -325,7 +322,7 @@ const styles = StyleSheet.create({
   },
   textInput: {
     backgroundColor: COLORS.background,
-    borderRadius: 8,
+    borderRadius: ROUNDNESS.sm,
     paddingHorizontal: SPACING.md,
     paddingVertical: SPACING.sm,
     fontSize: TYPOGRAPHY.fontSize.sm,
@@ -337,7 +334,7 @@ const styles = StyleSheet.create({
   submitModalBtn: {
     backgroundColor: COLORS.primary,
     paddingVertical: SPACING.md,
-    borderRadius: 8,
+    borderRadius: ROUNDNESS.sm,
     alignItems: 'center',
     marginTop: SPACING.md
   },
