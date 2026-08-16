@@ -1,18 +1,18 @@
 export const COLORS = {
-  primary: '#2563eb', // Blue-600
-  primaryDark: '#1d4ed8',
-  primaryLight: '#3b82f6',
-  accent: '#0d9488', // Teal-600
+  primary: '#0f172a', // Slate-900
+  primaryDark: '#020617', // Slate-950
+  primaryLight: '#334155', // Slate-700
+  accent: '#00a6f4', // Sky Blue brand color
   background: '#f8fafc', // Slate-50
   surface: '#ffffff',
   textPrimary: '#0f172a', // Slate-900
-  textSecondary: '#64748b', // Slate-500
+  textSecondary: '#475569', // Slate-600
   textMuted: '#94a3b8', // Slate-400
   border: '#e2e8f0', // Slate-200
-  success: '#16a34a', // Green-600
-  warning: '#d97706', // Amber-600
-  error: '#dc2626', // Red-600
-  info: '#0284c7', // Sky-600
+  success: '#10b981', // Emerald-500
+  warning: '#f59e0b', // Amber-500
+  error: '#ef4444', // Red-500
+  info: '#0ea5e9', // Sky-500
   disabled: '#cbd5e1' // Slate-300
 };
 
@@ -39,23 +39,24 @@ export const TYPOGRAPHY = {
     regular: '400' as const,
     medium: '500' as const,
     semibold: '600' as const,
-    bold: '700' as const
+    bold: '700' as const,
+    black: '900' as const
   }
 };
 
 export const SHADOWS = {
   small: {
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 1 },
-    shadowOpacity: 0.05,
-    shadowRadius: 2,
+    shadowColor: '#0f172a',
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.04,
+    shadowRadius: 8,
     elevation: 2
   },
   medium: {
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.1,
-    shadowRadius: 4,
+    shadowColor: '#0f172a',
+    shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.08,
+    shadowRadius: 16,
     elevation: 4
   }
 };
@@ -63,5 +64,7 @@ export const SHADOWS = {
 export const ROUNDNESS = {
   sm: 8,
   md: 12,
-  lg: 16
+  lg: 16,
+  xl: 24,
+  xxl: 32
 };

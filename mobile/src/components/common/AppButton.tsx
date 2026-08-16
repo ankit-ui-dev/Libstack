@@ -71,7 +71,7 @@ export const AppButton: React.FC<AppButtonProps> = ({
 const styles = StyleSheet.create({
   button: {
     height: 48,
-    borderRadius: 10,
+    borderRadius: 15,
     justifyContent: 'center',
     alignItems: 'center',
     paddingHorizontal: SPACING.lg

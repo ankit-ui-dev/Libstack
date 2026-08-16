@@ -6,18 +6,28 @@ export interface AppInputProps extends TextInputProps {
   label?: string;
   error?: string;
   placeholder?: string;
+  icon?: string;
   style?: StyleProp<TextStyle>;
 }
 
-export const AppInput: React.FC<AppInputProps> = ({ label, error, style, ...props }) => {
+export const AppInput: React.FC<AppInputProps> = ({ label, error, icon, style, ...props }) => {
   return (
     <View style={styles.container}>
       {label ? <Text style={styles.label}>{label}</Text> : null}
-      <TextInput
-        style={[styles.input, error ? styles.inputError : null, style]}
-        placeholderTextColor={COLORS.textMuted}
-        {...props}
-      />
+      <View style={[
+        styles.inputWrapper,
+        error ? styles.inputError : null,
+        props.editable === false ? styles.inputDisabled : null
+      ]}>
+        {icon ? (
+          <Text style={styles.iconText}>{icon}</Text>
+        ) : null}
+        <TextInput
+          style={[styles.input, style]}
+          placeholderTextColor={COLORS.textMuted}
+          {...props}
+        />
+      </View>
       {error ? <Text style={styles.errorText}>{error}</Text> : null}
     </View>
   );
@@ -28,27 +38,47 @@ const styles = StyleSheet.create({
     marginBottom: SPACING.md
   },
   label: {
-    fontSize: TYPOGRAPHY.fontSize.sm,
-    fontWeight: TYPOGRAPHY.fontWeight.medium,
-    color: COLORS.textPrimary,
-    marginBottom: SPACING.xs
+    fontSize: 10,
+    fontWeight: '900',
+    color: '#94a3b8',
+    textTransform: 'uppercase',
+    letterSpacing: 1,
+    marginBottom: 6
+  },
+  inputWrapper: {
+    height: 48,
+    backgroundColor: '#eff6ff', // Soft lavender/blue tint matching web login
+    borderWidth: 1,
+    borderColor: '#e2e8f0',
+    borderRadius: 15, // matching rounded-[15px]
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingHorizontal: SPACING.md
+  },
+  inputDisabled: {
+    backgroundColor: '#f1f5f9',
+    opacity: 0.7
+  },
+  iconText: {
+    marginRight: 10,
+    fontSize: 16,
+    color: COLORS.textMuted
   },
   input: {
-    height: 48,
-    backgroundColor: COLORS.surface,
-    borderWidth: 1,
-    borderColor: COLORS.border,
-    borderRadius: 8,
-    paddingHorizontal: SPACING.md,
-    fontSize: TYPOGRAPHY.fontSize.md,
+    flex: 1,
+    height: '100%',
+    fontSize: 14,
+    fontWeight: '600',
     color: COLORS.textPrimary
   },
   inputError: {
-    borderColor: COLORS.error
+    borderColor: COLORS.error,
+    backgroundColor: '#fef2f2'
   },
   errorText: {
     fontSize: TYPOGRAPHY.fontSize.xs,
     color: COLORS.error,
-    marginTop: 4
+    marginTop: 4,
+    fontWeight: '500'
   }
 });

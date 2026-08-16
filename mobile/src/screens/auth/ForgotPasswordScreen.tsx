@@ -82,43 +82,46 @@ const styles = StyleSheet.create({
   },
   backBtnText: {
     fontSize: TYPOGRAPHY.fontSize.sm,
-    color: COLORS.primary,
-    fontWeight: TYPOGRAPHY.fontWeight.medium
+    color: '#00a6f4',
+    fontWeight: '700'
   },
   title: {
     fontSize: TYPOGRAPHY.fontSize.xxl,
-    fontWeight: TYPOGRAPHY.fontWeight.bold,
+    fontWeight: '900',
     color: COLORS.textPrimary
   },
   subtitle: {
     fontSize: TYPOGRAPHY.fontSize.xs,
     color: COLORS.textSecondary,
     marginBottom: SPACING.lg,
-    marginTop: 4
+    marginTop: 4,
+    lineHeight: 18
   },
   successAlert: {
     backgroundColor: '#f0fdf4',
     borderColor: '#86efac',
     borderWidth: 1,
-    borderRadius: 8,
+    borderRadius: 15,
     padding: SPACING.md,
     marginBottom: SPACING.md
   },
   successText: {
     color: COLORS.success,
-    fontSize: TYPOGRAPHY.fontSize.xs
+    fontSize: TYPOGRAPHY.fontSize.xs,
+    fontWeight: '600'
   },
   errorAlert: {
     backgroundColor: '#fef2f2',
     borderColor: '#fca5a5',
     borderWidth: 1,
-    borderRadius: 8,
+    borderRadius: 15,
     padding: SPACING.md,
     marginBottom: SPACING.md
   },
   errorText: {
     color: COLORS.error,
-    fontSize: TYPOGRAPHY.fontSize.xs
+    fontSize: TYPOGRAPHY.fontSize.xs,
+    fontWeight: '600'
   },
   submitBtn: {
     marginTop: SPACING.md
